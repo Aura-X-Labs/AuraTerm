@@ -967,6 +967,10 @@ const zhCN: Messages = {
     confirm: "导入 {count} 项",
     nothingFound: "这个文件里没有可导入的主机。",
   },
+  secretInput: {
+    show: "显示密码",
+    hide: "隐藏密码",
+  },
   bookmarkEditor: {
     title: "编辑书签",
     serialSettings: "串口设置",

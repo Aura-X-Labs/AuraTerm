@@ -7,6 +7,7 @@ import { t } from "./i18n";
 import { isReconnectEnabled, normalizeReconnectType, type ReconnectType, type SavedConnection, type SshAuthType, type TunnelConfig } from "./types";
 import { isSerialProtocol, serialTargetLabel, transportForProtocol, RFC2217_DEFAULT_PORT } from "./serialTransport";
 import PrivateKeyPicker from "./PrivateKeyPicker.vue";
+import SecretInput from "./SecretInput.vue";
 
 const props = withDefaults(defineProps<{
   connection: SavedConnection;
@@ -517,14 +518,11 @@ function handleSave() {
 
             <div v-if="editDraft.authType === 'password'" class="form-group">
               <label>{{ $t('bookmarkEditor.password') }}</label>
-              <input
-                type="password"
-                :value="editDraft.password ?? ''"
-                @input="updateDraft('password', inputValue($event))"
-                autocapitalize="none"
-                autocorrect="off"
-                spellcheck="false"
-              >
+              <SecretInput
+                class="bookmark-password"
+                :model-value="editDraft.password"
+                @update:model-value="updateDraft('password', $event ?? '')"
+              />
             </div>
 
             <div v-else-if="editDraft.authType === 'key'" class="form-group">
@@ -538,11 +536,11 @@ function handleSave() {
                 @generate="generatePrivateKey"
               />
               <label>{{ $t('bookmarkEditor.passphrase') }}</label>
-              <input
-                type="password"
-                :value="editDraft.passphrase ?? ''"
-                @input="updateDraft('passphrase', inputValue($event))"
-              >
+              <SecretInput
+                class="bookmark-passphrase"
+                :model-value="editDraft.passphrase"
+                @update:model-value="updateDraft('passphrase', $event ?? '')"
+              />
               <div v-if="generatedPublicKey" class="generated-key-row">
                 <textarea :value="generatedPublicKey" rows="2" readonly />
                 <button type="button" class="bookmark-editor-btn secondary" @click="copyGeneratedPublicKey">{{ $t('connect.copyPublicKey') }}</button>
@@ -576,10 +574,10 @@ function handleSave() {
                     <option value="none">{{ $t('connect.authKeyboard') }}</option>
                   </select>
                 </div>
-                <input v-if="jump.authType === 'password'" v-model="jump.password" type="password" :placeholder="$t('bookmarkEditor.password')">
+                <SecretInput v-if="jump.authType === 'password'" v-model="jump.password" compact class="jump-password" :placeholder="$t('bookmarkEditor.password')" />
                 <template v-else-if="jump.authType === 'key'">
                   <PrivateKeyPicker v-model="jump.privateKey" compact class="jump-key-picker" />
-                  <input v-model="jump.passphrase" type="password" :placeholder="$t('bookmarkEditor.passphrase')">
+                  <SecretInput v-model="jump.passphrase" compact class="jump-passphrase" :placeholder="$t('bookmarkEditor.passphrase')" />
                 </template>
                 <button type="button" class="bookmark-remove" @click="removeJumpHost(index)">{{ $t('connect.remove') }}</button>
               </div>
@@ -591,7 +589,7 @@ function handleSave() {
               <div v-for="(rule, index) in editDraft.autoLoginRules ?? []" :key="index" class="bookmark-advanced-card">
                 <div class="bookmark-automation-grid">
                   <input v-model="rule.expect" type="text" :placeholder="$t('bookmarkEditor.waitForText')">
-                  <input v-model="rule.response" type="password" :placeholder="$t('connect.sendResponse')">
+                  <SecretInput v-model="rule.response" compact class="rule-response" :placeholder="$t('connect.sendResponse')" />
                   <input v-model.number="rule.timeoutSecs" type="number" min="1" max="300" :title="$t('connect.timeoutSeconds')">
                 </div>
                 <label class="bookmark-inline-check"><input v-model="rule.caseSensitive" type="checkbox"> {{ $t('connect.caseSensitive') }}</label>
@@ -761,7 +759,6 @@ function handleSave() {
 
 .form-group input[type="text"],
 .form-group input[type="number"],
-.form-group input[type="password"],
 .form-group select,
 .form-group textarea {
   background: var(--app-input-bg);
