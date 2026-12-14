@@ -984,6 +984,10 @@ const en = {
     confirm: "Import {count}",
     nothingFound: "No importable hosts in this file.",
   },
+  secretInput: {
+    show: "Show password",
+    hide: "Hide password",
+  },
   bookmarkEditor: {
     title: "Edit Bookmark",
     serialSettings: "Serial Settings",

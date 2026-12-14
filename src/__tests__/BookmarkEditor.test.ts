@@ -161,3 +161,79 @@ describe("BookmarkEditor private keys", () => {
     expect(wrapper.props("connection").jumpHosts![0].privateKey).toBe(SAVED_KEY);
   });
 });
+
+describe("BookmarkEditor secret fields", () => {
+  function field(wrapper: Editor, selector: string) {
+    return wrapper.get<HTMLInputElement>(`input${selector}`);
+  }
+
+  function toggleFor(wrapper: Editor, selector: string) {
+    return field(wrapper, selector).element.closest(".secret-input")!.querySelector("button")!;
+  }
+
+  it("masks the saved password until asked, and masks it again on a second click", async () => {
+    const wrapper = mountEditor(connection({ authType: "password", password: "hunter2" }));
+    const password = field(wrapper, ".bookmark-password");
+    expect(password.element.type).toBe("password");
+    expect(password.element.value).toBe("hunter2");
+
+    const toggle = toggleFor(wrapper, ".bookmark-password");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("aria-label")).toBe("Show password");
+
+    toggle.click();
+    await flushPromises();
+    expect(password.element.type).toBe("text");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide password");
+
+    toggle.click();
+    await flushPromises();
+    expect(password.element.type).toBe("password");
+  });
+
+  it("saves an edit made while the password is shown", async () => {
+    const wrapper = mountEditor(connection({ authType: "password", password: "hunter2" }));
+    toggleFor(wrapper, ".bookmark-password").click();
+    await flushPromises();
+    await field(wrapper, ".bookmark-password").setValue("correct horse");
+
+    expect((await save(wrapper)).password).toBe("correct horse");
+  });
+
+  it("reveals each secret on its own: passphrase, jump host and auto-login response", async () => {
+    const wrapper = mountEditor(connection({
+      passphrase: "key-pass",
+      jumpHosts: [{ id: "jump-1", host: "bastion", port: 22, user: "jump", authType: "password", password: "bastion-pw" }],
+      autoLoginRules: [{ expect: "Password:", response: "sudo-pw" }],
+    }));
+    const selectors = [".bookmark-passphrase", ".jump-password", ".rule-response"];
+    for (const selector of selectors) {
+      expect(field(wrapper, selector).element.type).toBe("password");
+    }
+
+    toggleFor(wrapper, ".jump-password").click();
+    await flushPromises();
+    expect(field(wrapper, ".jump-password").element.type).toBe("text");
+    expect(field(wrapper, ".jump-password").element.value).toBe("bastion-pw");
+    expect(field(wrapper, ".bookmark-passphrase").element.type).toBe("password");
+    expect(field(wrapper, ".rule-response").element.type).toBe("password");
+
+    const saved = await save(wrapper);
+    expect(saved.passphrase).toBe("key-pass");
+    expect(saved.jumpHosts![0].password).toBe("bastion-pw");
+    expect(saved.autoLoginRules![0].response).toBe("sudo-pw");
+  });
+
+  it("starts masked again when the editor is reopened", async () => {
+    const saved = connection({ authType: "password", password: "hunter2" });
+    const first = mountEditor(saved);
+    toggleFor(first, ".bookmark-password").click();
+    await flushPromises();
+    expect(field(first, ".bookmark-password").element.type).toBe("text");
+    first.unmount();
+
+    const second = mountEditor(saved);
+    expect(field(second, ".bookmark-password").element.type).toBe("password");
+  });
+});
