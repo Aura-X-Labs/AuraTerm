@@ -469,13 +469,30 @@ fn build_screen_attach_command(session_name: &str) -> String {
     )
 }
 
-/// Build the remote command that attaches to (or creates) the tmux session used
-/// for reconnect persistence, then enables mouse scrolling. Attaching to an
-/// existing session is preferred so a reconnect rejoins the live shell.
+// Probe the client without starting a server. tmux 3.2+ accepts per-client
+// features. Older tmux needs a server option before the first client attaches,
+// so queue it with new-session (which also starts the server if necessary).
+const TMUX_ATTACH: &str = r#"
+session=$1
+set --
+if tmux -T RGB -V >/dev/null 2>&1; then
+    set -- -T RGB
+elif ! tmux show-options -s terminal-overrides 2>/dev/null | grep -Fq "xterm-256color:Tc"; then
+    set -- set-option -as terminal-overrides ",xterm-256color:Tc" ";"
+fi
+tmux "$@" new-session -A -s "$session" 2>/dev/null ||
+    tmux attach-session -t "$session" 2>/dev/null ||
+    tmux new-session -s "$session"
+tmux set -g mouse on 2>/dev/null
+true
+"#;
+
 fn build_tmux_attach_command(session_name: &str) -> String {
-    let sess = shell_escape(session_name);
+    // Keep the session name out of the script and pass it as $1.
     format!(
-        "tmux new-session -A -s {sess} 2>/dev/null || tmux attach-session -t {sess} 2>/dev/null || tmux new-session -s {sess}; tmux set -g mouse on 2>/dev/null; true"
+        "sh -c {} sh {}",
+        shell_escape(TMUX_ATTACH),
+        shell_escape(session_name)
     )
 }
 
@@ -3138,12 +3155,53 @@ mod tests {
         let command = build_tmux_attach_command("at-tab-0");
         // Session name must be shell-escaped, and the order must be
         // attach-or-create → enable mouse.
-        assert!(command.contains("tmux new-session -A -s 'at-tab-0'"));
-        assert!(command.contains("tmux attach-session -t 'at-tab-0'"));
+        assert!(command.ends_with(" sh 'at-tab-0'"));
+        assert!(command.contains(r#"new-session -A -s "$session""#));
+        assert!(command.contains(r#"tmux attach-session -t "$session""#));
         assert!(command.contains("tmux set -g mouse on"));
         let attach_or_create = command.find("new-session -A").unwrap();
         let mouse = command.find("mouse on").unwrap();
         assert!(attach_or_create < mouse, "attach must come before enabling mouse");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tmux_attach_negotiates_rgb_and_preserves_legacy_fallbacks() {
+        // Record argv on fd 3 so the probe can still redirect stdout/stderr.
+        let stub = r#"
+exec 3>&1
+tmux() {
+    case "$1" in
+        -T) if [ "$3" = -V ]; then [ "$mode" = modern ]; return; fi ;;
+        show-options) echo "$overrides"; return ;;
+    esac
+    echo "$*" >&3
+    [ "$mode" != unsupported ] || [ "$1" = new-session ]
+}
+"#;
+        let run = |mode: &str, overrides: &str| {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("{stub}{}", super::TMUX_ATTACH))
+                .args(["sh", "at-demo"])
+                .env("mode", mode)
+                .env("overrides", overrides)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(run("modern", ""), "-T RGB new-session -A -s at-demo\nset -g mouse on\n");
+        let legacy = "set-option -as terminal-overrides ,xterm-256color:Tc ; new-session -A -s at-demo\n";
+        assert_eq!(run("legacy", "other:Tc"), format!("{legacy}set -g mouse on\n"));
+        assert_eq!(
+            run("legacy", "terminal-overrides[2] xterm-256color:Tc"),
+            "new-session -A -s at-demo\nset -g mouse on\n"
+        );
+        assert_eq!(
+            run("unsupported", ""),
+            format!("{legacy}attach-session -t at-demo\nnew-session -s at-demo\nset -g mouse on\n")
+        );
     }
 
     #[test]
