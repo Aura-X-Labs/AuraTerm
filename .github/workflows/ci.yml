@@ -3,8 +3,12 @@ name: CI
 on:
   push:
     branches: [main, dev]
+    paths-ignore: &docs
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches: [main]
+    paths-ignore: *docs
   workflow_dispatch:
     inputs:
       all_platforms:
@@ -14,6 +18,11 @@ on:
 
 permissions:
   contents: read
+
+# Supersede older commits on the same PR without interrupting main or manual builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -32,7 +41,7 @@ jobs:
         run: npm ci
 
       - name: Type check
-        run: npm run build
+        run: npm exec --offline -- vue-tsc --noEmit
 
       - name: Run frontend tests
         run: npm test
@@ -93,13 +102,19 @@ jobs:
           done
           python scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
           cargo run --locked --manifest-path crates/terminal-model/Cargo.toml --example replay -- fixture.bin
-      - name: Build native application and test adapters
+      - name: Check native application and test adapters
         working-directory: native
         run: |
           cargo fmt --check
-          cargo build --locked
           cargo test --locked --all-features
           cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Build native application
+        if: &full_build >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        working-directory: native
+        run: cargo build --locked
 
   rust-check:
     name: Rust Check & Tests
@@ -133,6 +148,7 @@ jobs:
 
   build:
     name: Build (${{ matrix.os }})
+    if: *full_build
     needs: [lint, rust-check]
     strategy: *ci_platforms
     runs-on: ${{ matrix.os }}
