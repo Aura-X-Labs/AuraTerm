@@ -4,6 +4,8 @@
 
 ## 启动和验证
 
+P1 本地测试见 [P1 验收记录](../plans/gpui-baseline/p1/README.md)。测试入口 `--p1` 只在明确指定时运行。应用默认仍走 Tauri。需要真实 PTY 时请使用隔离测试环境。
+
 在 AuraTerm 根目录运行。工具链声明为 Rust 1.93，本机验证版本为 1.93.1。依赖锁定 GPUI 0.2.2 和 alacritty_terminal 0.26.0。参见[三平台构建条件与测量步骤](../plans/gpui-baseline/README.md)。
 
 ```sh

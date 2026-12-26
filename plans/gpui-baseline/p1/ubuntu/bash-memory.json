@@ -1,0 +1,350 @@
+{
+  "diagnostic_only": true,
+  "order": "pairs in launch order, pairs 2 and 3 overlap",
+  "settle_seconds": 60,
+  "children": "direct only",
+  "runs": [
+    {
+      "app": "native",
+      "private_kib": [
+        [
+          "auraterm-native",
+          73568
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ]
+      ],
+      "rows": 28,
+      "cols": 119,
+      "closed": true,
+      "uss_kib": 90428
+    },
+    {
+      "app": "tauri",
+      "private_kib": [
+        [
+          "auraterm",
+          59908
+        ],
+        [
+          "WebKitNetworkPr",
+          8756
+        ],
+        [
+          "WebKitWebProces",
+          438220
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1692
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ]
+      ],
+      "rows": 28,
+      "cols": 119,
+      "closed": true,
+      "uss_kib": 523748
+    },
+    {
+      "app": "tauri",
+      "private_kib": [
+        [
+          "auraterm",
+          60380
+        ],
+        [
+          "WebKitNetworkPr",
+          8692
+        ],
+        [
+          "WebKitWebProces",
+          432088
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ]
+      ],
+      "rows": 28,
+      "cols": 119,
+      "closed": true,
+      "uss_kib": 518012
+    },
+    {
+      "app": "native",
+      "private_kib": [
+        [
+          "auraterm-native",
+          89988
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ]
+      ],
+      "rows": 28,
+      "cols": 119,
+      "closed": true,
+      "uss_kib": 106844
+    },
+    {
+      "app": "native",
+      "private_kib": [
+        [
+          "auraterm-native",
+          98108
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ]
+      ],
+      "rows": 28,
+      "cols": 119,
+      "closed": true,
+      "uss_kib": 114968
+    },
+    {
+      "app": "tauri",
+      "private_kib": [
+        [
+          "auraterm",
+          59964
+        ],
+        [
+          "WebKitNetworkPr",
+          8708
+        ],
+        [
+          "WebKitWebProces",
+          439108
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1684
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ],
+        [
+          "bash",
+          1688
+        ]
+      ],
+      "rows": 28,
+      "cols": 119,
+      "closed": true,
+      "uss_kib": 524640
+    }
+  ]
+}
