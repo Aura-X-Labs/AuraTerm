@@ -128,6 +128,33 @@ impl Pane {
         self.hit.is_some()
     }
 
+    #[cfg(feature = "workflows")]
+    pub fn context_text(&self) -> String {
+        let s = self.session.screen.lock().unwrap();
+        let content = if let Some((a, b)) = self.selection {
+            s.model.selection(a, b)
+        } else {
+            s.model
+                .snapshot()
+                .lines
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        content
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .take(4096)
+            .collect()
+    }
+
     fn cell(&self, p: Point<Pixels>) -> Position {
         let col = ((p.x - self.bounds.left()) / px(self.metrics.width())) as usize;
         let row = ((p.y - self.bounds.top()) / px(self.metrics.height())) as usize;

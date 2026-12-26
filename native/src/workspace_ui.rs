@@ -1,3 +1,5 @@
+#[cfg(feature = "workflows")]
+mod tools;
 use super::*;
 use crate::field::Field;
 use auraterm_native::{
@@ -10,6 +12,8 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 enum Form {
+    #[cfg(feature = "workflows")]
+    Tool(tools::Tool),
     Connect,
     Find,
     Bookmark,
@@ -20,6 +24,8 @@ enum Form {
 impl Form {
     fn hint(&self) -> &'static str {
         match self {
+            #[cfg(feature = "workflows")]
+            Self::Tool(t) => t.2,
             Self::Connect => {
                 "local  ·  tcp / telnet HOST PORT  ·  serial DEVICE [BAUD]  ·  rfc2217 HOST PORT [BAUD|adopt]  ·  ssh HOST PORT USER SHA256:PIN"
             }
@@ -41,6 +47,18 @@ enum Panel {
 }
 #[derive(Clone, Copy)]
 enum Cmd {
+    #[cfg(feature = "workflows")]
+    Group(usize),
+    #[cfg(feature = "workflows")]
+    Run(tools::Tool),
+    #[cfg(feature = "workflows")]
+    Browse(Option<usize>),
+    #[cfg(feature = "workflows")]
+    FilePage(usize),
+    #[cfg(feature = "workflows")]
+    ClearTools,
+    #[cfg(feature = "workflows")]
+    CopyTools,
     Act(Action),
     Split(Edge),
     Connect,
@@ -71,6 +89,8 @@ enum Drag {
 #[derive(Default)]
 pub(super) struct Ui {
     pub path: Option<PathBuf>,
+    #[cfg(feature = "workflows")]
+    tools: tools::Tools,
     profile: Profile,
     panel: Option<Panel>,
     form: Option<(Form, Entity<Field>)>,
@@ -196,6 +216,11 @@ impl Desktop {
     fn prompt(&mut self, form: Form, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.reset_input(w, cx);
         let f = cx.new(|cx| Field::new(value, cx));
+        #[cfg(feature = "workflows")]
+        if matches!(&form,Form::Tool(t) if matches!(t.1,"apikey"|"login"|"enable"|"signup"|"join"|"redeem"|"subscribe"|"verify"|"delete-password"))
+        {
+            f.update(cx, |f, _| f.secret = true);
+        }
         f.read(cx).focus.focus(w);
         self.ui.form = Some((form, f));
     }
@@ -279,6 +304,17 @@ impl Desktop {
             return Ok(());
         }
         match form {
+            #[cfg(feature = "workflows")]
+            Form::Tool(tool) => self.tool(
+                tool,
+                if matches!(tool.1, "login" | "signup" | "enable" | "delete-password") {
+                    &input
+                } else {
+                    text
+                },
+                w,
+                cx,
+            )?,
             Form::Connect => match Endpoint::parse(text) {
                 Ok(ep) => self.connect(ep, false, None, w, cx)?,
                 Err(e) => {
@@ -333,6 +369,30 @@ impl Desktop {
         }
         let current = self.tabs.focused().clone();
         match cmd {
+            #[cfg(feature = "workflows")]
+            Group(i) => {
+                self.ui.panel = None;
+                let group = &mut self.ui.tools.group;
+                *group = if *group == Some(i) { None } else { Some(i) };
+            }
+            #[cfg(feature = "workflows")]
+            Browse(index) => self.browse(index, w, cx)?,
+            #[cfg(feature = "workflows")]
+            FilePage(page) => self.ui.tools.page = page,
+            #[cfg(feature = "workflows")]
+            ClearTools => self.ui.tools.clear(),
+            #[cfg(feature = "workflows")]
+            CopyTools => cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                self.ui.tools.output.clone(),
+            )),
+            #[cfg(feature = "workflows")]
+            Run(t) => {
+                if t.2.is_empty() {
+                    self.tool(t, "", w, cx)?
+                } else {
+                    self.prompt(Form::Tool(t), String::new(), w, cx)
+                }
+            }
             Act(a) => self.act(a, w, cx),
             Cancel => self.reset_input(w, cx),
             Submit => self.submit(w, cx)?,
@@ -364,7 +424,16 @@ impl Desktop {
             }
             Find => self.prompt(Form::Find, String::new(), w, cx),
             Repeat(reverse) => self.search(true, reverse, cx),
-            Mark(i) => self.tabs.current().panes[i].update(cx, |p, _| p.target = !p.target),
+            Mark(i) => {
+                let pane = &self.tabs.current().panes[i];
+                if matches!(
+                    pane.read(cx).record["session"]["protocol"].as_str(),
+                    Some("assist" | "relay")
+                ) {
+                    return Err("Guest sessions cannot join a broadcast".into());
+                }
+                pane.update(cx, |p, _| p.target = !p.target)
+            }
             Broadcast => {
                 if self.ui.live {
                     self.disarm(cx);
@@ -419,9 +488,30 @@ impl Desktop {
                     .path
                     .as_ref()
                     .ok_or("No preview profile in this mode")?;
-                self.ui
-                    .profile
-                    .save(path, &self.tabs.map(|p| p.read(cx).record.clone()))?;
+                let mut records = self.tabs.map(|p| p.read(cx).record.clone());
+                let focus = records.focused()["id"].clone();
+                while let Some((i, k)) = records.tabs.iter().enumerate().find_map(|(i, t)| {
+                    t.panes
+                        .iter()
+                        .position(|p| {
+                            matches!(p["session"]["protocol"].as_str(), Some("assist" | "relay"))
+                        })
+                        .map(|k| (i, k))
+                }) {
+                    records.active = i;
+                    records.tabs[i].focus = k;
+                    if !records.close() {
+                        return Err("Guest sessions cannot be saved".into());
+                    }
+                }
+                if let Some(i) = records
+                    .tabs
+                    .iter()
+                    .position(|t| t.panes.iter().any(|p| p["id"] == focus))
+                {
+                    records.active = i
+                }
+                self.ui.profile.save(path, &records)?;
                 self.ui.message = format!("Saved {}", path.display());
             }
             Theme | Font(_) | Restore => {
@@ -473,6 +563,10 @@ impl Desktop {
                 "o" => Cmd::Split(Edge::Bottom),
                 "r" => Cmd::Reconnect,
                 "x" => Cmd::Disconnect,
+                #[cfg(feature = "workflows")]
+                "p" if auraterm_native::workflows::current().is_some() => {
+                    Cmd::Group(self.ui.tools.group.unwrap_or(0))
+                }
                 _ => return false,
             }
         } else {
@@ -706,6 +800,79 @@ impl Render for Desktop {
                     .child(btn("Save", Cmd::Save, false)),
             );
         }
+        #[cfg(feature = "workflows")]
+        let mut workflow_panel = div().flex().flex_col().flex_none();
+        #[cfg(feature = "workflows")]
+        if auraterm_native::workflows::current().is_some() {
+            let mut strip = row("workflows");
+            for (i, (name, _)) in tools::GROUPS.iter().enumerate() {
+                strip = strip.child(btn(name, Cmd::Group(i), self.ui.tools.group == Some(i)));
+            }
+            if let Some(g) = self.ui.tools.group {
+                strip = strip.child(btn("Copy", Cmd::CopyTools, false)).child(btn(
+                    "Clear",
+                    Cmd::ClearTools,
+                    false,
+                ));
+                workflow_panel = workflow_panel.child(strip);
+                let mut actions = row("workflow-actions");
+                for t in tools::GROUPS[g].1 {
+                    actions = actions.child(btn(t.0, Cmd::Run(*t), false));
+                }
+                workflow_panel = workflow_panel.child(actions);
+                if g == 0
+                    && let Some(dir) = self
+                        .ui
+                        .tools
+                        .folder(&self.tabs.focused().read(cx).session.id)
+                    && let Some(files) = dir["entries"].as_array()
+                {
+                    let page = self.ui.tools.page;
+                    let start = page * 12;
+                    let mut list =
+                        row("remote-files").child(dir["path"].as_str().unwrap_or(".").to_owned());
+                    if dir["parent"].is_string() {
+                        list = list.child(btn("..", Cmd::Browse(None), false));
+                    }
+                    if page > 0 {
+                        list = list.child(btn("<", Cmd::FilePage(page - 1), false));
+                    }
+                    if start + 12 < files.len() {
+                        list = list.child(btn(">", Cmd::FilePage(page + 1), false));
+                    }
+                    list = list.child(format!("{} entries", files.len()));
+                    for (n, f) in files.iter().enumerate().skip(start).take(12) {
+                        let name = f["name"].as_str().unwrap_or("?");
+                        let folder = f["isDir"] == true;
+                        let text = if folder {
+                            format!("{name}/")
+                        } else {
+                            format!("{name}  {} B", f["size"])
+                        };
+                        list = list.child(btn(&text, Cmd::Browse(Some(n)), folder));
+                    }
+                    workflow_panel = workflow_panel.child(list);
+                }
+                if !self.ui.tools.output.is_empty() {
+                    workflow_panel = workflow_panel.child(
+                        div()
+                            .id("workflow-results")
+                            .track_scroll(&self.ui.tools.scroll)
+                            .flex_none()
+                            .max_h(px(148.))
+                            .overflow_y_scroll()
+                            .bg(rgb(subtle))
+                            .text_color(rgb(fg))
+                            .text_xs()
+                            .px_3()
+                            .py_1()
+                            .child(self.ui.tools.output.clone()),
+                    );
+                }
+            } else {
+                workflow_panel = workflow_panel.child(strip)
+            }
+        }
         match self.ui.panel {
             Some(Panel::Settings) => {
                 let restore = self.ui.profile.settings["restoreTabsOnStartup"] != false;
@@ -795,6 +962,13 @@ impl Render for Desktop {
             let pane = &tab.panes[i];
             let active = tab.focus == i;
             let marked = pane.read(cx).target;
+            #[cfg(feature = "workflows")]
+            let badges = auraterm_native::workflows::current()
+                .and_then(|f| f.stream(&pane.read(cx).session.id).ok())
+                .map(|s| s.badges())
+                .unwrap_or_default();
+            #[cfg(not(feature = "workflows"))]
+            let badges = String::new();
             let color = if marked && self.ui.live {
                 0xee9248
             } else if active {
@@ -834,10 +1008,16 @@ impl Render for Desktop {
                         .child(handle(
                             self.tabs.active,
                             i,
-                            format!("⠿  {}", title(pane, cx)),
+                            format!("⠿  {}{badges}", title(pane, cx)),
                             active,
                         )),
                 );
+            }
+            #[cfg(feature = "workflows")]
+            if pane.read(cx).record["session"]["protocol"] == "ssh" {
+                frame = frame.on_drop(cx.listener(move |d, files: &gpui::ExternalPaths, w, cx| {
+                    d.dropped_file(i, files, w, cx)
+                }));
             }
             grid = grid.child(
                 frame.child(
@@ -905,6 +1085,10 @@ impl Render for Desktop {
             ));
         }
         root = root.child(grid);
+        #[cfg(feature = "workflows")]
+        if auraterm_native::workflows::current().is_some() {
+            root = root.child(workflow_panel);
+        }
         if self.label == "Local" {
             let status = if self.ui.live {
                 "Broadcast active · sending to all orange panes"

@@ -1,6 +1,7 @@
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(native_services)");
     // 获取构建时间
     let build_time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     println!("cargo:rustc-env=BUILD_TIME={}", build_time);

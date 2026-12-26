@@ -226,6 +226,7 @@ impl Desktop {
 
 fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let p3 = cfg!(feature = "workflows") && args == ["--p3-smoke"];
     let p2 = args == ["--p2-smoke"];
     let smoke = args == ["--window-smoke"];
     let mut probe = None;
@@ -241,7 +242,7 @@ fn main() -> Result<(), String> {
             let ssh = auraterm_native::ssh::SshPort::new(host, port, user, fingerprint, key)?;
             (Box::new(ssh), "SSH")
         }
-        _ if p2 => (Box::new(SmokePtyAdapter), "Local"),
+        _ if p2 || p3 => (Box::new(SmokePtyAdapter), "Local"),
         _ if smoke => (Box::new(SmokePtyAdapter), "Smoke"),
         _ if ui.path.is_some() || args.is_empty() => (Box::new(PortablePtyAdapter), "Local"),
         _ => {
@@ -252,7 +253,18 @@ fn main() -> Result<(), String> {
             .into());
         }
     };
-    let monitor = p2 || smoke || probe.is_some();
+    let monitor = p3 || p2 || smoke || probe.is_some();
+    #[cfg(feature = "workflows")]
+    if p3 {
+        let root = std::env::temp_dir().join(format!(
+            "auraterm-smoke-{}",
+            auraterm_native::profile::unique_id()
+        ));
+        std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+        auraterm_native::workflows::initialize(root)?;
+    } else if !monitor && let Some(path) = ui.path.as_ref() {
+        auraterm_native::workflows::initialize(path.with_extension("services"))?;
+    }
     let passed = Arc::new(AtomicBool::new(false));
     let success = passed.clone();
     Application::new().run(move |cx: &mut App| {
@@ -307,6 +319,12 @@ fn main() -> Result<(), String> {
                         next,
                         label,
                     };
+                    #[cfg(feature = "workflows")]
+                    desktop.watch_services(cx);
+                    #[cfg(feature = "workflows")]
+                    if p3 {
+                        desktop.workflow_smoke(success.clone(), window, cx);
+                    }
                     if p2 {
                         desktop.workspace_smoke(success, window, cx)
                     } else if smoke {

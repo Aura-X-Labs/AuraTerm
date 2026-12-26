@@ -1,0 +1,573 @@
+//! Native services are enabled only for interactive preview windows. A pane
+//! owns a lease, never credentials, and disappears from the router on exit.
+use auraterm_services::{
+    self as services, AppHandle, Manager,
+    shared_session::{SessionProtocol, SharedSessionPort},
+    zmodem::ZmodemState,
+};
+use auraterm_session_core::{
+    pty_broker::{
+        CloseReason, LocalTerminalPort, OpenTerminalRequest, PtyBroker, PtyLease, TerminalHandle,
+        TerminalSize,
+    },
+    terminal_event_hub::{SubscriptionToken, TerminalEvent, TerminalEventHub},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+static FLOW: OnceLock<Workflows> = OnceLock::new();
+pub fn current() -> Option<&'static Workflows> {
+    FLOW.get()
+}
+pub fn initialize(root: PathBuf) -> Result<(), String> {
+    FLOW.set(Workflows::new(root))
+        .map_err(|_| "Services already started".to_string())
+}
+
+#[derive(Default)]
+struct Router {
+    streams: Mutex<HashMap<String, Arc<Stream>>>,
+    events: TerminalEventHub,
+    notices: Mutex<VecDeque<(String, Value)>>,
+    guests: Mutex<HashMap<String, mpsc::SyncSender<TerminalEvent>>>,
+}
+impl Router {
+    fn notify(&self, name: &str, value: Value) {
+        if name.starts_with("pty-output:") || name.starts_with("pty-exit:") {
+            if let Some(id) = value["id"].as_str() {
+                let sender = self.guests.lock().unwrap().get(id).cloned();
+                if let Some(tx) = sender {
+                    let event = if let Some(text) = value["data"].as_str() {
+                        TerminalEvent::Output(text.as_bytes().to_owned())
+                    } else {
+                        TerminalEvent::Exit(
+                            value["message"].as_str().unwrap_or("Ended").to_string(),
+                        )
+                    };
+                    // Do not block the relay runtime on a hidden or closed tab.
+                    if tx.try_send(event).is_err() {
+                        self.guests.lock().unwrap().remove(id);
+                    }
+                }
+            }
+            return;
+        }
+        let mut q = self.notices.lock().unwrap();
+        if q.len() >= 256 {
+            q.pop_front();
+        }
+        q.push_back((name.into(), value));
+    }
+    fn get(&self, id: &str) -> Result<Arc<Stream>, String> {
+        self.streams
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Session ended".into())
+    }
+}
+#[services::async_trait]
+impl SharedSessionPort for Router {
+    async fn contains(&self, protocol: SessionProtocol, id: &str) -> bool {
+        self.get(id).is_ok_and(|s| s.matches(protocol))
+    }
+    fn subscribe_rx(
+        &self,
+        id: &str,
+        mut sink: Box<dyn FnMut(&TerminalEvent) + Send>,
+    ) -> SubscriptionToken {
+        self.events.subscribe(id, move |e| sink(e))
+    }
+    fn unsubscribe_rx(&self, token: &SubscriptionToken) {
+        self.events.unsubscribe(token)
+    }
+    async fn write_tx(
+        &self,
+        protocol: SessionProtocol,
+        id: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let stream = self.get(id)?;
+        let until = stream.control.lock().unwrap();
+        if !stream.matches(protocol) || !until.is_some_and(|v| v > Instant::now()) {
+            return Err("Remote input is disabled or expired".into());
+        }
+        stream.write(bytes)
+    }
+}
+
+pub struct Workflows {
+    pub app: AppHandle,
+    router: Arc<Router>,
+    pub root: PathBuf,
+    pub sync: tokio::sync::Mutex<()>,
+    epoch: Arc<Mutex<u64>>,
+}
+impl Workflows {
+    pub fn new(root: PathBuf) -> Self {
+        let router = Arc::new(Router::default());
+        let sink = Arc::downgrade(&router);
+        let app = AppHandle::new(root.clone(), router.clone(), move |name, v| {
+            if let Some(r) = sink.upgrade() {
+                r.notify(name, v)
+            }
+        });
+        Self {
+            app,
+            router,
+            root,
+            epoch: Arc::default(),
+            sync: tokio::sync::Mutex::new(()),
+        }
+    }
+    pub fn register(&self, id: &str, broker: &Arc<PtyBroker>, lease: Arc<PtyLease>) -> Arc<Stream> {
+        let stream = Arc::new(Stream {
+            id: id.into(),
+            broker: Arc::downgrade(broker),
+            lease,
+            router: Arc::downgrade(&self.router),
+            app: self.app.clone(),
+            protocol: Mutex::new(None),
+            control: Mutex::new(None),
+            armed: AtomicBool::new(false),
+            output: Mutex::default(),
+        });
+        self.router
+            .streams
+            .lock()
+            .unwrap()
+            .insert(id.into(), stream.clone());
+        stream
+    }
+    pub fn stream(&self, id: &str) -> Result<Arc<Stream>, String> {
+        self.router.get(id)
+    }
+    pub fn end(&self, id: &str) {
+        let s = self.router.streams.lock().unwrap().remove(id);
+        if let Some(s) = s {
+            s.grant(None);
+            if s.protocol.lock().unwrap().is_some() {
+                self.stop_sharing(id);
+            }
+            self.router
+                .events
+                .publish(id, &TerminalEvent::Exit("Disconnected".into()));
+            self.router.events.drop_session(id);
+            self.app.state::<ZmodemState>().reset_session(id);
+        }
+    }
+    pub fn stop_sharing(&self, id: &str) {
+        let app = self.app.clone();
+        let id = id.to_owned();
+        services::runtime().spawn(async move {
+            if let Ok(Some(status)) = services::assist_host::assist_status(app.state())
+                && status.local_session_id == id
+            {
+                let _ = services::assist_host::assist_stop(
+                    app.clone(),
+                    app.state(),
+                    Some("Session closed".into()),
+                )
+                .await;
+            }
+            let _ = services::cloud_bridge::cloud_bridge_stop_share(app.state(), id).await;
+        });
+    }
+    pub fn generation(&self) -> u64 {
+        *self.epoch.lock().unwrap()
+    }
+    pub fn approve(&self, id: &str, expected: u64, seconds: u64) -> Result<(), String> {
+        let generation = self.epoch.lock().unwrap();
+        if *generation != expected {
+            return Err("Grant was revoked before approval".into());
+        }
+        let stream = self.stream(id)?;
+        stream.grant(Some(seconds));
+        let weak = Arc::downgrade(&stream);
+        services::runtime().spawn(async move {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            if let Some(s) = weak.upgrade()
+                && !s.can_control()
+                && let Some(r) = s.router.upgrade()
+            {
+                r.notify("control-expired", json!({"id":s.id}));
+            }
+        });
+        Ok(())
+    }
+    pub fn enable_bridge(&self, expected: u64) -> Result<(), String> {
+        let generation = self.epoch.lock().unwrap();
+        if *generation != expected {
+            return Err("Sharing request was revoked".into());
+        }
+        services::cloud_bridge::cloud_bridge_set_allow_remote_send(self.app.state(), true)?;
+        let app = self.app.clone();
+        let epoch = self.epoch.clone();
+        services::runtime().spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let generation = epoch.lock().unwrap();
+            if *generation == expected {
+                let _ =
+                    services::cloud_bridge::cloud_bridge_set_allow_remote_send(app.state(), false);
+            }
+        });
+        Ok(())
+    }
+    pub fn cancel_bridge(&self, expected: u64) {
+        let generation = self.epoch.lock().unwrap();
+        if *generation == expected {
+            let _ =
+                services::cloud_bridge::cloud_bridge_set_allow_remote_send(self.app.state(), false);
+        }
+    }
+    pub fn revoke(&self) {
+        let mut epoch = self.epoch.lock().unwrap();
+        *epoch = epoch.wrapping_add(1);
+        let _ = services::cloud_bridge::cloud_bridge_set_allow_remote_send(self.app.state(), false);
+        for stream in self.router.streams.lock().unwrap().values() {
+            stream.grant(None)
+        }
+    }
+    pub fn drain(&self) -> Vec<(String, Value)> {
+        self.router.notices.lock().unwrap().drain(..).collect()
+    }
+    pub fn report(&self, name: &str, value: Value) {
+        self.router.notify(name, value)
+    }
+    pub fn share_port(&self) -> Arc<dyn SharedSessionPort> {
+        self.router.clone()
+    }
+    pub fn log(&self, id: &str, on: bool) -> Result<String, String> {
+        let stream = self.stream(id)?;
+        let mut out = stream.output.lock().unwrap();
+        if !on {
+            out.file = None;
+            return Ok("Log stopped".into());
+        }
+        let dir = self.root.join("logs");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("{}-{}.log", id, crate::profile::unique_id()));
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        out.file = Some(options.open(&path).map_err(|e| e.to_string())?);
+        Ok(path.display().to_string())
+    }
+}
+
+pub struct Stream {
+    id: String,
+    lease: Arc<PtyLease>,
+    broker: Weak<PtyBroker>,
+    router: Weak<Router>,
+    app: AppHandle,
+    protocol: Mutex<Option<SessionProtocol>>,
+    control: Mutex<Option<Instant>>,
+    output: Mutex<Output>,
+    armed: AtomicBool,
+}
+impl Stream {
+    fn matches(&self, protocol: SessionProtocol) -> bool {
+        *self.protocol.lock().unwrap() == Some(protocol)
+            && self.broker.upgrade().is_some_and(|b| b.contains(&self.id))
+    }
+    pub fn identify(&self, protocol: SessionProtocol) {
+        *self.protocol.lock().unwrap() = Some(protocol)
+    }
+    pub fn report_size(&self, size: TerminalSize) {
+        if self.protocol.lock().unwrap().is_none() {
+            return;
+        }
+        let app = self.app.clone();
+        let id = self.id.clone();
+        services::runtime().spawn(async move {
+            let _ = services::cloud_bridge::cloud_bridge_report_size(
+                app.state(),
+                id,
+                size.cols,
+                size.rows,
+            )
+            .await;
+        });
+    }
+    pub fn grant(&self, seconds: Option<u64>) {
+        *self.control.lock().unwrap() =
+            seconds.map(|n| Instant::now() + Duration::from_secs(n.min(600)))
+    }
+    pub fn badges(&self) -> String {
+        let mut badges = String::new();
+        if self.can_control() {
+            badges.push_str(" CONTROL")
+        }
+        if self.armed.load(Ordering::Acquire) {
+            badges.push_str(" ZMODEM")
+        }
+        let out = self.output.lock().unwrap();
+        if out.file.is_some() {
+            badges.push_str(" REC")
+        }
+        if out.reply.is_some() {
+            badges.push_str(" REPLY")
+        }
+        badges
+    }
+    pub fn can_control(&self) -> bool {
+        self.control
+            .lock()
+            .unwrap()
+            .is_some_and(|v| v > Instant::now())
+    }
+    pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.lease.write(
+            self.broker.upgrade().ok_or("Session closed")?.as_ref(),
+            bytes,
+        )
+    }
+    pub fn rule(&self, pattern: &str, cooldown: u64, reply: Option<String>) -> Result<(), String> {
+        let regex = if pattern.is_empty() {
+            None
+        } else {
+            Some(
+                regex::RegexBuilder::new(pattern)
+                    .size_limit(512 * 1024)
+                    .build()
+                    .map_err(|e| e.to_string())?,
+            )
+        };
+        let mut out = self.output.lock().unwrap();
+        out.decoder = Default::default();
+        out.rule = regex;
+        out.reply = reply;
+        out.last = None;
+        out.tail.clear();
+        out.cooldown = Duration::from_millis(cooldown.max(500));
+        Ok(())
+    }
+    pub fn arm(&self, on: bool) -> Result<(), String> {
+        if self.armed.swap(on, Ordering::AcqRel) && !on {
+            let state = self.app.state::<ZmodemState>();
+            if state.active(&self.id) {
+                self.write(&state.cancel(&self.app, &self.id))?;
+            } else {
+                state.reset_session(&self.id);
+            }
+        }
+        Ok(())
+    }
+    pub fn send_file(&self, path: &Path) -> Result<(), String> {
+        if !self.armed.load(Ordering::Acquire) {
+            return Err("Enable Zmodem first".into());
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid file name")?;
+        let meta = path.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > 256 * 1024 * 1024 {
+            return Err("Expected a file up to 256 MiB".into());
+        }
+        let b = fs::read(path).map_err(|e| e.to_string())?;
+        let response =
+            self.app
+                .state::<ZmodemState>()
+                .start_send(&self.app, &self.id, name.into(), b)?;
+        self.write(&response)
+    }
+    pub fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        if !self.armed.load(Ordering::Acquire) {
+            return Ok(bytes.to_owned());
+        }
+        let chunk = self
+            .app
+            .state::<ZmodemState>()
+            .process_incoming(&self.app, &self.id, bytes);
+        self.write(&chunk.response)?;
+        Ok(chunk.terminal)
+    }
+    pub fn observe(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let Some(router) = self.router.upgrade() else {
+            return;
+        };
+        if self.protocol.lock().unwrap().is_some() {
+            router
+                .events
+                .publish(&self.id, &TerminalEvent::Output(bytes.to_vec()));
+        }
+        let mut output = self.output.lock().unwrap();
+        if let Some(file) = &mut output.file
+            && let Err(e) = file.write_all(bytes)
+        {
+            output.file = None;
+            router.notify("log-error", json!({"id":self.id,"message":e.to_string()}));
+        }
+        if let Some(hit) = output.check(bytes) {
+            let reply = output.reply.clone();
+            drop(output);
+            router.notify("rule-match", json!({"id":self.id,"text":hit}));
+            if let Some(reply) = reply
+                && let Err(e) = self.write(reply.as_bytes())
+            {
+                router.notify("reply-error", json!(e));
+            }
+        }
+    }
+}
+#[derive(Default)]
+struct Output {
+    file: Option<File>,
+    decoder: services::util::Utf8StreamDecoder,
+    rule: Option<regex::Regex>,
+    tail: String,
+    last: Option<Instant>,
+    cooldown: Duration,
+    reply: Option<String>,
+}
+impl Output {
+    fn check(&mut self, b: &[u8]) -> Option<String> {
+        let rule = self.rule.as_ref()?;
+        let old = self.tail.len();
+        self.tail.push_str(&self.decoder.push(b));
+        let hit = rule
+            .find_iter(&self.tail)
+            .find(|m| m.end() > old && !m.is_empty())
+            .map(|m| m.as_str().chars().take(160).collect());
+        if self.tail.len() > 4096 {
+            let n = self.tail.ceil_char_boundary(self.tail.len() - 4096);
+            self.tail.drain(..n);
+        }
+        if hit.is_some() && self.last.is_none_or(|v| v.elapsed() >= self.cooldown) {
+            self.last = Some(Instant::now());
+            return hit;
+        }
+        None
+    }
+}
+
+/// Guest tabs are intentionally transient. Never put an invitation in a
+/// workspace snapshot or keep it on the broker after joining.
+pub struct GuestPort(pub Mutex<Option<(bool, Value)>>);
+struct GuestHandle {
+    id: String,
+    relay: bool,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    events: Option<mpsc::Receiver<TerminalEvent>>,
+    closed: bool,
+}
+impl LocalTerminalPort for GuestPort {
+    fn open(&self, r: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {
+        let flow = current().ok_or("No interactive service runtime")?;
+        let (relay, mut args) = self.0.lock().unwrap().take().ok_or("Invite already used")?;
+        let id = r.session_id.clone();
+        args["id"] = json!(id);
+        let (out, events) = mpsc::sync_channel(128);
+        flow.router.guests.lock().unwrap().insert(id.clone(), out);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+        let name = id.clone();
+        services::runtime().spawn(async move {
+            let id = name;
+            let join = if relay {
+                "relay_connect"
+            } else {
+                "assist_join"
+            };
+            let input = if relay {
+                "write_relay_input"
+            } else {
+                "write_assist_input"
+            };
+            match flow.app.invoke(join, args).await {
+                Ok(_) if !flow.router.guests.lock().unwrap().contains_key(&id) => {
+                    // The tab closed before the asynchronous admission completed.
+                    let close = if relay {
+                        "close_relay_session"
+                    } else {
+                        "close_assist_session"
+                    };
+                    let _ = flow.app.invoke(close, json!({"id":id})).await;
+                    return;
+                }
+                Ok(v) => flow.report(join, v),
+                Err(e) => {
+                    flow.report(&format!("pty-exit:{id}"), json!({"id":id,"message":e}));
+                    return;
+                }
+            }
+            while let Some(bytes) = rx.recv().await {
+                if let Err(e) = flow
+                    .app
+                    .invoke(
+                        input,
+                        json!({"id":id,"data":String::from_utf8_lossy(&bytes)}),
+                    )
+                    .await
+                {
+                    flow.report("guest-input", json!({"id":id,"message":e}));
+                }
+            }
+        });
+        Ok(Box::new(GuestHandle {
+            id,
+            relay,
+            tx,
+            events: Some(events),
+            closed: false,
+        }))
+    }
+}
+impl TerminalHandle for GuestHandle {
+    fn take_events(&mut self) -> Option<mpsc::Receiver<TerminalEvent>> {
+        self.events.take()
+    }
+    fn write(&self, b: &[u8]) -> Result<(), String> {
+        self.tx.try_send(b.to_vec()).map_err(|e| e.to_string())
+    }
+    // The host owns the shared grid.
+    fn resize(&self, _: TerminalSize) -> Result<(), String> {
+        Ok(())
+    }
+    fn close(&mut self, _: CloseReason) -> Result<(), String> {
+        if !self.closed
+            && let Some(flow) = current()
+        {
+            self.closed = true;
+            flow.router.guests.lock().unwrap().remove(&self.id);
+            let id = self.id.clone();
+            let name = if self.relay {
+                "close_relay_session"
+            } else {
+                "close_assist_session"
+            };
+            services::runtime().spawn(async move {
+                let _ = flow.app.invoke(name, json!({"id":id})).await;
+            });
+        }
+        Ok(())
+    }
+}
+impl Drop for GuestHandle {
+    fn drop(&mut self) {
+        let _ = self.close(CloseReason::LocalRequest);
+    }
+}

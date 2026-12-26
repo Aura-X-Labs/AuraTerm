@@ -1,6 +1,9 @@
 use serde::Serialize;
 use std::collections::HashMap;
+#[cfg(not(native_services))]
 use std::fs::{File, OpenOptions};
+#[cfg(native_services)]
+use tempfile::NamedTempFile as File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use zmodem2::{Action, Event, FileInfo, Position, Receiver, Sender};
 
+#[path = "zmodem/detector.rs"]
 mod detector;
 use detector::{Detector, Direction};
 #[cfg(test)]
@@ -143,6 +147,11 @@ impl ZmodemState {
             session.detector.reset();
         }
         expired
+    }
+
+    #[cfg(native_services)]
+    pub fn active(&self, id: &str) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| sessions.get(id).is_some_and(|s| s.transfer.is_some()))
     }
 
     pub fn reset_session(&self, id: &str) {
@@ -506,6 +515,10 @@ fn drive_receiver(
                 })?;
                 let file_name = safe_file_name(&name);
                 let path = unique_path(&transfer.directory, &file_name);
+                #[cfg(native_services)]
+                let file = File::new_in(&transfer.directory)
+                    .map_err(|error| format!("Failed to stage Zmodem download: {error}"))?;
+                #[cfg(not(native_services))]
                 let file = OpenOptions::new()
                     .create_new(true)
                     .write(true)
@@ -532,6 +545,13 @@ fn drive_receiver(
                 if let Some(file) = transfer.file.as_mut() {
                     file.flush()
                         .map_err(|error| format!("Failed to finalize Zmodem download: {error}"))?;
+                }
+                // Drop unfinished files on timeout, disconnect, or cancellation.
+                #[cfg(native_services)]
+                {
+                    let file = transfer.file.take().ok_or("Missing Zmodem download")?;
+                    let path = transfer.local_path.as_ref().ok_or("Missing Zmodem destination")?;
+                    file.persist_noclobber(path).map_err(|error| format!("Failed to publish Zmodem download: {error}"))?;
                 }
                 emit_event(
                     app,
@@ -659,6 +679,13 @@ fn unique_path(directory: &Path, file_name: &str) -> PathBuf {
     directory.join(format!("{stem}-{}", uuid::Uuid::new_v4()))
 }
 
+#[cfg(native_services)]
+fn download_directory(app:&AppHandle)->PathBuf {
+    use tauri::Manager;
+    app.path().app_config_dir().expect("preview directory").join("downloads")
+}
+
+#[cfg(not(native_services))]
 fn download_directory(app: &AppHandle) -> PathBuf {
     crate::settings::get_settings(app.clone())
         .ok()
@@ -666,6 +693,7 @@ fn download_directory(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|| expand_tilde(&crate::distribution::default_download_dir_tilde()))
 }
 
+#[cfg(not(native_services))]
 fn expand_tilde(value: &str) -> PathBuf {
     if value == "~" || value.starts_with("~/") {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));

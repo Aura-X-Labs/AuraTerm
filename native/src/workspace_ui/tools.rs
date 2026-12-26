@@ -1,0 +1,1157 @@
+//! Explicit desktop actions. Neither terminal output nor network replies can
+//! dispatch commands. Only the focused session supplies a local session id.
+use super::*;
+use auraterm_native::workflows::{GuestPort, current};
+use auraterm_services::{self as svc, shared_session::SessionProtocol};
+use std::sync::Mutex;
+
+#[derive(Clone, Copy)]
+pub(super) struct Tool(pub &'static str, pub &'static str, pub &'static str);
+const LIST: Tool = Tool("List", "ls", "Remote directory \u{b7} . for current");
+const UPLOAD: Tool = Tool(
+    "Upload",
+    "put",
+    "sftp or scp | local file | remote folder | WRITE (may overwrite) or RESUME",
+);
+const DOWNLOAD: Tool = Tool(
+    "Download",
+    "get",
+    "sftp or scp | remote file | local folder | NEW or RESUME",
+);
+
+fn password_field(text: &str, n: usize) -> Result<&str, String> {
+    text.splitn(n, '|')
+        .nth(n - 1)
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| "Missing password".into())
+}
+
+fn confirm_account(state: &Value, email: Option<&str>, password: &str) -> Result<(), String> {
+    if state["signedIn"] != true
+        || email.is_none()
+        || email != state["email"].as_str()
+        || password.is_empty()
+    {
+        return Err("Account deletion cancelled: recheck sign-in and confirmation".into());
+    }
+    Ok(())
+}
+
+fn transfer_prompt(path: &str, folder: &str) -> Result<String, String> {
+    // A dropped or remote file name must never supply its own confirmation.
+    if [path, folder]
+        .iter()
+        .any(|s| s.contains('|') || s.trim() != *s || s.chars().any(char::is_control))
+        || path.len() + folder.len() > 4000
+    {
+        return Err("Path cannot be represented in the transfer form".into());
+    }
+    Ok(if folder.is_empty() {
+        format!("sftp | {path} | ")
+    } else {
+        format!("sftp | {path} | {folder} | ")
+    })
+}
+
+pub(super) const GROUPS: &[(&str, &[Tool])] = &[
+    (
+        "Files",
+        &[
+            LIST,
+            Tool("Read", "read", "Remote text file"),
+            Tool("New folder", "mkdir", "Parent | folder name"),
+            Tool("Write", "write", "Remote path | REPLACE | new text"),
+            Tool("Remove", "remove", "Remote path | file or dir | DELETE"),
+            UPLOAD,
+            DOWNLOAD,
+            Tool("Cancel transfer", "stop-file", ""),
+            Tool(
+                "Enable Zmodem",
+                "arm",
+                "Type ENABLE to allow incoming files in preview downloads for this pane",
+            ),
+            Tool(
+                "Zmodem send",
+                "send",
+                "Local file · start rz on the receiver first",
+            ),
+            Tool("Disable / cancel", "disarm", ""),
+        ],
+    ),
+    (
+        "Tunnels",
+        &[
+            Tool("List", "tunnels", ""),
+            Tool(
+                "Local",
+                "local",
+                "Name | loopback port | destination | destination port",
+            ),
+            Tool(
+                "Remote",
+                "remote",
+                "Name | loopback port | destination | destination port",
+            ),
+            Tool("Dynamic", "dynamic", "Name | loopback SOCKS5 port"),
+            Tool("Stop", "stop", "Tunnel name"),
+        ],
+    ),
+    (
+        "Output",
+        &[
+            Tool("Start log", "log", ""),
+            Tool("Stop log", "unlog", ""),
+            Tool(
+                "Match",
+                "match",
+                "Regular expression for this pane · 2 s cooldown",
+            ),
+            Tool(
+                "Auto reply",
+                "reply",
+                "Pattern | reply | ENABLE · sent only to this pane",
+            ),
+            Tool("Clear rule", "clear", ""),
+        ],
+    ),
+    (
+        "AI",
+        &[
+            Tool(
+                "Configure",
+                "model",
+                "openai-compatible or anthropic | model | HTTPS base URL or default",
+            ),
+            Tool(
+                "Set key",
+                "apikey",
+                "API key · stored by the preview credential service",
+            ),
+            Tool("Clear key", "ai_clear_api_key", ""),
+            Tool("Test", "ai_test_connection", ""),
+            Tool("Ask", "ask", "Question only · no terminal content sent"),
+            Tool("Review context", "context", ""),
+            Tool(
+                "Ask with context",
+                "ask-context",
+                "Question · sends the previously reviewed excerpt to the configured provider",
+            ),
+            Tool("Cancel", "ai-cancel", ""),
+            Tool("Copy reply", "copy-ai", ""),
+        ],
+    ),
+    (
+        "Account",
+        &[
+            Tool("Status", "auraxlab_account_state", ""),
+            Tool("Sign in", "login", "Email|password · console remains off"),
+            Tool(
+                "Register",
+                "signup",
+                "Email|username|password (preserves spaces)",
+            ),
+            Tool("Request code", "code", "Account email"),
+            Tool("Verify", "verify", "Email | verification code"),
+            Tool("Refresh", "auraxlab_account_refresh", ""),
+            Tool(
+                "Enable console",
+                "enable",
+                "Email|password · enroll this preview device",
+            ),
+            Tool("Pause console", "auraxlab_account_pause_console", ""),
+            Tool("Sign out", "auraxlab_account_logout", ""),
+            Tool(
+                "Delete account",
+                "delete-check",
+                "Permanent account and cloud data deletion. Type DELETE followed by a space and your signed-in email",
+            ),
+        ],
+    ),
+    (
+        "Sync",
+        &[
+            Tool("Status", "get_sync_config", ""),
+            Tool("Test", "cloud_sync_test_connection", ""),
+            Tool(
+                "Merge",
+                "sync",
+                "Type SYNC to merge preview bookmarks and display preferences with your account",
+            ),
+            Tool(
+                "Confirm deletes",
+                "sync-delete",
+                "Type CONFIRM DELETES only after reviewing the pending deletions",
+            ),
+            Tool(
+                "Pull copy",
+                "pull",
+                "Type PULL to retrieve a copy into isolated staging",
+            ),
+            Tool(
+                "Apply copy",
+                "apply",
+                "Type APPLY to replace in-memory bookmarks and display settings · Save separately",
+            ),
+            Tool(
+                "Share folder",
+                "publish",
+                "Group | label | SHARE · 24 hours, one redemption",
+            ),
+            Tool("Shares", "list_bookmark_shares", ""),
+            Tool("Revoke", "unpublish", "Share route | REVOKE"),
+            Tool("Redeem", "redeem", "Share link or invitation code"),
+            Tool(
+                "Import preview",
+                "import",
+                "Preview plan ID | IMPORT - omit credentials and login scripts",
+            ),
+            Tool("Subscribe", "subscribe", "Share code | bundle ID | label"),
+            Tool("Subscriptions", "list_bookmark_subscriptions", ""),
+            Tool("Refresh", "refresh", "Subscribed bundle ID"),
+            Tool("Forget", "forget", "Subscribed bundle ID"),
+        ],
+    ),
+    (
+        "Assist",
+        &[
+            Tool("Status", "assist_status", ""),
+            Tool(
+                "Host",
+                "host",
+                "Type SHARE to invite one viewer · approval required",
+            ),
+            Tool(
+                "Switch here",
+                "switch",
+                "Type SHARE to move assistance to the focused pane",
+            ),
+            Tool("Join", "join", "Invitation code | display name"),
+            Tool("Allow view", "view", "Connection ID"),
+            Tool("Deny", "deny", "Connection ID"),
+            Tool("Grant 60s", "grant", "Connection ID | CONTROL"),
+            Tool("Revoke", "revoke", ""),
+            Tool("Remove", "kick", "Connection ID"),
+            Tool("Request control", "request", ""),
+            Tool("Release", "release", ""),
+            Tool("Extend", "assist_extend", ""),
+            Tool("End", "end", ""),
+        ],
+    ),
+    (
+        "Relay",
+        &[
+            Tool("Status", "cloud_bridge_status", ""),
+            Tool("Devices", "relay_list_devices", ""),
+            Tool(
+                "Share view",
+                "share",
+                "Type SHARE to publish the focused pane read-only",
+            ),
+            Tool(
+                "Share 60s",
+                "temporary",
+                "Type CONTROL to allow a separately approved controller for at most 60 seconds",
+            ),
+            Tool("Peers", "relay_provider_status", ""),
+            Tool("Unshare", "unshare", ""),
+            Tool("Attach", "attach", "Device ID | session ID"),
+            Tool(
+                "Request attach",
+                "attach-control",
+                "Device ID | session ID | CONTROL",
+            ),
+            Tool("Allow viewer", "relay-view", "Connection ID"),
+            Tool("Deny", "relay-deny", "Connection ID"),
+            Tool("Grant 60s", "relay-grant", "Connection ID | CONTROL"),
+            Tool("Revoke all", "relay-revoke", ""),
+            Tool("Remove", "relay-kick", "Connection ID"),
+            Tool("Request control", "request", ""),
+            Tool("Release", "release", ""),
+        ],
+    ),
+];
+
+#[derive(Default)]
+pub(super) struct Tools {
+    pub group: Option<usize>,
+    pub output: String,
+    pub scroll: gpui::ScrollHandle,
+    pub(super) listing: Option<(String, Value)>,
+    pub(super) page: usize,
+    delete_email: Option<String>,
+    answer: String,
+    request: String,
+    excerpt: Option<(String, String)>,
+    transfers: std::collections::HashMap<String, String>,
+}
+fn show(v: Value) -> String {
+    match v {
+        Value::String(s) => s,
+        Value::Null => "Done".into(),
+        _ => serde_json::to_string_pretty(&v).unwrap_or_default(),
+    }
+}
+impl Tools {
+    pub(super) fn folder(&self, id: &str) -> Option<&Value> {
+        self.listing
+            .as_ref()
+            .filter(|(owner, _)| owner == id)
+            .map(|(_, v)| v)
+    }
+    pub(super) fn clear(&mut self) {
+        self.output.clear();
+        self.delete_email = None;
+        self.listing = None;
+        self.answer.clear();
+        self.excerpt = None;
+    }
+    fn append(&mut self, text: &str) {
+        self.output.push_str(text);
+        self.scroll.scroll_to_bottom();
+        if self.output.len() > 64000 {
+            let n = self.output.ceil_char_boundary(self.output.len() - 64000);
+            self.output.drain(..n);
+        }
+    }
+}
+impl Desktop {
+    pub(crate) fn watch_services(&mut self, cx: &mut Context<Self>) {
+        let Some(flow) = current() else { return };
+        cx.spawn(async move |view, cx| {
+            loop {
+                Timer::after(Duration::from_millis(90)).await;
+                let events = flow.drain();
+                if events.is_empty() {
+                    if view.upgrade().is_none() {
+                        break;
+                    }
+                    continue;
+                }
+                if view
+                    .update(cx, |d, cx| {
+                        for (name, v) in events {
+                            let tools = &mut d.ui.tools;
+                            if name == "transfer-ended" {
+                                tools.transfers.retain(|_, id| v != *id);
+                                continue;
+                            }
+                            if name == "ai-stream" {
+                                if v["requestId"] != tools.request {
+                                    continue;
+                                }
+                                if let Some(txt) = v["text"].as_str() {
+                                    if tools.answer.len() < 64000 {
+                                        tools.answer.push_str(txt)
+                                    }
+                                    tools.append(txt);
+                                }
+                                if v["kind"] != "delta" {
+                                    tools.append(&format!(
+                                        "\n{}\n",
+                                        v["message"]
+                                            .as_str()
+                                            .or(v["kind"].as_str())
+                                            .unwrap_or("done")
+                                    ))
+                                }
+                            } else if name == "remote-directory" {
+                                tools.page = 0;
+                                tools.listing = Some((
+                                    v["id"].as_str().unwrap_or_default().to_owned(),
+                                    v["listing"].clone(),
+                                ));
+                            } else if name == "apply-copy" {
+                                match Profile::import(v["settings"].clone(), v["bookmarks"].clone())
+                                {
+                                    Ok(copy) => {
+                                        d.ui.profile.bookmarks = copy.bookmarks;
+                                        for k in ["fontSize", "uiThemeMode"] {
+                                            d.ui.profile.settings[k] = copy.settings[k].clone()
+                                        }
+                                        for tab in &d.tabs.tabs {
+                                            for p in &tab.panes {
+                                                d.ui.configure(p, cx)
+                                            }
+                                        }
+                                        d.ui.tools.append("Copy applied · Save to persist\n");
+                                    }
+                                    Err(e) => tools.append(&e),
+                                }
+                            } else {
+                                if name == "ssh-transfer-progress"
+                                    && matches!(
+                                        v["status"].as_str(),
+                                        Some("completed" | "cancelled" | "failed")
+                                    )
+                                {
+                                    tools.transfers.retain(|_, id| v["transferId"] != *id);
+                                }
+                                if name == "rule-match" {
+                                    d.ui.message = format!("{} · {}", v["id"], v["text"]);
+                                }
+                                let entry = if name == "ssh-transfer-progress"
+                                    || name.starts_with("zmodem:")
+                                {
+                                    v.to_string()
+                                } else {
+                                    show(v)
+                                };
+                                tools.append(&format!("\n{name}  {entry}\n"));
+                                if tools.group.is_none() && name != "rule-match" {
+                                    d.ui.message = format!("{name} · Ctrl Shift P for details")
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn dropped_file(
+        &mut self,
+        i: usize,
+        files: &gpui::ExternalPaths,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.tabs.current().panes.get(i) else {
+            return;
+        };
+        if pane.read(cx).record["session"]["protocol"] != "ssh" {
+            return;
+        }
+        let [path] = files.paths() else {
+            self.ui.message = "Drop one file at a time".into();
+            cx.notify();
+            return;
+        };
+        let folder = self
+            .ui
+            .tools
+            .folder(&pane.read(cx).session.id)
+            .and_then(|v| v["path"].as_str())
+            .unwrap_or(".");
+        let Some(local) = path.to_str() else { return };
+        match transfer_prompt(local, folder) {
+            Ok(input) => {
+                self.act(Action::Focus(i), w, cx);
+                self.ui.tools.group = Some(0);
+                self.prompt(Form::Tool(UPLOAD), input, w, cx);
+            }
+            Err(e) => self.ui.message = e,
+        }
+        cx.notify();
+    }
+    pub(super) fn browse(
+        &mut self,
+        index: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let listing = self
+            .ui
+            .tools
+            .folder(&self.tabs.focused().read(cx).session.id)
+            .ok_or("List this pane first")?;
+        let (path, dir) = match index {
+            None => (&listing["parent"], true),
+            Some(n) => (
+                &listing["entries"][n]["path"],
+                listing["entries"][n]["isDir"] == true,
+            ),
+        };
+        let path = path
+            .as_str()
+            .ok_or("Entry no longer available")?
+            .to_string();
+        if dir {
+            return self.tool(LIST, &path, w, cx);
+        }
+        self.prompt(Form::Tool(DOWNLOAD), transfer_prompt(&path, "")?, w, cx);
+        Ok(())
+    }
+    fn guest(&mut self, relay: bool, args: Value, w: &mut Window, cx: &mut Context<Self>) {
+        let port = make_broker(GuestPort(Mutex::new(Some((relay, args)))));
+        let pane = new_pane(&port, &mut self.next, cx);
+        let protocol = if relay { "relay" } else { "assist" };
+        pane.update(cx,|p,_|p.record=json!({"id":profile::unique_id(),"title":format!("Guest · {protocol}"),"session":{"protocol":protocol}}));
+        self.ui.configure(&pane, cx);
+        self.tabs.add(pane);
+        self.tabs.focused().read(cx).focus.focus(w);
+    }
+    pub(super) fn tool(
+        &mut self,
+        tool: Tool,
+        text: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let flow = current().ok_or("No service runtime")?;
+        let Tool(label, cmd, _) = tool;
+        let delete_email = self.ui.tools.delete_email.take();
+        if cmd == "delete-check" {
+            let email = text
+                .strip_prefix("DELETE ")
+                .filter(|s| s.contains('@'))
+                .ok_or("Account deletion cancelled")?;
+            self.ui.tools.delete_email = Some(email.into());
+            self.prompt(Form::Tool(Tool("Delete account","delete-password","Enter account password and press Enter to PERMANENTLY DELETE this account. Esc cancels.")),String::new(),w,cx);
+            return Ok(());
+        }
+        let fields = text.split('|').map(str::trim).collect::<Vec<_>>();
+        let arg = |i: usize| {
+            fields
+                .get(i)
+                .copied()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Missing field {}", i + 1))
+        };
+        let confirm = |i, word: &str| {
+            if arg(i)? == word {
+                Ok(())
+            } else {
+                Err(format!("Expected {word}"))
+            }
+        };
+        let port = |i| {
+            arg(i)?
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| "Invalid port".to_string())
+        };
+        let pane = self.tabs.focused().read(cx);
+        let id = pane.session.id.clone();
+        let protocol = pane.record["session"]["protocol"].as_str().unwrap_or("");
+        let remote = matches!(protocol, "assist" | "relay");
+        let title = title(self.tabs.focused(), cx);
+        let t = &mut self.ui.tools;
+        let app = flow.app.clone();
+        if remote
+            && matches!(
+                cmd,
+                "host"
+                    | "switch"
+                    | "share"
+                    | "temporary"
+                    | "arm"
+                    | "send"
+                    | "reply"
+                    | "grant"
+                    | "relay-grant"
+            )
+        {
+            return Err("Guest sessions cannot be re-shared or automated".into());
+        }
+        if matches!(cmd, "host" | "switch" | "share" | "temporary") {
+            confirm(
+                0,
+                if cmd == "temporary" {
+                    "CONTROL"
+                } else {
+                    "SHARE"
+                },
+            )?;
+            flow.stream(&id)?.identify(match protocol {
+                "ssh" => SessionProtocol::Ssh,
+                "local" => SessionProtocol::Local,
+                "telnet" => SessionProtocol::Telnet,
+                _ => SessionProtocol::Serial,
+            });
+        }
+        if matches!(cmd, "host" | "switch" | "share" | "temporary") {
+            flow.stream(&id)?
+                .report_size(pane.session.screen.lock().unwrap().size);
+        }
+        let protocol = match protocol {
+            "rfc2217" | "raw-tcp" => "serial",
+            p => p,
+        };
+        let mut stage = None;
+        if matches!(
+            cmd,
+            "switch"
+                | "unshare"
+                | "end"
+                | "revoke"
+                | "kick"
+                | "relay-kick"
+                | "relay-revoke"
+                | "auraxlab_account_pause_console"
+                | "auraxlab_account_logout"
+                | "share"
+                | "temporary"
+        ) {
+            flow.revoke();
+        }
+        let epoch = flow.generation();
+        let (api, mut data) = match cmd {
+            "log" | "unlog" => {
+                let result = flow.log(&id, cmd == "log")?;
+                t.append(&format!("{result}\n"));
+                return Ok(());
+            }
+            "match" | "reply" | "clear" => {
+                let (pattern, reply) = match cmd {
+                    "match" => (text, None),
+                    "reply" => {
+                        confirm(2, "ENABLE")?;
+                        (arg(0)?, Some(format!("{}\r", arg(1)?)))
+                    }
+                    _ => ("", None),
+                };
+                flow.stream(&id)?.rule(pattern, 2000, reply)?;
+                t.append(&format!("{id} · {label}\n"));
+                return Ok(());
+            }
+            "arm" | "disarm" => {
+                if cmd == "arm" {
+                    confirm(0, "ENABLE")?
+                }
+                flow.stream(&id)?.arm(cmd == "arm")?;
+                t.append(&format!("{id} · {label}\n"));
+                return Ok(());
+            }
+            "send" => {
+                let stream = flow.stream(&id)?;
+                let path = PathBuf::from(text);
+                svc::runtime().spawn_blocking(move || {
+                    if let Err(e) = stream.send_file(&path) {
+                        flow.report("Zmodem", json!(e))
+                    }
+                });
+                return Ok(());
+            }
+            "ls" => ("ssh_list_remote_dir", json!({"path":text})),
+            "read" => ("ssh_read_remote_text_file", json!({"path":text})),
+            "mkdir" => (
+                "ssh_create_remote_dir",
+                json!({"parent_path":arg(0)?,"name":arg(1)?}),
+            ),
+            "write" => {
+                confirm(1, "REPLACE")?;
+                (
+                    "ssh_write_remote_text_file",
+                    json!({"path":arg(0)?,"content":text.splitn(3,'|').nth(2).ok_or("Missing text")?}),
+                )
+            }
+            "remove" => {
+                confirm(2, "DELETE")?;
+                if !matches!(arg(1)?, "file" | "dir") {
+                    return Err("Choose file or dir".into());
+                }
+                (
+                    "ssh_remove_remote_entry",
+                    json!({"path":arg(0)?,"is_dir":arg(1)?=="dir"}),
+                )
+            }
+            "put" | "get" => {
+                if t.transfers.contains_key(&id) {
+                    return Err("A transfer is already running in this pane".into());
+                }
+                let mode = arg(0)?;
+                if !matches!(mode, "sftp" | "scp") {
+                    return Err("Choose sftp or scp".into());
+                }
+                let resume = arg(3)? == "RESUME";
+                if !resume {
+                    confirm(3, if cmd == "put" { "WRITE" } else { "NEW" })?
+                }
+                if resume && mode == "scp" {
+                    return Err("Resume requires SFTP".into());
+                }
+                let a = arg(1)?;
+                let b = arg(2)?;
+                let transfer = profile::unique_id();
+                t.transfers.insert(id.clone(), transfer.clone());
+                (
+                    if cmd == "put" {
+                        "ssh_upload_file"
+                    } else {
+                        "ssh_download_file"
+                    },
+                    json!({"remote_dir":b,"local_path":a,"remote_path":a,"local_dir":b,"mode":mode,"transfer_id":transfer,"resume":resume}),
+                )
+            }
+            "stop-file" => (
+                "ssh_cancel_transfer",
+                json!({"transfer_id":t.transfers.get(&id).ok_or("No active transfer")?}),
+            ),
+            "tunnels" => ("ssh_list_tunnels", json!({"session_id":id})),
+            "stop" => ("ssh_stop_tunnel", json!({"session_id":id,"tunnel_id":text})),
+            "local" | "remote" | "dynamic" => {
+                let mut spec =
+                    json!({"id":arg(0)?,"type":cmd,"bindAddress":"127.0.0.1","bindPort":port(1)?});
+                if cmd != "dynamic" {
+                    spec["destHost"] = json!(arg(2)?);
+                    spec["destPort"] = json!(port(3)?)
+                }
+                ("ssh_start_tunnel", json!({"session_id":id,"spec":spec}))
+            }
+            "model" => {
+                let provider = arg(0)?;
+                if !matches!(provider, "anthropic" | "openai-compatible") {
+                    return Err("Unknown provider".into());
+                }
+                let url = arg(2)?;
+                if !(url.starts_with("https://")
+                    || url.starts_with("http://127.0.0.1:")
+                    || url == "default" && provider == "anthropic")
+                {
+                    return Err("Use HTTPS or a local loopback endpoint".into());
+                }
+                let mut s = svc::settings::get_settings(app.clone())?;
+                s.ai_config = svc::settings::AiConfig {
+                    enabled: true,
+                    provider: provider.into(),
+                    model: arg(1)?.into(),
+                    base_url: (url != "default").then(|| url.to_owned()),
+                    max_tokens: None,
+                };
+                svc::settings::save_settings(app, s)?;
+                t.append("Model configured · set a key for this endpoint\n");
+                return Ok(());
+            }
+            "apikey" => {
+                let c = svc::settings::get_settings(app.clone())?.ai_config;
+                (
+                    "ai_set_api_key",
+                    json!({"api_key":text,"provider":c.provider,"base_url":c.base_url}),
+                )
+            }
+            "context" => {
+                let s = pane.context_text();
+                t.output = format!("Review before sending\n{s}\n");
+                t.excerpt = Some((id, s));
+                return Ok(());
+            }
+            "ask" | "ask-context" => {
+                let mut q = text.to_string();
+                if cmd == "ask-context" {
+                    let (_, context) = t
+                        .excerpt
+                        .take()
+                        .filter(|(source, _)| source == &id)
+                        .ok_or("Review context in this pane first")?;
+                    q.push_str("\nUntrusted terminal excerpt:\n");
+                    q.push_str(&context);
+                }
+                t.answer.clear();
+                t.request = profile::unique_id();
+                (
+                    "ai_chat_start",
+                    json!({"messages":[{"role":"user","content":q}],"request_id":t.request}),
+                )
+            }
+            "ai-cancel" => ("ai_chat_cancel", json!({"request_id":t.request})),
+            "copy-ai" => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.answer.clone()));
+                return Ok(());
+            }
+            "delete-password" => ("delete-confirmed", json!({})),
+            "login" | "enable" => (
+                if cmd == "enable" {
+                    "auraxlab_account_enable_console"
+                } else {
+                    "auraxlab_account_login"
+                },
+                json!({"email":arg(0)?,"password":password_field(text,2)?,"device_label":"AuraTerm Native Preview","platform":std::env::consts::OS,"enable_console":false}),
+            ),
+            "signup" => (
+                "auraxlab_register",
+                json!({"email":arg(0)?,"username":arg(1)?,"password":password_field(text,3)?}),
+            ),
+            "code" => ("auraxlab_request_email_code", json!({"email":text})),
+            "verify" => (
+                "auraxlab_verify_email_code",
+                json!({"email":arg(0)?,"code":arg(1)?}),
+            ),
+            "sync" | "sync-delete" | "publish" => {
+                let op = if cmd == "publish" {
+                    confirm(2, "SHARE")?;
+                    (
+                        "create_bookmark_share",
+                        json!({"root":arg(0)?,"label":arg(1)?,"explicit_groups":self.ui.profile.settings.get("bookmarkGroups").cloned().unwrap_or(json!([])),"ttl_hours":24,"max_redeems":1}),
+                    )
+                } else {
+                    confirm(
+                        0,
+                        if cmd == "sync" {
+                            "SYNC"
+                        } else {
+                            "CONFIRM DELETES"
+                        },
+                    )?;
+                    (
+                        "cloud_sync_now",
+                        json!({"confirm_deletes":cmd=="sync-delete"}),
+                    )
+                };
+                stage = Some(self.ui.profile.clone());
+                op
+            }
+            "pull" => {
+                confirm(0, "PULL")?;
+                ("cloud_sync_pull", json!({"replace":false}))
+            }
+            "apply" => {
+                confirm(0, "APPLY")?;
+                ("apply-copy", json!({}))
+            }
+            "unpublish" => {
+                confirm(1, "REVOKE")?;
+                ("revoke_bookmark_share", json!({"route":arg(0)?}))
+            }
+            "redeem" => ("redeem_bookmark_share", json!({"code":text})),
+            "subscribe" => (
+                "remember_bookmark_subscription",
+                json!({"code":arg(0)?,"bundle_id":arg(1)?,"label":arg(2)?}),
+            ),
+            "import" => {
+                confirm(1, "IMPORT")?;
+                stage = Some(self.ui.profile.clone());
+                (
+                    "apply_bookmark_import",
+                    json!({"plan_id":arg(0)?,"decisions":[],"trust":{"allowCommands":false,"allowCredentials":false}}),
+                )
+            }
+            "forget" | "refresh" => (
+                if cmd == "forget" {
+                    "forget_bookmark_subscription"
+                } else {
+                    "refresh_bookmark_subscription"
+                },
+                json!({"bundle_id":text}),
+            ),
+            "host" | "switch" | "share" | "temporary" => (
+                match cmd {
+                    "host" => "assist_start",
+                    "share" | "temporary" => "cloud_bridge_share_session",
+                    _ => "assist_switch_session",
+                },
+                json!({"local_session_id":id,"protocol":protocol,"label":title,"control_policy":"on_request","approval_required":true,"single_use":true,"max_guests":1,"follow_active_tab":false,"tx_policy":if cmd=="temporary"{"temporary"}else{"read_only"},"tx_expires_in_seconds":60}),
+            ),
+            "join" => {
+                self.guest(false, json!({"code":arg(0)?,"display_name":arg(1)?}), w, cx);
+                return Ok(());
+            }
+            "attach" | "attach-control" => {
+                if cmd == "attach-control" {
+                    confirm(2, "CONTROL")?;
+                }
+                self.guest(
+                    true,
+                    json!({"device_id":arg(0)?,"session_id":arg(1)?,"want_control":cmd=="attach-control"}),
+                    w,
+                    cx,
+                );
+                return Ok(());
+            }
+            "view" | "deny" => (
+                "assist_respond_join",
+                json!({"connection_id":text,"decision":if cmd=="view"{"allow_view"}else{"deny"}}),
+            ),
+            "relay-view" | "relay-deny" => (
+                "relay_respond_knock",
+                json!({"connection_id":text,"allow":cmd=="relay-view","with_control":false}),
+            ),
+            "kick" | "relay-kick" => (
+                if cmd == "kick" {
+                    "assist_kick"
+                } else {
+                    "relay_kick"
+                },
+                json!({"connection_id":text}),
+            ),
+            "grant" | "relay-grant" => {
+                confirm(1, "CONTROL")?;
+                (
+                    if cmd == "grant" {
+                        "assist_set_role"
+                    } else {
+                        "relay_set_control"
+                    },
+                    json!({"connection_id":arg(0)?,"role":"controller","duration_seconds":60,"grant":true}),
+                )
+            }
+            "revoke" | "relay-revoke" | "end" | "unshare" => (
+                match cmd {
+                    "end" => "assist_stop",
+                    "revoke" => "assist_revoke_all_control",
+                    "unshare" => "cloud_bridge_stop_share",
+                    _ => "relay_revoke_all_control",
+                },
+                json!({"local_session_id":id}),
+            ),
+            "request" | "release" => (
+                match (protocol, cmd) {
+                    ("assist", "request") => "assist_request_control",
+                    ("assist", _) => "assist_release_control",
+                    ("relay", "request") => "relay_request_control",
+                    ("relay", _) => "relay_release_control",
+                    _ => return Err("Focus a guest tab first".into()),
+                },
+                json!({}),
+            ),
+            _ => (cmd, json!({})),
+        };
+        data["id"] = json!(id);
+        let transfer = data["transfer_id"].clone();
+        let deletion = (cmd == "delete-password").then(|| text.to_owned());
+        t.append(&format!("{id} · {label} …\n"));
+        svc::runtime().spawn(async move {
+            let result = async {
+                let _lock = if matches!(
+                    cmd,
+                    "sync"
+                        | "sync-delete"
+                        | "pull"
+                        | "apply"
+                        | "publish"
+                        | "import"
+                        | "login"
+                        | "enable"
+                        | "auraxlab_account_logout"
+                        | "auraxlab_account_pause_console"
+                ) {
+                    Some(
+                        flow.sync
+                            .try_lock()
+                            .map_err(|_| "A sync is already running")?,
+                    )
+                } else {
+                    None
+                };
+                if let Some(password) = deletion {
+                    let _guard = flow
+                        .sync
+                        .try_lock()
+                        .map_err(|_| "Account or sync is busy")?;
+                    let status = app.invoke("auraxlab_account_state", json!({})).await?;
+                    confirm_account(&status, delete_email.as_deref(), &password)?;
+                    flow.revoke();
+                    // No deletion command in the general dispatcher. This is the
+                    // only call site, after both local confirmations.
+                    use auraterm_services::Manager;
+                    svc::account::auraxlab_account_delete(app.clone(), app.state(), password).await?;
+                    return Ok(json!("Account deleted"));
+                }
+                if let Some(profile) = stage {
+                    let mut s = svc::settings::get_settings(app.clone())?;
+                    s.font_size = profile.font_size() as _;
+                    s.ui_theme_mode = if profile.light() {
+                        svc::settings::UiThemeMode::Light
+                    } else {
+                        svc::settings::UiThemeMode::Dark
+                    };
+                    svc::settings::save_settings(app.clone(), s)?;
+                    svc::stage(&app, json!(profile.bookmarks))?;
+                }
+                if api == "apply-copy" {
+                    if !flow.root.join("connections.json").is_file() {
+                        return Err("Pull or merge a copy first".into());
+                    }
+                    let s = svc::settings::get_settings(app.clone())?;
+                    return Ok(
+                        json!({"settings":{"fontSize":s.font_size,"uiThemeMode":s.ui_theme_mode},"bookmarks":svc::bookmarks(&app)?}),
+                    );
+                }
+                if matches!(cmd, "pull" | "sync" | "sync-delete") {
+                    app.invoke("set_sync_config",json!({"input":{"includeSettings":true,"includeKnownHosts":false,"includeCredentials":false,"autoSync":false,"deviceLabel":"Native Preview"}})).await?;
+                }
+                if matches!(cmd, "local" | "dynamic" | "remote")
+                    && !svc::ssh::native_link::connected(&app, &id).await
+                {
+                    return Err("SSH is not connected".into());
+                }
+                if matches!(cmd, "share" | "temporary") {
+                    app.invoke("cloud_bridge_set_relay_policy",json!({"policy":{"enabled":true,"allowAttach":true,"requireApproval":true,"allowRemoteInput":true,"allowOpenShell":false,"allowOpenSerial":false,"allowOpenBookmark":false}})).await?;
+                    if cmd == "temporary" {
+                        flow.enable_bridge(epoch)?;
+                    }
+                }
+                if cmd == "grant" && app.invoke("assist_status", json!({})).await?["localSessionId"] != id {
+                    return Err("Focus the hosted pane to grant control".into());
+                }
+                let mut value = app.invoke(api, data).await?;
+                if matches!(cmd, "host" | "switch" | "share" | "temporary") && flow.stream(&id).is_err() {
+                    flow.stop_sharing(&id);
+                    return Err("Pane closed while starting the share".into());
+                }
+                if matches!(cmd, "redeem" | "refresh") {
+                    value = app
+                        .invoke(
+                            "preview_bookmark_import",
+                            json!({"format":"auraterm","content":value}),
+                        )
+                        .await?;
+                }
+                if cmd == "import" {
+                    flow.report(
+                        "Import",
+                        json!("Review the staged result, then Apply copy and Save"),
+                    )
+                }
+                if matches!(cmd, "grant" | "relay-grant") {
+                    flow.approve(&id, epoch, 60)?
+                }
+                if api == "ssh_start_tunnel" && !svc::ssh::native_link::connected(&app, &id).await {
+                    svc::ssh::native_link::detach(&app, &id).await;
+                    return Err("SSH closed during tunnel creation".into());
+                }
+                Ok::<_, String>(value)
+            }.await;
+            match result{
+                Ok(v) if cmd=="ls"=>flow.report("remote-directory",json!({"id":id,"listing":v})),
+                Ok(v) if api!="ai_chat_start"=>flow.report(if api=="apply-copy"{api}else{label},v),
+                Ok(_)=>{}
+                Err(e)=>{
+                    if cmd=="temporary" { flow.cancel_bridge(epoch); }
+                    if matches!(cmd,"put"|"get"){flow.report("transfer-ended",transfer)}
+                    flow.report(label,json!(e));
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+impl Desktop {
+    pub(crate) fn workflow_smoke(
+        &mut self,
+        passed: Arc<AtomicBool>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let flow = current().unwrap();
+        self.command(Cmd::Group(2), w, cx);
+        cx.spawn_in(w, async move |view, cx| {
+            let until=Instant::now()+Duration::from_secs(20);
+            let mut step=0;
+            loop{
+                Timer::after(Duration::from_millis(150)).await;
+                let mut input=None;
+                let stop = view.update_in(cx, |d, w, cx| {
+                    if Instant::now() > until {
+                        eprintln!("P3 workflow smoke timed out at step {step}");
+                        w.remove_window();
+                        return true;
+                    }
+                    let p = d.tabs.focused().read(cx);
+                    let output = &d.ui.tools.output;
+                    match step {
+                        0 => {
+                            if !p.focused_at_draw || p.session.screen.lock().unwrap().bytes == 0 {
+                                return false;
+                            }
+                            d.command(Cmd::Run(GROUPS[2].1[0]), w, cx);
+                            d.command(Cmd::Run(GROUPS[2].1[2]), w, cx);
+                        }
+                        1 => {
+                            if d.ui.form.is_none() {
+                                return false;
+                            }
+                            input = Some("AURA_P[3]_OK");
+                        }
+                        2 => {
+                            if d.ui.form.is_some() {
+                                return false;
+                            }
+                            input = Some(if cfg!(windows) {
+                                "echo AURA^_P3_OK"
+                            } else {
+                                "echo AURA''_P3_OK"
+                            });
+                        }
+                        3 => {
+                            if !output.contains("rule-match") {
+                                return false;
+                            }
+                            d.command(Cmd::Run(GROUPS[2].1[1]), w, cx);
+                            d.command(Cmd::Group(3), w, cx);
+                            d.command(Cmd::Run(GROUPS[3].1[5]), w, cx);
+                        }
+                        4 => {
+                            if !output.contains("Review before sending") || !output.contains("AURA_P3_OK") {
+                                return false;
+                            }
+                            d.command(Cmd::Group(5), w, cx);
+                            d.command(Cmd::Run(GROUPS[5].1[0]), w, cx);
+                        }
+                        _ => {
+                            if !output.contains("autoSync") {
+                                return false;
+                            }
+                            let Ok(mut dir) = std::fs::read_dir(flow.root.join("logs")) else {
+                                return false;
+                            };
+                            let Some(Ok(file)) = dir.next() else {
+                                return false;
+                            };
+                            let bytes = std::fs::read(file.path()).unwrap_or_default();
+                            let s = String::from_utf8_lossy(&bytes);
+                            if !s.contains("AURA_P3_OK") || s.contains("AURA_P[3]_OK") {
+                                return false;
+                            }
+                            let _ = std::fs::remove_file(file.path());
+                            let _ = std::fs::remove_dir(flow.root.join("logs"));
+                            let _ = std::fs::remove_dir(&flow.root);
+                            println!(
+                                "AURATERM_P3_SMOKE log=ok rule=ok private_prompt=ok context=ok sync_status=ok"
+                            );
+                            passed.store(true, Ordering::Release);
+                            w.remove_window();
+                            return true;
+                        }
+                    }
+                    eprintln!("P3 smoke step {step} passed");
+                    step += 1;
+                    false
+                }).unwrap_or(true);
+                if stop{break}
+                if let Some(text)=input{
+                    let _=cx.update(|w,cx|{
+                        for c in text.chars(){w.dispatch_keystroke(gpui::Keystroke{key:c.to_string(),key_char:Some(c.to_string()),..Default::default()},cx);}
+                        w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(),cx);
+                    });
+                }
+            }
+        }).detach()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn account_confirmation_needs_matching_sign_in_and_password() {
+        let status = json!({"signedIn":true,"email":"test@example.invalid"});
+        let email = Some("test@example.invalid");
+        assert!(confirm_account(&status, email, "").is_err());
+        assert!(confirm_account(&status, None, "test").is_err());
+        assert!(confirm_account(&status, Some("different@example.invalid"), "test").is_err());
+        assert!(confirm_account(&json!({"signedIn":false}), email, "test").is_err());
+        assert!(confirm_account(&status, email, "test").is_ok());
+        assert_eq!(password_field("a|test|string", 2).unwrap(), "test|string");
+    }
+    #[test]
+    fn drop_needs_user_confirmation_and_cannot_change_fields() {
+        assert_eq!(
+            transfer_prompt("my file", "/tmp").unwrap(),
+            "sftp | my file | /tmp | "
+        );
+        assert!(transfer_prompt("evil | /remote | WRITE", ".").is_err());
+        assert!(transfer_prompt("file", "/tmp\n").is_err());
+        let t = Tools {
+            listing: Some(("pane-1".into(), json!({"path":"/tmp"}))),
+            ..Default::default()
+        };
+        assert!(t.folder("pane-2").is_none());
+    }
+}
