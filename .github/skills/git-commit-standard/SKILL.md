@@ -66,8 +66,7 @@ Rules:
 ### 4. Run relevant checks when feasible
 
 For AuraTerm:
-- Run `npm run build` for Vue and TypeScript changes when feasible
-- Run `cd src-tauri && cargo check` for Rust and Tauri changes when feasible
+- Run `make test` for native changes when feasible
 
 If a check is skipped, say so explicitly in the final response.
 

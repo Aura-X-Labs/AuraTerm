@@ -1,4 +1,4 @@
-//! Isolated preview snapshots. Never discover or modify a Tauri profile.
+//! Isolated preview snapshots. Never discover or modify a legacy profile.
 use crate::{
     layout::Tree,
     transport::Endpoint,

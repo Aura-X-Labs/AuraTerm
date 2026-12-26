@@ -456,7 +456,7 @@ fn isolated_openssh() {
 
 #[test]
 fn zmodem_binary_roundtrip_and_cancel() {
-    use svc::{Manager, zmodem::ZmodemState};
+    use svc::zmodem::ZmodemState;
     let temp = Temp::new();
     let flow = Workflows::new(temp.0.clone());
     let app = &flow.app;

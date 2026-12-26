@@ -32,8 +32,8 @@ def temp_repo(version="1.2.3", changelog="# Changelog\n\n## 1.2.3\n\n- x\n"):
         repo = Path(tmp) / "AuraTerm"
         repo.mkdir()
         (repo / "Changelog.md").write_text(changelog, encoding="utf-8")
-        (repo / "package.json").write_text(
-            json.dumps({"name": "auraterm", "version": version}),
+        (repo / "STABLE_VERSION").write_text(
+            version + "\n",
             encoding="utf-8")
         cwd = os.getcwd()
         os.chdir(repo)
@@ -114,21 +114,21 @@ class ReadRepoVersionTest(unittest.TestCase):
         with temp_repo(version="9.9.9"):
             self.assertEqual(sync_site.read_repo_version(), "9.9.9")
 
-    def test_missing_package_json_is_empty_not_an_exception(self):
+    def test_missing_version_file_is_empty_not_an_exception(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(
                 sync_site.read_repo_version(Path(tmp) / "nope.json"), "")
 
-    def test_unparseable_package_json_is_empty(self):
+    def test_unparseable_version_file_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
-            broken = Path(tmp) / "package.json"
+            broken = Path(tmp) / "STABLE_VERSION"
             broken.write_text("{not json", encoding="utf-8")
             self.assertEqual(sync_site.read_repo_version(broken), "")
 
-    def test_a_non_string_version_is_rejected(self):
+    def test_an_incomplete_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
-            odd = Path(tmp) / "package.json"
-            odd.write_text(json.dumps({"version": 3}), encoding="utf-8")
+            odd = Path(tmp) / "STABLE_VERSION"
+            odd.write_text("3", encoding="utf-8")
             self.assertEqual(sync_site.read_repo_version(odd), "")
 
 
@@ -203,9 +203,9 @@ class MainTest(unittest.TestCase):
             with temp_site():
                 self.assertEqual(self.run_main(), 1)
 
-    def test_a_versionless_package_json_is_an_error(self):
+    def test_a_versionless_version_file_is_an_error(self):
         with temp_repo() as repo:
-            (repo / "package.json").write_text("{}", encoding="utf-8")
+            (repo / "STABLE_VERSION").write_text("", encoding="utf-8")
             with temp_site():
                 self.assertEqual(self.run_main(), 1)
 

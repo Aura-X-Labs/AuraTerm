@@ -938,7 +938,6 @@ impl Desktop {
                     flow.revoke();
                     // No deletion command in the general dispatcher. This is the
                     // only call site, after both local confirmations.
-                    use auraterm_services::Manager;
                     svc::account::auraxlab_account_delete(app.clone(), app.state(), password).await?;
                     return Ok(json!("Account deleted"));
                 }

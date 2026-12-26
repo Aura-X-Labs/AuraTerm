@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,8 +46,7 @@ def environment():
         "system": platform.system(), "version": platform.version(),
         "machine": platform.machine(), "logical_cpus": os.cpu_count(),
         "host": host, "rustc": probe("rustc", "-V"), "cargo": probe("cargo", "-V"),
-        "python": platform.python_version(), "node": probe("node", "-v"),
-        "npm": probe(shutil.which("npm") or "npm", "-v"),
+        "python": platform.python_version(),
     }
     if sys.platform == "darwin":
         info.update(version=platform.mac_ver()[0], backend="Metal",
@@ -146,7 +144,7 @@ def main():
     if args.output and args.output.exists():
         parser.error("refusing to overwrite an existing report")
     changes = probe("git", "status", "--porcelain", "--", "native", "crates",
-                    "src-tauri/src/zmodem/detector.rs", "scripts/gpui-baseline/p0.py")
+                    "scripts/gpui-baseline/p0.py")
     report = {
         "schema": 1, "passed": False, "utc": datetime.now(timezone.utc).isoformat(),
         "commit": probe("git", "rev-parse", "HEAD"),

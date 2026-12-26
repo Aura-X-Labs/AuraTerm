@@ -1,7 +1,4 @@
-//! Runtime for the existing Rust desktop services, independent of a webview.
-//! Resolve their AppHandle, State, Emitter and command imports against GPUI's
-//! process-local state, isolated storage, notification queue and Tokio runtime.
-extern crate self as tauri;
+//! In-process GPUI services with isolated storage and a Tokio runtime.
 pub use async_trait::async_trait;
 pub use auraterm_command::command;
 use auraterm_session_core::terminal_event_hub;
@@ -11,7 +8,6 @@ use std::{
     any::{Any, TypeId},
     collections::HashMap,
     future::Future,
-    marker::PhantomData,
     ops::Deref,
     path::PathBuf,
     pin::Pin,
@@ -19,15 +15,35 @@ use std::{
 };
 pub use tokio;
 
-#[path = "../../../src-tauri/src/logging.rs"]
+pub mod account;
+pub mod ai;
+pub mod assist;
+pub mod assist_client;
+pub mod assist_host;
+pub mod bookmark_share;
+pub mod cloud_bridge;
+pub mod cloud_sync;
+pub mod cloud_sync_legacy;
+pub mod connection_test;
+pub mod connections;
+pub mod distribution;
+pub mod e2ee;
+pub mod encryption;
 pub mod logging;
-include!("modules.rs");
-pub mod shared_session {
-    use crate::terminal_event_hub::{SubscriptionToken, TerminalEvent};
-    use async_trait::async_trait;
-    use serde::{Deserialize, Serialize};
-    include!("../../../src-tauri/src/shared_port.rs");
-}
+pub mod pake;
+pub mod peer_key_auth;
+pub mod relay_client;
+pub mod relay_provider;
+pub mod remote_tab;
+pub mod rfc2217;
+pub mod serial_params;
+pub mod settings;
+pub mod shared_session;
+pub mod ssh;
+pub mod sync_merge;
+#[allow(dead_code)]
+pub mod util;
+pub mod zmodem;
 
 #[derive(Clone, Serialize)]
 struct PtyOutputEvent {
@@ -40,16 +56,6 @@ struct PtyExitEvent {
     message: String,
 }
 
-pub mod async_runtime {
-    pub use tokio::task::JoinHandle;
-    pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
-    where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        crate::runtime().spawn(future)
-    }
-}
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
@@ -61,11 +67,6 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-pub trait Runtime: Clone + Send + Sync + 'static {}
-#[derive(Clone)]
-pub struct Native;
-impl Runtime for Native {}
-
 type Handler = dyn Fn(&str, Value) + Send + Sync;
 struct Services {
     root: PathBuf,
@@ -73,7 +74,7 @@ struct Services {
     states: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
 }
 #[derive(Clone)]
-pub struct AppHandle<R: Runtime = Native>(Arc<Services>, PhantomData<R>);
+pub struct ServiceContext(Arc<Services>);
 pub struct State<'a, T> {
     value: &'a T,
 }
@@ -88,37 +89,25 @@ impl<T> Deref for State<'_, T> {
         self.value
     }
 }
-pub trait Manager {
-    fn state<T: Send + Sync + 'static>(&self) -> State<'_, T>;
-    fn path(&self) -> &Self;
-    fn app_config_dir(&self) -> Result<PathBuf, String>;
-}
-impl<R: Runtime> Manager for AppHandle<R> {
-    fn state<T: Send + Sync + 'static>(&self) -> State<'_, T> {
+impl ServiceContext {
+    pub fn state<T: Send + Sync + 'static>(&self) -> State<'_, T> {
         State {
             value: self.0.states[&TypeId::of::<T>()].downcast_ref().unwrap(),
         }
     }
-    fn path(&self) -> &Self {
-        self
+
+    pub fn config_dir(&self) -> &std::path::Path {
+        &self.0.root
     }
-    fn app_config_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.0.root.clone())
-    }
-}
-pub trait Emitter {
-    fn emit(&self, name: &str, payload: impl Serialize) -> Result<(), String>;
-}
-impl<R: Runtime> Emitter for AppHandle<R> {
-    fn emit(&self, name: &str, payload: impl Serialize) -> Result<(), String> {
+
+    pub fn emit(&self, name: &str, payload: impl Serialize) -> Result<(), String> {
         (self.0.notify)(
             name,
             serde_json::to_value(payload).map_err(|e| e.to_string())?,
         );
         Ok(())
     }
-}
-impl AppHandle {
+
     pub fn new(
         root: PathBuf,
         port: Arc<dyn shared_session::SharedSessionPort>,
@@ -141,7 +130,7 @@ impl AppHandle {
         add(&mut services, ssh::SshState::default());
         add(&mut services, ssh::ForwardingState::default());
         add(&mut services, zmodem::ZmodemState::default());
-        Self(Arc::new(services), PhantomData)
+        Self(Arc::new(services))
     }
     pub async fn invoke(&self, name: &str, values: Value) -> Result<Value, String> {
         let cmd = inventory::iter::<Command>
@@ -155,7 +144,7 @@ type Reply = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub struct Command {
     pub name: &'static str,
     pub keys: &'static [&'static str],
-    call: fn(AppHandle, Value) -> Reply,
+    call: fn(ServiceContext, Value) -> Reply,
 }
 inventory::collect!(Command);
 pub fn fields(name: &str) -> Option<&'static [&'static str]> {
@@ -166,11 +155,54 @@ pub fn fields(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Convert only public bookmark metadata. Never request the credential store.
-pub fn bookmarks(app: &AppHandle) -> Result<Value, String> {
+pub fn bookmarks(app: &ServiceContext) -> Result<Value, String> {
     serde_json::to_value(connections::load_connections(app)?).map_err(|e| e.to_string())
 }
-pub fn stage(app: &AppHandle, bookmarks: Value) -> Result<(), String> {
+pub fn stage(app: &ServiceContext, bookmarks: Value) -> Result<(), String> {
     let entries: Vec<connections::SavedConnection> =
         serde_json::from_value(bookmarks).map_err(|e| e.to_string())?;
     connections::write_connections(app, &entries)
+}
+
+#[cfg(test)]
+mod testsupport {
+    use super::*;
+    use shared_session::{SessionProtocol, SharedSessionPort};
+    use terminal_event_hub::{SubscriptionToken, TerminalEvent, TerminalEventHub};
+
+    struct OfflinePort(TerminalEventHub);
+    #[async_trait]
+    impl SharedSessionPort for OfflinePort {
+        async fn contains(&self, _: SessionProtocol, _: &str) -> bool {
+            false
+        }
+        fn subscribe_rx(
+            &self,
+            id: &str,
+            mut sink: Box<dyn FnMut(&TerminalEvent) + Send>,
+        ) -> SubscriptionToken {
+            self.0.subscribe(id, move |event| sink(event))
+        }
+        fn unsubscribe_rx(&self, token: &SubscriptionToken) {
+            self.0.unsubscribe(token);
+        }
+        async fn write_tx(&self, _: SessionProtocol, _: &str, _: &[u8]) -> Result<(), String> {
+            Err("No test session".into())
+        }
+    }
+    pub struct Fixture {
+        pub context: ServiceContext,
+        _dir: tempfile::TempDir,
+    }
+    impl Fixture {
+        pub fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let context = ServiceContext::new(
+                dir.path().to_owned(),
+                Arc::new(OfflinePort(TerminalEventHub::new())),
+                |_, _| {},
+            );
+            Self { context, _dir: dir }
+        }
+    }
 }

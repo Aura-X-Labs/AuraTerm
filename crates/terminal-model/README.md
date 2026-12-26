@@ -12,15 +12,11 @@ cargo clippy --locked --manifest-path crates/terminal-model/Cargo.toml --all-tar
 includes `home` 0.5.12, which requires Rust 1.88. The first local run used
 Rust 1.93.1 on Windows x64.
 
-## Checking the reference
+## Replay data
 
-After installing the repository's locked frontend dependencies with `npm ci`,
-run `node crates/terminal-model/tests/xterm.mjs`. It feeds the samples to
-xterm.js 6.0.0 with the Unicode 11 addon and compares visible cells, RGB
-samples, cursor position and selected text against `tests/xterm.json`.
-The script uses jsdom for xterm's selection service. It measures no rendering
-or input latency. Use `--update` only to regenerate the reference after
-changing the cases, then inspect the diff and repeat both checks.
+The Rust tests check the saved xterm.js 6.0.0 reference in `tests/xterm.json`.
+It covers visible cells, RGB samples, cursor position and selected text.
+Review changes to this fixture separately from parser changes.
 
 ## Session lifecycle
 

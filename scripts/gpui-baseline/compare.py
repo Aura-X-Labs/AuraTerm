@@ -18,7 +18,7 @@ def template():
                   "memory_method": "", "builds": "", "input_batching": ""},
         "rounds": [
             {"id": str(n), "webgl": None,
-             "tauri": {k: [] for k in SAMPLES}, "gpui": {k: [] for k in SAMPLES}}
+             "baseline": {k: [] for k in SAMPLES}, "gpui": {k: [] for k in SAMPLES}}
             for n in range(1, 4)
         ]
     }
@@ -50,13 +50,13 @@ def compare(data):
     for pair in rounds:
         if not isinstance(pair["webgl"], bool):
             raise ValueError("record the actual WebGL state for each round")
-        old, new = summarize(pair["tauri"]), summarize(pair["gpui"])
+        old, new = summarize(pair["baseline"]), summarize(pair["gpui"])
         delta = {}
         for key, stat in [("quad_ms", "p95"), ("memory_10_mib", "p50"), ("warm_ms", "p50")]:
             base = old[key][stat]
             # Ignore only floating-point noise at exact decimal thresholds.
             delta[key] = round((new[key][stat] - base) * 100 / base, 10)
-        results.append({"id": pair["id"], "webgl": pair["webgl"], "tauri": old,
+        results.append({"id": pair["id"], "webgl": pair["webgl"], "baseline": old,
                         "gpui": new, "change_percent": delta})
 
     # A sign reversal or crossing a gate cannot be averaged away.

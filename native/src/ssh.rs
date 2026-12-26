@@ -1,7 +1,7 @@
 //! Optional single-hop test transport. Never reads the stable app's trust
 //! database. A pinned host key is mandatory before offering the test key.
 #[cfg_attr(feature = "workflows", allow(dead_code))]
-#[path = "../../src-tauri/src/ssh/auth.rs"]
+#[path = "../services/src/ssh/auth.rs"]
 mod auth;
 mod loopback;
 pub use loopback::numbered_echo;

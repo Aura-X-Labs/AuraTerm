@@ -4,7 +4,7 @@
 //! consumes terminal output. Events carry the **raw bytes exactly as read from
 //! the transport** — before Zmodem routing and before UTF-8 decoding — so a
 //! future consumer (e.g. the Cloud Console agent) can forward a true byte
-//! stream, while the local Tauri UI adapter keeps doing Zmodem + streaming
+//! stream, while the local terminal keeps doing Zmodem + streaming
 //! UTF-8 decoding on its side of the seam.
 //!
 //! Dispatch is synchronous on the publisher's (reader) thread, which preserves

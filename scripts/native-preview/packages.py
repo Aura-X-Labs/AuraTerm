@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-ICONS = ROOT / "src-tauri/icons"
+ICONS = ROOT / "native/icons"
 LICENSE = ROOT / "LICENSE"
 APP = "AuraTerm Native Preview"
 NAME = "auraterm-native-preview"

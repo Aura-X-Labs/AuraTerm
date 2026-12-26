@@ -25,53 +25,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  lint:
-    name: Lint & Frontend Tests
+  scripts:
+    name: Baseline and packaging tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-python@v6
         with:
-          node-version: '24'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Type check
-        run: npm exec --offline -- vue-tsc --noEmit
-
-      - name: Run frontend tests
-        run: npm test
-
-      - name: Run dependency and release script tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-
-      - name: Check migration fixtures against the locked frontend
-        run: |
-          python3 -m unittest discover -s scripts/gpui-baseline -p 'test_*.py'
-          node crates/terminal-model/tests/xterm.mjs
-          python3 scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
-          node scripts/gpui-baseline/xterm.cjs fixture.bin
+          python-version: '3.13'
+      - run: make test-scripts
 
   native:
     name: Native validation (${{ matrix.os }})
-    # Both matrices use Linux unless a manual run requests all platforms.
-    strategy: &ci_platforms
+    strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            github.event_name == 'workflow_dispatch' && inputs.all_platforms &&
-            '[
-              {"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
-              {"os":"macos-latest","target":"aarch64-apple-darwin"},
-              {"os":"windows-latest","target":"x86_64-pc-windows-msvc"}
-            ]' ||
-            '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]'
-          ) }}
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.all_platforms &&
+          '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +63,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig1-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev
+      - name: Locate Windows SDK shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK FXC not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
       - name: Test shared sessions and replay
         shell: bash
         run: |
@@ -106,107 +85,12 @@ jobs:
         working-directory: native
         run: |
           cargo fmt --check
-          cargo test --locked --all-features
-          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --workspace --all-features
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Build native application
-        if: &full_build >-
+        if: >-
           github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main')
         working-directory: native
-        run: cargo build --locked
-
-  rust-check:
-    name: Rust Check & Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
-      - name: Install dependencies (Ubuntu)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev
-
-      - name: Cargo check
-        run: cd src-tauri && cargo check
-
-      - name: Cargo clippy
-        run: cd src-tauri && cargo clippy --all-targets -- -D warnings
-
-      - name: Cargo test
-        run: cd src-tauri && cargo test --bin auraterm
-
-  build:
-    name: Build (${{ matrix.os }})
-    if: *full_build
-    needs: [lint, rust-check]
-    strategy: *ci_platforms
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: 'npm'
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-          key: ${{ matrix.target }}
-
-      - name: Install dependencies (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Verify the development environment and locked dependencies
-        run: python scripts/frontend_deps.py diag
-
-      - name: Build Tauri app
-        run: npm run tauri build -- --target ${{ matrix.target }}
-
-      - name: Build MSIX artifacts
-        if: matrix.os == 'windows-latest'
-        shell: powershell
-        env:
-          AURATERM_MSIX_PACKAGE_NAME: ${{ vars.AURATERM_MSIX_PACKAGE_NAME }}
-          AURATERM_MSIX_PUBLISHER: ${{ vars.AURATERM_MSIX_PUBLISHER }}
-          AURATERM_MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.AURATERM_MSIX_PUBLISHER_DISPLAY_NAME }}
-          AURATERM_MSIX_DISPLAY_NAME: ${{ vars.AURATERM_MSIX_DISPLAY_NAME }}
-          AURATERM_MSIX_DESCRIPTION: ${{ vars.AURATERM_MSIX_DESCRIPTION }}
-          AURATERM_MSIX_MIN_VERSION: ${{ vars.AURATERM_MSIX_MIN_VERSION }}
-          AURATERM_MSIX_MAX_VERSION_TESTED: ${{ vars.AURATERM_MSIX_MAX_VERSION_TESTED }}
-        run: |
-          .\scripts\package-msix.ps1 -SkipBuild -MsixUpload -Target '${{ matrix.target }}'
-
-      - name: Upload MSIX artifacts
-        if: matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-msix-${{ matrix.target }}
-          path: |
-            src-tauri/target/release/bundle/msix/*.msix
-            src-tauri/target/release/bundle/msix/*.msixupload
-            src-tauri/target/release/bundle/msix/*.appxsym
+        run: cargo build --locked --features workflows

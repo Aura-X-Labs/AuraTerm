@@ -32,9 +32,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.93.0
@@ -71,28 +68,13 @@ jobs:
           else
             python scripts/gpui-baseline/p0.py --output window.json
           fi
-      - name: Check out the immutable 0.4.2 reference
-        if: ${{ !cancelled() }}
-        uses: actions/checkout@v7
-        with:
-          ref: d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02
-          path: reference
-          persist-credentials: false
-      - name: Reproduce the locked frontend and both parser baselines
+      - name: Replay the native terminal fixture
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           python -m unittest discover -s scripts/gpui-baseline -p 'test_*.py'
-          python scripts/gpui-baseline/reference.py reference
           python scripts/gpui-baseline/workload.py logs --file fixture.bin
           python scripts/gpui-baseline/fixture.py fixture.bin | tee fixture.json
-          cd reference
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run build
-          python ../scripts/gpui-baseline/reference.py .
-          node ../crates/terminal-model/tests/xterm.mjs
-          node ../scripts/gpui-baseline/xterm.cjs ../fixture.bin | tee ../baseline.log
-          cd ..
           cargo run --locked --release --manifest-path crates/terminal-model/Cargo.toml --example replay -- fixture.bin | tee replay.log
       - name: Preserve test reports, including failed window checks
         if: ${{ !cancelled() }}
@@ -103,5 +85,4 @@ jobs:
           path: |
             window.json
             fixture.json
-            baseline.log
             replay.log

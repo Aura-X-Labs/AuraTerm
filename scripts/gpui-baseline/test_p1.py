@@ -24,7 +24,7 @@ class P1Test(unittest.TestCase):
         for r in measures["rounds"]:
             r["webgl"] = True
             for key, n in SAMPLES.items():
-                r["tauri"][key] = [100] * n
+                r["baseline"][key] = [100] * n
                 r["gpui"][key] = [75 if key == "quad_ms" else 100] * n
         data["windows-x64"]["paired"] = measures
         self.assertEqual(evaluate(data)["p2"], "eligible_for_review")
