@@ -32,7 +32,6 @@ mod connection_test;
 mod connections;
 mod encryption;
 mod keychain;
-mod pty_broker;
 mod relay_client;
 mod relay_provider;
 mod remote_tab;
@@ -44,12 +43,12 @@ mod settings;
 mod ssh;
 mod sync_merge;
 mod telnet;
-mod terminal_event_hub;
 mod shared_session;
 mod util;
 mod window_bounds;
 mod zmodem;
 
+use auraterm_session_core::{pty_broker, terminal_event_hub};
 use pty_broker::{
     CloseReason, OpenTerminalRequest, PortablePtyAdapter, PtyBroker, TerminalSize, LOCAL_OWNER,
 };

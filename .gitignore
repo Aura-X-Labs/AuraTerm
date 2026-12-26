@@ -49,6 +49,8 @@ coverage/
 *.timestamp-*.mjs
 
 plans/*
+!plans/gpui-baseline/
+!plans/GPUI-MIGRATION.md
 
 releases/*
 

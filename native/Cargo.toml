@@ -1,0 +1,39 @@
+[package]
+name = "auraterm-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "auraterm-native"
+path = "src/main.rs"
+required-features = ["ui"]
+
+[features]
+default = ["ui"]
+ui = ["dep:gpui"]
+ssh = ["dep:russh", "dep:tokio"]
+
+[dependencies]
+async-channel = "2"
+auraterm-session-core = { path = "../crates/session-core" }
+auraterm-terminal-model = { path = "../crates/terminal-model" }
+serde = { version = "1", features = ["derive"] }
+gpui = { version = "=0.2.2", optional = true }
+russh = { version = "=0.62.7", optional = true }
+tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"], optional = true }
+
+[dev-dependencies]
+auraterm-session-core = { path = "../crates/session-core", features = ["test-support"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

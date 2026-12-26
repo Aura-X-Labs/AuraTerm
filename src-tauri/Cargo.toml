@@ -24,7 +24,7 @@ tauri-plugin-shell = "2.3.5"
 # Keep in lockstep with the @tauri-apps/plugin-dialog npm package: 2.7.x
 # requires @tauri-apps/api 2.11, which must match the tauri crate's minor.
 tauri-plugin-dialog = "2.7.2"
-portable-pty = "0.8"
+auraterm-session-core = { path = "../crates/session-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1.21.0", features = ["v4"] }

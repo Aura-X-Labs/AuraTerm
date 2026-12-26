@@ -1,0 +1,45 @@
+# AuraTerm 原生验证程序
+
+这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序不读取稳定版的设置、书签、主机信任库和凭据，不启动云同步。它使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+
+## 启动和验证
+
+在 AuraTerm 根目录运行。工具链声明为 Rust 1.93，本机验证版本为 1.93.1。依赖锁定 GPUI 0.2.2 和 alacritty_terminal 0.26.0。参见[三平台构建条件与测量步骤](../plans/gpui-baseline/README.md)。
+
+```sh
+cargo run --locked --manifest-path native/Cargo.toml
+cargo run --locked --manifest-path native/Cargo.toml -- --window-smoke
+cargo test --locked --manifest-path native/Cargo.toml --all-features
+cargo test --locked --manifest-path crates/session-core/Cargo.toml
+cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
+```
+
+`--window-smoke` 在真实窗口打开四个本地会话，逐一聚焦并通过 GPUI 模拟输入包含中文和分屏编号的 echo 命令。只有当每个分屏的绘制回调都读到对应结果时才成功。20 秒后超时退出。此检查覆盖输入事件、ConPTY 或 Unix PTY、VT 解析和绘制入口。它无法验证物理按键、系统输入法候选窗、字体缺字或屏幕实际呈现时刻。
+
+| 操作 | 默认按键 |
+|---|---|
+| 新建标签、补齐当前标签至四分屏、关闭聚焦分屏 | Ctrl+Shift+T、Ctrl+Shift+D、Ctrl+Shift+W |
+| 切换标签、反向切换 | Ctrl+Tab、Ctrl+Shift+Tab |
+| 选择和聚焦 | 左键拖选，点击分屏聚焦 |
+| 复制、粘贴 | Ctrl+Shift+C、Ctrl+Shift+V，macOS 也可用 Cmd+C、Cmd+V |
+| 字号放大、缩小、恢复 | Ctrl+=、Ctrl+-、Ctrl+0 |
+| 查看历史 | 滚轮。应用接管鼠标时，按住 Shift 可本地选择或滚动 |
+
+关闭最后一个分屏会关闭窗口。退出时 stderr 记录每个会话收到的字节数、观测到的队列峰值、最大排队时间和关闭耗时，均不含终端内容。时间单位为微秒，关闭耗时覆盖撤销订阅、请求关闭和等待解析线程退出，异步回收子进程另行检查。
+
+### SSH
+
+默认不启用 SSH。全特性测试通过回环地址和临时密钥验证主机指纹、认证、PTY、改变行列、中文回显和断开，并验证指纹不符时拒绝连接。要手动连接已授权的测试主机，可传入独立测试密钥文件的路径和事先核对过的主机指纹。
+
+```sh
+cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY_PATH
+```
+
+此模式下新标签和分屏均使用同一测试目标，每个会话单独连接。只支持单跳和无需口令的测试私钥。不会自动记录首次信任或覆盖主机指纹。尚未接入密码、MFA、跳板机和断线重连。
+
+### 模块与局限
+
+- [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
+- [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
+- 两端共用 [SSH 认证](../src-tauri/src/ssh/auth.rs) 和 [Zmodem 检测](../src-tauri/src/zmodem/detector.rs)。原生验证程序识别到传输头会报告并关闭该会话，防止二进制进入网格。文件收发仍需使用稳定版。
+- [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不提供配置迁移、预览安装包或默认入口切换。
