@@ -16,10 +16,10 @@
 
 | 对象 | 版本依据 | 复测方式 |
 |---|---|---|
-| 原生客户端 | [原生清单](../../native/Cargo.toml) 声明 Rust 1.93，采用 2024 版语法。[锁文件](../../native/Cargo.lock) 固定 GPUI 0.2.2、alacritty_terminal 0.26.0。后者声明 Rust 1.85，GPUI 未单独声明。 | 使用 [P0 工作流](../../.github/workflows/gpui-p0.yml) 复测 1.93.0。另有 [Windows 1.93.1 记录](native.md) 和上表 1.101.0 的三平台构建。按各次报告确认实际补丁版本。 |
+| 原生客户端 | [原生清单](../../native/Cargo.toml) 声明 Rust 1.93，采用 2024 版语法。[锁文件](../../native/Cargo.lock) 固定 GPUI 0.2.2、alacritty_terminal 0.26.0。后者声明 Rust 1.85，GPUI 未单独声明。 | [P0 工作流](../../.github/workflows/gpui-p0.yml) 在[三个目标上用 Rust 1.93.0 编译并开窗](results/README.md)。这是锁定依赖和默认功能下的项目支持下限。另有 Windows 1.93.1 和上表 1.101.0 的构建。 |
 | 稳定版 Rust | [稳定版清单](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/Cargo.toml) 未声明项目下限。Tauri 2.11.5 自身声明 1.77.2，锁定的 `time` 0.3.55、`darling` 0.23.0 等已要求 1.88。 | Windows 本地已使用 1.93.1 构建，三平台可按上表复现。尚未测出稳定版各平台最早能完整编译的补丁版本。 |
 | 稳定版前端和 JS 对照 | [锁文件](../../package-lock.json) 中 Vite 8.2.2 和 jsdom 29.1.1 的 Node 范围交集为 `^20.19.0 \|\| ^22.13.0 \|\| >=24.0.0`。 | 完整复测使用 Node 24 和 `npm ci`。本地对照已使用 Node 20.20.0、npm 10.8.2。仅编译 GPUI 时无需前端。 |
-| P0 脚本 | Linux 的环境探测使用 Python 3.10 起提供的 `platform.freedesktop_os_release()`。 | 统一使用 Python 3.13，记录完整版本及 `rustc -vV`、`cargo -V`、`node -v`、`npm -v`。 |
+| P0 脚本 | Linux 的环境探测使用 Python 3.10 起提供的 `platform.freedesktop_os_release()`。 | CI 统一使用 Python 3.13，Ubuntu 24.04 另测了 3.12.3。记录完整版本及 `rustc -vV`、`cargo -V`、`node -v`、`npm -v`。 |
 
 对照提交与原生程序两个 Cargo 锁文件中的第三方包，逐个按包名和精确版本核对 crates.io 索引的 `rust_version`。两组显式要求的最大值均为 1.88，原生依赖中包括 `home` 0.5.12 和 ICU 2.3 系列。锁文件也包含其他目标和可选依赖，部分包省略了 [rust-version](https://doc.rust-lang.org/cargo/reference/rust-version.html)。复查特定平台时，在对应源码目录运行 `cargo metadata --locked --format-version 1 --filter-platform <目标> --manifest-path <清单>`，按 `resolve.nodes` 过滤 `packages`，最终以选定工具链的编译记录为准。
 
@@ -50,12 +50,22 @@ python scripts/gpui-baseline/p0.py --output window.json
 - 使用 GNU 目标，构建依赖见 [P0 工作流的安装步骤](../../.github/workflows/gpui-p0.yml)，包括 XCB、xkbcommon、Wayland、Fontconfig 和 Vulkan。记录 `cat /etc/os-release`、`uname -r`、`ldd --version`、`vulkaninfo --summary`、`fc-match 'DejaVu Sans Mono'` 和 `fc-match :lang=zh`。
 - [GPUI 的显示选择](https://docs.rs/crate/gpui/0.2.2/source/src/platform.rs) 优先使用非空 `WAYLAND_DISPLAY`，其次为 `DISPLAY`。清除 `ZED_HEADLESS`，即使设为空字符串也会启用无窗口模式。X11 需要 XKB 和 XInput 2。分别标记 X11、Wayland、Xvfb 的结果。
 - `blade-graphics-0.7.0/src/vulkan/init.rs` 要求驱动与设备支持 Vulkan 1.1 及以上，还检查 `VK_EXT_inline_uniform_block`、`VK_KHR_timeline_semaphore`、`VK_KHR_descriptor_update_template` 和 `VK_KHR_dynamic_rendering`。需支持动态渲染、时间线信号量、至少 256 字节的内联统一缓冲块和当前窗口系统的表面呈现。记录具体驱动及 `is_software_emulated`。
-- 在没有物理显示器的 Linux 运行器安装 `xvfb`、`xauth`、`mesa-vulkan-drivers`、`vulkan-tools`、`fonts-dejavu-core` 和 `fonts-noto-cjk`。用下列命令复查 X11。Xvfb 提供显示服务，实际渲染器以报告为准。
+- 在没有物理显示器的 Linux 运行器安装 `xvfb`、`xauth`、`openbox`、`x11-utils`、`mesa-vulkan-drivers`、`vulkan-tools`、`fonts-dejavu-core` 和 `fonts-noto-cjk`。Xvfb 提供显示服务，Openbox 负责窗口管理。等待窗口管理器注册完成，实际渲染器以报告为准。
 
 ```sh
-env -u ZED_HEADLESS -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1440x900x24' \
-  sh -ec 'vulkaninfo --summary && python scripts/gpui-baseline/p0.py --output window-xvfb.json'
+env -u ZED_HEADLESS -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1440x900x24' bash -ec '
+  openbox --sm-disable &
+  for i in {1..50}; do
+    if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+    sleep .1
+  done
+  xprop -root _NET_SUPPORTING_WM_CHECK | grep "window id"
+  vulkaninfo --summary
+  python3 scripts/gpui-baseline/p0.py --output window-xvfb.json
+'
 ```
+
+Ubuntu 24.04 的 [Xfwm4 复测](results/linux-local.json) 使用同样的显示参数。已安装 `xfwm4` 和 `dbus-run-session` 时，将上例的 `bash -ec` 换成 `dbus-run-session -- bash -ec`，把 `openbox --sm-disable &` 换成 `xfwm4 --compositor=off &`，保留窗口管理器就绪检查。每次更换报告文件名。在 SSH 中复测时，先确认当前用户对渲染节点的访问权限，再依据 `window.gpu` 判定实际渲染方式。
 
 ## 发行与打包边界
 

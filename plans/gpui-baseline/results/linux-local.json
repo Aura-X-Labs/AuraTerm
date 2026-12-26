@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "passed": true,
+  "utc": "2026-12-26T02:39:28.300662+00:00",
+  "commit": "4f57afe87a06bf937f9ba8e24d5cc516312242e5",
+  "native_dirty": false,
+  "lock_sha256": "558b38d5d4577865e92d9a1032a77f8be56113d4f57dc7774835144773e93818",
+  "environment": {
+    "system": "Linux",
+    "version": "#44~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 10 20:33:11 UTC 2",
+    "machine": "x86_64",
+    "logical_cpus": 16,
+    "host": "x86_64-unknown-linux-gnu",
+    "rustc": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "cargo": "cargo 1.93.0 (083ac5135 2025-12-15)",
+    "python": "3.12.3",
+    "node": "v22.23.4",
+    "npm": "10.9.9",
+    "distribution": "Ubuntu 24.04.5 LTS",
+    "backend": "Vulkan",
+    "cpu": "AMD Ryzen 9 6900HX with Radeon Graphics",
+    "display": "X11",
+    "xkbcommon": "1.6.0"
+  },
+  "binary": {
+    "profile": "dev",
+    "bytes": 68024528,
+    "sha256": "9e581c06f73b40d902eb9b411be78856e3cda8c7fe8ca24cca945059dd9b0a62"
+  },
+  "smoke_wall_ms": 1909,
+  "window": {
+    "panes": 4,
+    "width": 1100.0,
+    "height": 720.0,
+    "scale_factor": 1.0,
+    "gpu": {
+      "is_software_emulated": true,
+      "device_name": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "driver_name": "llvmpipe",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)"
+    }
+  },
+  "sessions": [
+    {
+      "id": 1,
+      "bytes": 47,
+      "queue_peak": 2,
+      "max_lag_us": 53,
+      "close_us": 50326
+    },
+    {
+      "id": 2,
+      "bytes": 47,
+      "queue_peak": 2,
+      "max_lag_us": 42,
+      "close_us": 50324
+    },
+    {
+      "id": 3,
+      "bytes": 47,
+      "queue_peak": 2,
+      "max_lag_us": 48,
+      "close_us": 50316
+    },
+    {
+      "id": 4,
+      "bytes": 47,
+      "queue_peak": 2,
+      "max_lag_us": 48,
+      "close_us": 50326
+    }
+  ]
+}
