@@ -1,16 +1,44 @@
 # AuraTerm 0.4.2 迁移基线
 
-**尚不具备切换依据。** 已验证 Windows 稳定版发行构建、前端及离线负载。Windows 仍缺两个发行程序同机测量，macOS 和 Linux 尚未实机复测。保留 Tauri 默认入口。完整行为见 [30 个 Vue 组件与渠道清单](components.md)，决策门槛见 [迁移路线第 4 节](../GPUI-MIGRATION.md)。
+P0 记录稳定版构建、功能范围、环境、固定负载和 GPUI 窗口验证。先查[各平台结果](results/README.md)，再按下列步骤复测。完整行为见 [30 个 Vue 组件与渠道清单](components.md)，工具链、显卡和打包要求见[平台说明](platforms.md)。[迁移路线第 4 节](../GPUI-MIGRATION.md)的同机发行版性能和真实交互仍属 P1，默认入口保留 Tauri。
 
-## 已执行
+## 复测 P0
+
+从当前源码根目录执行。稳定版对照固定为 `d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02`，切勿用所在分支重新解析依赖。下例需要本地 Git 历史、Python 3.13、Node 24 和平台工具链。选用未占用的目录和报告文件名。Windows 上可用 PowerShell，若 npm 脚本被策略阻止，使用 `npm.cmd`。
+
+```sh
+git worktree add --detach ../AuraTerm-042 d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02
+python scripts/gpui-baseline/reference.py ../AuraTerm-042
+python -m unittest discover -s scripts/gpui-baseline -p "test_*.py"
+python scripts/gpui-baseline/workload.py logs --file p0-full.bin
+python scripts/gpui-baseline/fixture.py p0-full.bin
+python scripts/gpui-baseline/p0.py --output window.json
+cargo run --locked --release --manifest-path crates/terminal-model/Cargo.toml --example replay -- p0-full.bin
+```
+
+在对照工作树内执行下列命令。将 `../AuraTerm` 替换为上一步源码目录的实际相对路径。前两项可复现前端构建。完整发行构建需要[各系统的额外依赖](platforms.md)，保留 npm 包装脚本以同步版本。使用 `--no-bundle` 只构建程序，复核安装包时按平台表换成 `--target <目标>`。最后再次核对锁文件。不要在个人账号下启动对照版或将测试包发布到正式渠道。
+
+```sh
+cd ../AuraTerm-042
+npm ci --no-audit --no-fund
+npm run build
+node ../AuraTerm/crates/terminal-model/tests/xterm.mjs
+node ../AuraTerm/scripts/gpui-baseline/xterm.cjs ../AuraTerm/p0-full.bin
+npm run tauri build -- --no-bundle
+python ../AuraTerm/scripts/gpui-baseline/reference.py .
+```
+
+[三平台工作流](../../.github/workflows/gpui-p0.yml) 在推送到 `p0/gpui-baseline-*` 分支并改动指定路径时触发。工作流进入默认分支后也可以从 GitHub 网页手动运行。工作流使用单独的稳定版检出、关闭 npm 安装脚本、重建前端，并保留两端回放日志、样本摘要和开窗 JSON。稳定版安装包的构建记录来自[对照提交自己的 CI](platforms.md)。即使开窗失败，仍尝试执行离线步骤，工作流保留失败状态。
+
+## Windows 原始构建记录
 
 以 `git archive d6ed0e9` 导出的独立副本为对照，保留其 npm 和 Rust 锁文件。工作目录原有 `node_modules` 中的 xterm.js 是 5.5.0，未用于此次测试。未运行用户配置下的桌面程序。
 
 | 项目 | 本机结果 |
 |---|---|
 | 系统 | Windows x64 25H2，构建 26200.8737，Ryzen 7 6800H，16 个逻辑处理器 |
-| 显示驱动清单 | AMD Radeon Graphics 32.0.21045.35002、OrayIddDriver 17.50.19.949。实际渲染设备、缩放与 WebGL 状态待开窗核实 |
-| 工具链 | rustc 和 cargo 1.93.1，x86_64-pc-windows-msvc，Node 20.20.0，npm 10.8.2，Python 3.13.9。CI 使用 Node 24 和 Rust stable |
+| 显示驱动清单 | AMD Radeon Graphics 32.0.21045.35002、OrayIddDriver 17.50.19.949。GPUI 实测为 Radeon、缩放 150%。Tauri 的实际 WebGL 状态仍待独立开窗核实 |
+| 工具链 | rustc 和 cargo 1.93.1，x86_64-pc-windows-msvc，Node 20.20.0，npm 10.8.2，Python 3.13.9。稳定版 CI 使用 Node 24 和 Rust stable，P0 工作流固定 Rust 1.93.0 |
 | 发行依赖 | Tauri 2.11.5，portable-pty 0.8.1，Vue 3.5.41，xterm.js 6.0.0，Unicode 11 |
 | 前端 | `npm ci --ignore-scripts --no-fund --no-audit`，`npm run build` 成功，166 个模块。Vitest 35 个文件共 444 项通过，jsdom 提示未实现 canvas.getContext |
 | 发布脚本与基线工具 | Python 原套件 18 项、基线 7 项通过。Windows 交互终端向 echo 输入 abcd，收到编号 1 到 4 的逐键响应，退出码 0 |
@@ -28,32 +56,17 @@
 
 这组数据仅用于确认离线解析可复现。读取文件与逐行断言在计时外，未连接 PTY、WebView、GPU 或网络。运行时另有编译和依赖下载任务，数字不能作为发行程序性能判定，三次运行不计入三轮配对对比。
 
-在按 0.4.2 锁文件安装好依赖的源码根目录执行下列命令。若分开检出，令脚本路径指向新检出，工作目录保持在对照版。文件生成使用排他创建，复测时使用新文件名。
+另有 12,000 行快速样本。两种长度的 SHA-256、转义记录和复测方法见[合成输出](fixtures/README.md)。
 
-```sh
-python -m unittest discover -s scripts/gpui-baseline -p 'test_*.py'
-python scripts/gpui-baseline/workload.py logs --file fixture.bin
-python scripts/gpui-baseline/workload.py verify fixture.bin
-node scripts/gpui-baseline/xterm.cjs fixture.bin
-```
+## P1 三平台性能与交互采样
 
-## 三平台采样记录
-
-[原生清单](../../native/Cargo.toml) 声明 Rust 1.93，当前测试工具链是 1.93.1。尚未通过较旧工具链矩阵测得最低可用补丁版本。按 [锁文件](../../native/Cargo.lock) 中 GPUI 0.2.2 的默认特性、构建脚本和平台源代码，开窗前需核对以下条件。
-
-| 平台 | 构建和图形检查 |
-|---|---|
-| Windows x64 | D3D11 设备初始化请求功能级别 11.1、11.0 或 10.1。发行编译需要 Windows SDK 的 fxc.exe，可设 `GPUI_FXC_PATH`。本机已找到 SDK 10.0.26100.0 的 x64 编译器 |
-| macOS arm64 | 默认使用 Metal。先确认 Xcode 的 `xcrun -sdk macosx metal` 和 `metallib` 工具可用，再在实际屏幕检查输入法和缩放 |
-| Linux x64 | 默认启用 Wayland、X11、xkbcommon 和 font-kit。blade-graphics 0.7.0 默认走 Vulkan，分别记录会话类型、驱动和实际使用的设备 |
-
-以上为构建前检查，不能代替实际开窗。另见 [各平台打包和沙箱检查项](components.md#平台和渠道复测)。
+以下项目需在同一台机器上使用两个发行构建采样，独立于 P0 窗口检查。
 
 | 平台 | 冷、热启动至可输入提示符 | 空闲与四屏回显、SSH 与 RTT | 会话资源、持续输出 | IME、渲染、关闭回收 |
 |---|---|---|---|---|
 | Windows x64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [四屏模拟中文输入和关闭通过](native.md)，系统 IME 和实际呈现待测 |
-| macOS arm64 | 待测 | 待测 | 待测 | 待测 |
-| Linux x64 | 待测 | 待测 | 待测 | 待测 |
+| macOS arm64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [虚拟 Metal 四屏通过](results/README.md)，实机 IME 和实际呈现待测 |
+| Linux x64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [X11 软件渲染四屏通过](results/README.md)，物理 GPU、Wayland、IME 和实际呈现待测 |
 
 每台机器单独建立记录。稳定版在干净的 0.4.2 副本运行 `npm ci` 和 `npm run tauri build -- --no-bundle`，原生版运行 `cargo build --manifest-path native/Cargo.toml --release --locked --features ssh`。使用分开的测试系统账号或配置目录，禁用同步，避免访问个人密钥和书签。每轮交替启动顺序，固定 CPU 电源策略、缩放、分辨率、刷新率、字体与实际字号、历史、行列数、shell 及编译优化级别。记录启动参数和测量工具误差。
 
