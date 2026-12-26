@@ -60,8 +60,7 @@ const LINESTATE_SUBSCRIPTION: u8 =
 
 /// MODEMSTATE bits worth subscribing to: the four level signals. The four delta
 /// bits are derivable from consecutive levels.
-const MODEMSTATE_SUBSCRIPTION: u8 =
-    MODEMSTATE_CD | MODEMSTATE_RI | MODEMSTATE_DSR | MODEMSTATE_CTS;
+const MODEMSTATE_SUBSCRIPTION: u8 = MODEMSTATE_CD | MODEMSTATE_RI | MODEMSTATE_DSR | MODEMSTATE_CTS;
 
 // LINESTATE (UART line status register) bits worth surfacing.
 const LINESTATE_BREAK: u8 = 16;
@@ -281,8 +280,14 @@ impl ComPortState {
         // Subscribe to the bits a person can act on. Some firmware pushes
         // MODEMSTATE dozens of times a second, which is why the reader loop
         // coalesces status events before they reach the frontend.
-        out.extend_from_slice(&subnegotiation(SET_LINESTATE_MASK, &[LINESTATE_SUBSCRIPTION]));
-        out.extend_from_slice(&subnegotiation(SET_MODEMSTATE_MASK, &[MODEMSTATE_SUBSCRIPTION]));
+        out.extend_from_slice(&subnegotiation(
+            SET_LINESTATE_MASK,
+            &[LINESTATE_SUBSCRIPTION],
+        ));
+        out.extend_from_slice(&subnegotiation(
+            SET_MODEMSTATE_MASK,
+            &[MODEMSTATE_SUBSCRIPTION],
+        ));
         // Drop whatever the device server buffered before we showed up.
         out.extend_from_slice(&subnegotiation(PURGE_DATA, &[PURGE_BOTH]));
         out
@@ -319,7 +324,10 @@ impl ComPortState {
 
         if params.baud_rate != previous.baud_rate || !self.confirmed.baud_rate {
             self.confirmed.baud_rate = false;
-            out.extend_from_slice(&subnegotiation(SET_BAUDRATE, &params.baud_rate.to_be_bytes()));
+            out.extend_from_slice(&subnegotiation(
+                SET_BAUDRATE,
+                &params.baud_rate.to_be_bytes(),
+            ));
         }
         if params.data_bits != previous.data_bits || !self.confirmed.data_bits {
             self.confirmed.data_bits = false;
@@ -352,7 +360,11 @@ impl ComPortState {
     pub fn break_frame(assert: bool) -> Vec<u8> {
         subnegotiation(
             SET_CONTROL,
-            &[if assert { CONTROL_BREAK_ON } else { CONTROL_BREAK_OFF }],
+            &[if assert {
+                CONTROL_BREAK_ON
+            } else {
+                CONTROL_BREAK_OFF
+            }],
         )
     }
 
@@ -558,8 +570,14 @@ mod tests {
 
         // DTR and RTS asserted, the actionable notifications subscribed to,
         // stale buffers purged.
-        assert!(windows_contains(&block, &subnegotiation(SET_CONTROL, &[CONTROL_DTR_ON])));
-        assert!(windows_contains(&block, &subnegotiation(SET_CONTROL, &[CONTROL_RTS_ON])));
+        assert!(windows_contains(
+            &block,
+            &subnegotiation(SET_CONTROL, &[CONTROL_DTR_ON])
+        ));
+        assert!(windows_contains(
+            &block,
+            &subnegotiation(SET_CONTROL, &[CONTROL_RTS_ON])
+        ));
         assert!(windows_contains(
             &block,
             &subnegotiation(SET_LINESTATE_MASK, &[LINESTATE_SUBSCRIPTION]),
@@ -568,7 +586,10 @@ mod tests {
             &block,
             &subnegotiation(SET_MODEMSTATE_MASK, &[MODEMSTATE_SUBSCRIPTION]),
         ));
-        assert!(windows_contains(&block, &subnegotiation(PURGE_DATA, &[PURGE_BOTH])));
+        assert!(windows_contains(
+            &block,
+            &subnegotiation(PURGE_DATA, &[PURGE_BOTH])
+        ));
 
         // A second DO must not replay the block.
         assert!(state.on_do().is_empty());
@@ -579,14 +600,23 @@ mod tests {
         let mut requested = params();
         requested.flow_control = SerialFlowControl::Hardware;
         let block = ComPortState::new(requested, false).on_do();
-        assert!(windows_contains(&block, &subnegotiation(SET_CONTROL, &[CONTROL_DTR_ON])));
-        assert!(!windows_contains(&block, &subnegotiation(SET_CONTROL, &[CONTROL_RTS_ON])));
+        assert!(windows_contains(
+            &block,
+            &subnegotiation(SET_CONTROL, &[CONTROL_DTR_ON])
+        ));
+        assert!(!windows_contains(
+            &block,
+            &subnegotiation(SET_CONTROL, &[CONTROL_RTS_ON])
+        ));
     }
 
     #[test]
     fn adopt_mode_queries_instead_of_setting() {
         let block = ComPortState::new(params(), true).on_do();
-        assert!(windows_contains(&block, &subnegotiation(SET_BAUDRATE, &[0, 0, 0, 0])));
+        assert!(windows_contains(
+            &block,
+            &subnegotiation(SET_BAUDRATE, &[0, 0, 0, 0])
+        ));
         // Never sends the requested 115200, so a shared port stays as configured.
         assert!(!windows_contains(
             &block,
@@ -597,7 +627,10 @@ mod tests {
     #[test]
     fn query_only_mode_sends_nothing_but_queries() {
         let block = ComPortState::query_only(params()).on_do();
-        assert!(windows_contains(&block, &subnegotiation(SET_BAUDRATE, &[0, 0, 0, 0])));
+        assert!(windows_contains(
+            &block,
+            &subnegotiation(SET_BAUDRATE, &[0, 0, 0, 0])
+        ));
         for forbidden in [
             subnegotiation(SET_CONTROL, &[CONTROL_DTR_ON]),
             subnegotiation(SET_CONTROL, &[CONTROL_RTS_ON]),
@@ -638,13 +671,31 @@ mod tests {
         // The parameter block asserts both; a server that drops RTS has to be
         // able to say so, or the UI's "toggle" has no honest starting point.
         let mut state = ComPortState::new(params(), false);
-        assert_eq!(state.signals(), SerialSignals { dtr: true, rts: true });
+        assert_eq!(
+            state.signals(),
+            SerialSignals {
+                dtr: true,
+                rts: true
+            }
+        );
 
         state.handle_subnegotiation(&[SET_CONTROL + SERVER_OFFSET, CONTROL_RTS_OFF]);
-        assert_eq!(state.signals(), SerialSignals { dtr: true, rts: false });
+        assert_eq!(
+            state.signals(),
+            SerialSignals {
+                dtr: true,
+                rts: false
+            }
+        );
 
         state.handle_subnegotiation(&[SET_CONTROL + SERVER_OFFSET, CONTROL_DTR_OFF]);
-        assert_eq!(state.signals(), SerialSignals { dtr: false, rts: false });
+        assert_eq!(
+            state.signals(),
+            SerialSignals {
+                dtr: false,
+                rts: false
+            }
+        );
 
         // A control acknowledgement must not be mistaken for a flow-control one.
         assert!(!state.confirmed().flow_control);
@@ -660,7 +711,12 @@ mod tests {
         ]);
         assert_eq!(
             state.modem(),
-            ModemLines { cts: true, dsr: true, cd: true, ri: false },
+            ModemLines {
+                cts: true,
+                dsr: true,
+                cd: true,
+                ri: false
+            },
         );
 
         state.handle_subnegotiation(&[
@@ -741,7 +797,10 @@ mod tests {
         let mut state = ComPortState::new(params(), false);
         state.on_do();
         let frames = state.retune(params());
-        assert!(windows_contains(&frames, &subnegotiation(SET_DATASIZE, &[8])));
+        assert!(windows_contains(
+            &frames,
+            &subnegotiation(SET_DATASIZE, &[8])
+        ));
     }
 
     #[test]
@@ -773,6 +832,8 @@ mod tests {
     }
 
     fn windows_contains(haystack: &[u8], needle: &[u8]) -> bool {
-        haystack.windows(needle.len()).any(|window| window == needle)
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
     }
 }

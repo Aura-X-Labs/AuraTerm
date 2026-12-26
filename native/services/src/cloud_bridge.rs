@@ -12,6 +12,7 @@ use crate::e2ee::{PeerCipher, DIRECTION_AGENT, DIRECTION_BROWSER};
 use crate::encryption;
 use crate::shared_session::{SessionPolicy, SessionProtocol, SharedSessionPort, TxPolicy};
 use crate::terminal_event_hub::{SubscriptionToken, TerminalEvent};
+use crate::{ServiceContext, State};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hkdf::Hkdf;
 use p256::{ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint, PublicKey};
@@ -21,7 +22,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use crate::{ServiceContext, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -162,9 +162,14 @@ pub(crate) struct SharedSession {
 #[derive(Clone)]
 enum AgentTransport {
     /// Development HTTP polling adapter (`/console-relay/v1`).
-    Http { base_url: String, connection: String },
+    Http {
+        base_url: String,
+        connection: String,
+    },
     /// Standalone wss relay: frames go through the writer task's channel.
-    Ws { outbound: tokio::sync::mpsc::Sender<serde_json::Value> },
+    Ws {
+        outbound: tokio::sync::mpsc::Sender<serde_json::Value>,
+    },
 }
 
 #[derive(Default)]
@@ -246,7 +251,10 @@ impl BridgeInner {
     /// (cols, rows) for a local session, defaulting to the classic 80x24
     /// until the UI reports a real fit.
     pub(crate) fn terminal_size(&self, local_session_id: &str) -> (u16, u16) {
-        self.terminal_sizes.get(local_session_id).copied().unwrap_or((80, 24))
+        self.terminal_sizes
+            .get(local_session_id)
+            .copied()
+            .unwrap_or((80, 24))
     }
 
     /// Any cloud-facing activity that needs the relay link held up.
@@ -299,7 +307,9 @@ pub(crate) fn account_snapshot(state: &CloudBridgeState) -> Result<BridgeAccount
     let device = inner.device.as_ref();
     Ok(BridgeAccountSnapshot {
         enrolled: device.is_some(),
-        account_subject: device.map(|d| d.account_subject.clone()).unwrap_or_default(),
+        account_subject: device
+            .map(|d| d.account_subject.clone())
+            .unwrap_or_default(),
         device_id: device.map(|d| d.device_id.clone()),
         device_label: device.map(|d| d.label.clone()),
         connected: device.is_some_and(|d| !d.relay_connection.is_empty()),
@@ -444,7 +454,9 @@ fn save_device_config(app: &ServiceContext, device: &DeviceConfig) -> Result<(),
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let key = encryption::load_or_create_local_key(app)?;
-    let plaintext = Zeroizing::new(serde_json::to_vec(&persisted).map_err(|e| format!("serialize device config: {e}"))?);
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec(&persisted).map_err(|e| format!("serialize device config: {e}"))?,
+    );
     let encrypted = encryption::encrypt_data(&plaintext, &key)?;
     std::fs::write(&path, &encrypted).map_err(|e| format!("write device config: {e}"))?;
     #[cfg(unix)]
@@ -462,8 +474,12 @@ fn load_device_config(app: &ServiceContext) -> Result<Option<DeviceConfig>, Stri
     }
     let encrypted = std::fs::read(&path).map_err(|e| format!("read device config: {e}"))?;
     let key = encryption::load_or_create_local_key(app)?;
-    let plaintext = Zeroizing::new(encryption::decrypt_data(&encrypted, &key).map_err(|_| "device config is corrupt or from another machine".to_string())?);
-    let persisted: PersistedDevice = serde_json::from_slice(&plaintext).map_err(|e| format!("parse device config: {e}"))?;
+    let plaintext = Zeroizing::new(
+        encryption::decrypt_data(&encrypted, &key)
+            .map_err(|_| "device config is corrupt or from another machine".to_string())?,
+    );
+    let persisted: PersistedDevice =
+        serde_json::from_slice(&plaintext).map_err(|e| format!("parse device config: {e}"))?;
     let legacy_origin = persisted.base_url.trim().trim_end_matches('/');
     if !legacy_device_config_allowed(legacy_origin, &persisted.credential) {
         delete_device_config(app)?;
@@ -503,7 +519,11 @@ fn delete_device_config(app: &ServiceContext) -> Result<(), String> {
 }
 
 fn random_secret(length: usize) -> String {
-    rand::thread_rng().sample_iter(&Alphanumeric).take(length).map(char::from).collect()
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(length)
+        .map(char::from)
+        .collect()
 }
 
 pub(crate) fn sha256_hex(value: &str) -> String {
@@ -546,7 +566,9 @@ pub(crate) fn ed25519_verify(public_key: &[u8], message: &[u8], signature: &[u8]
     let Ok(sig_bytes) = <[u8; 64]>::try_from(signature) else {
         return false;
     };
-    verifying.verify(message, &ed25519_dalek::Signature::from_bytes(&sig_bytes)).is_ok()
+    verifying
+        .verify(message, &ed25519_dalek::Signature::from_bytes(&sig_bytes))
+        .is_ok()
 }
 
 pub(crate) fn decode_hex(value: &str) -> Result<Vec<u8>, String> {
@@ -555,11 +577,18 @@ pub(crate) fn decode_hex(value: &str) -> Result<Vec<u8>, String> {
     }
     (0..value.len())
         .step_by(2)
-        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).map_err(|_| "invalid TX hex bytes".to_string()))
+        .map(|index| {
+            u8::from_str_radix(&value[index..index + 2], 16)
+                .map_err(|_| "invalid TX hex bytes".to_string())
+        })
         .collect()
 }
 
-fn verify_input_frame(share: &mut SharedSession, device: &DeviceConfig, frame: &serde_json::Value) -> Result<(Vec<u8>, u64, u64), String> {
+fn verify_input_frame(
+    share: &mut SharedSession,
+    device: &DeviceConfig,
+    frame: &serde_json::Value,
+) -> Result<(Vec<u8>, u64, u64), String> {
     if !share.policy.allows_tx(std::time::SystemTime::now()) {
         return Err("remote TX is disabled by local policy".into());
     }
@@ -571,19 +600,31 @@ fn verify_input_frame(share: &mut SharedSession, device: &DeviceConfig, frame: &
     if parts.len() != 4 || parts[0] != "cav1" {
         return Err("malformed TX lease".into());
     }
-    let key = device.authority_keys.get(parts[1]).ok_or_else(|| "unknown TX lease signer".to_string())?;
-    let signature = URL_SAFE_NO_PAD.decode(parts[3]).map_err(|_| "malformed TX lease signature".to_string())?;
+    let key = device
+        .authority_keys
+        .get(parts[1])
+        .ok_or_else(|| "unknown TX lease signer".to_string())?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(parts[3])
+        .map_err(|_| "malformed TX lease signature".to_string())?;
     let signed = format!("lease-grant.{}", parts[2]);
     if !ed25519_verify(key, signed.as_bytes(), &signature) {
         return Err("invalid TX lease signature".into());
     }
-    let claims: LeaseClaims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[2]).map_err(|_| "malformed TX lease claims".to_string())?)
-        .map_err(|_| "invalid TX lease claims".to_string())?;
+    let claims: LeaseClaims = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(parts[2])
+            .map_err(|_| "malformed TX lease claims".to_string())?,
+    )
+    .map_err(|_| "invalid TX lease claims".to_string())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_secs() as i64;
-    let frame_fence = frame.get("fence").and_then(|v| v.as_u64()).ok_or_else(|| "missing TX fence".to_string())?;
+    let frame_fence = frame
+        .get("fence")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "missing TX fence".to_string())?;
     let input_seq = frame
         .get("input_seq")
         .and_then(|v| v.as_u64())
@@ -608,12 +649,19 @@ fn verify_input_frame(share: &mut SharedSession, device: &DeviceConfig, frame: &
     if input_seq <= share.last_input_seq {
         return Err("duplicate or stale TX input sequence".into());
     }
-    let bytes = decode_hex(frame.get("data_hex").and_then(|v| v.as_str()).ok_or_else(|| "missing TX bytes".to_string())?)?;
+    let bytes = decode_hex(
+        frame
+            .get("data_hex")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing TX bytes".to_string())?,
+    )?;
     share.last_input_seq = input_seq;
     Ok((bytes, frame_fence, input_seq))
 }
 
-pub(crate) async fn json_response<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> Result<T, String> {
+pub(crate) async fn json_response<T: for<'de> Deserialize<'de>>(
+    response: reqwest::Response,
+) -> Result<T, String> {
     let status = response.status();
     let body = response.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
@@ -622,7 +670,11 @@ pub(crate) async fn json_response<T: for<'de> Deserialize<'de>>(response: reqwes
     serde_json::from_str(&body).map_err(|e| format!("Invalid Cloud Console response: {e}"))
 }
 
-pub(crate) async fn begin_enrollment(state: &CloudBridgeState, label: String, platform: String) -> Result<EnrollmentView, String> {
+pub(crate) async fn begin_enrollment(
+    state: &CloudBridgeState,
+    label: String,
+    platform: String,
+) -> Result<EnrollmentView, String> {
     let base_url = auraxlab_origin();
     let (identity_key, identity_public) = ed25519_keypair();
     let pkce_verifier = random_secret(48);
@@ -656,7 +708,11 @@ pub(crate) async fn begin_enrollment(state: &CloudBridgeState, label: String, pl
     })
 }
 
-pub(crate) async fn redeem_enrollment(app: &ServiceContext, state: &CloudBridgeState, expected_subject: Option<&str>) -> Result<RedeemOutcome, String> {
+pub(crate) async fn redeem_enrollment(
+    app: &ServiceContext,
+    state: &CloudBridgeState,
+    expected_subject: Option<&str>,
+) -> Result<RedeemOutcome, String> {
     let pending = state
         .inner
         .lock()
@@ -666,20 +722,31 @@ pub(crate) async fn redeem_enrollment(app: &ServiceContext, state: &CloudBridgeS
         .ok_or_else(|| "No Cloud Console enrollment is pending.".to_string())?;
     let response = state
         .client
-        .post(format!("{}/api/v1/auraterm/console/enrollments/token", pending.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/enrollments/token",
+            pending.base_url
+        ))
         .json(&json!({"device_code": pending.device_code, "pkce_verifier": pending.pkce_verifier}))
         .send()
         .await
         .map_err(|e| e.to_string())?;
     match response.status().as_u16() {
-        428 => return Ok(RedeemOutcome { status: "pending".into() }),
+        428 => {
+            return Ok(RedeemOutcome {
+                status: "pending".into(),
+            })
+        }
         403 => {
             state.inner.lock().map_err(|e| e.to_string())?.pending = None;
-            return Ok(RedeemOutcome { status: "denied".into() });
+            return Ok(RedeemOutcome {
+                status: "denied".into(),
+            });
         }
         410 => {
             state.inner.lock().map_err(|e| e.to_string())?.pending = None;
-            return Ok(RedeemOutcome { status: "expired".into() });
+            return Ok(RedeemOutcome {
+                status: "expired".into(),
+            });
         }
         _ => {}
     }
@@ -717,7 +784,9 @@ pub(crate) async fn redeem_enrollment(app: &ServiceContext, state: &CloudBridgeS
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
     inner.device = Some(device);
     inner.pending = None;
-    Ok(RedeemOutcome { status: "ok".into() })
+    Ok(RedeemOutcome {
+        status: "ok".into(),
+    })
 }
 
 pub(crate) async fn connect(app: &ServiceContext, state: &CloudBridgeState) -> Result<(), String> {
@@ -728,8 +797,19 @@ pub(crate) async fn connect(app: &ServiceContext, state: &CloudBridgeState) -> R
         }
         inner.want_online = true;
     }
-    connect_inner(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app.clone()).await?;
-    ensure_supervisor(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app.clone());
+    connect_inner(
+        state.client.clone(),
+        Arc::clone(&state.inner),
+        Arc::clone(&state.port),
+        app.clone(),
+    )
+    .await?;
+    ensure_supervisor(
+        state.client.clone(),
+        Arc::clone(&state.inner),
+        Arc::clone(&state.port),
+        app.clone(),
+    );
     Ok(())
 }
 
@@ -767,7 +847,10 @@ pub(crate) async fn unbind(app: &ServiceContext, state: &CloudBridgeState) -> Re
     if let Some(device) = &device {
         let _ = state
             .client
-            .delete(format!("{}/api/v1/auraterm/console/device", device.base_url))
+            .delete(format!(
+                "{}/api/v1/auraterm/console/device",
+                device.base_url
+            ))
             .header("Authorization", format!("Bearer {}", device.credential))
             .send()
             .await;
@@ -792,7 +875,11 @@ pub(crate) async fn pause(state: &CloudBridgeState) -> Result<(), String> {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
         inner.want_online = false;
         let device = inner.device.clone();
-        let shares = inner.shares.drain().map(|(_, share)| share).collect::<Vec<_>>();
+        let shares = inner
+            .shares
+            .drain()
+            .map(|(_, share)| share)
+            .collect::<Vec<_>>();
         (device, shares)
     };
     for share in &shares {
@@ -817,7 +904,10 @@ pub(crate) async fn pause(state: &CloudBridgeState) -> Result<(), String> {
 /// signs the rotation, so a leaked credential alone cannot rotate; the server
 /// advances key_version and auth_epoch atomically, invalidating the old
 /// material. The new encrypted config is written before returning.
-pub async fn cloud_bridge_rotate_credential(app: ServiceContext, state: State<'_, CloudBridgeState>) -> Result<(), String> {
+pub async fn cloud_bridge_rotate_credential(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+) -> Result<(), String> {
     let device = state
         .inner
         .lock()
@@ -829,7 +919,10 @@ pub async fn cloud_bridge_rotate_credential(app: ServiceContext, state: State<'_
     let challenge: ChallengeResponse = json_response(
         state
             .client
-            .post(format!("{}/api/v1/auraterm/console/connect-challenge", device.base_url))
+            .post(format!(
+                "{}/api/v1/auraterm/console/connect-challenge",
+                device.base_url
+            ))
             .header("Authorization", &bearer)
             .json(&json!({}))
             .send()
@@ -838,12 +931,20 @@ pub async fn cloud_bridge_rotate_credential(app: ServiceContext, state: State<'_
     )
     .await?;
     let (new_seed, new_public) = ed25519_keypair();
-    let context = format!("auraxlab-console|rotate|{}|{}|{}", device.device_id, sha256_hex(&new_public), challenge.nonce);
+    let context = format!(
+        "auraxlab-console|rotate|{}|{}|{}",
+        device.device_id,
+        sha256_hex(&new_public),
+        challenge.nonce
+    );
     let proof = ed25519_sign_b64(&device.identity_key, &context)?;
     let result: RotateResponse = json_response(
         state
             .client
-            .post(format!("{}/api/v1/auraterm/console/rotate", device.base_url))
+            .post(format!(
+                "{}/api/v1/auraterm/console/rotate",
+                device.base_url
+            ))
             .header("Authorization", &bearer)
             .json(&json!({
                 "nonce": challenge.nonce,
@@ -865,7 +966,12 @@ pub async fn cloud_bridge_rotate_credential(app: ServiceContext, state: State<'_
     Ok(())
 }
 
-pub(crate) async fn connect_inner(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, port: Arc<dyn SharedSessionPort>, app: ServiceContext) -> Result<(), String> {
+pub(crate) async fn connect_inner(
+    client: reqwest::Client,
+    inner: Arc<Mutex<BridgeInner>>,
+    port: Arc<dyn SharedSessionPort>,
+    app: ServiceContext,
+) -> Result<(), String> {
     // Single-flight: a second caller while a connect is in progress is a
     // no-op instead of racing for the relay connection.
     {
@@ -873,7 +979,11 @@ pub(crate) async fn connect_inner(client: reqwest::Client, inner: Arc<Mutex<Brid
         if guard.connecting {
             return Ok(());
         }
-        if guard.device.as_ref().is_some_and(|device| !device.relay_connection.is_empty()) {
+        if guard
+            .device
+            .as_ref()
+            .is_some_and(|device| !device.relay_connection.is_empty())
+        {
             return Ok(());
         }
         guard.connecting = true;
@@ -885,7 +995,12 @@ pub(crate) async fn connect_inner(client: reqwest::Client, inner: Arc<Mutex<Brid
     result
 }
 
-async fn connect_attempt(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, port: &Arc<dyn SharedSessionPort>, app: &ServiceContext) -> Result<(), String> {
+async fn connect_attempt(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    port: &Arc<dyn SharedSessionPort>,
+    app: &ServiceContext,
+) -> Result<(), String> {
     let mut device = inner
         .lock()
         .map_err(|e| e.to_string())?
@@ -895,7 +1010,10 @@ async fn connect_attempt(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner
     let bearer = format!("Bearer {}", device.credential);
     let challenge: ChallengeResponse = json_response(
         client
-            .post(format!("{}/api/v1/auraterm/console/connect-challenge", device.base_url))
+            .post(format!(
+                "{}/api/v1/auraterm/console/connect-challenge",
+                device.base_url
+            ))
             .header("Authorization", &bearer)
             .json(&json!({}))
             .send()
@@ -916,7 +1034,10 @@ async fn connect_attempt(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner
         .map(|guard| RelayPolicySummary::from_state(&guard.relay))?;
     let grant: GrantResponse = json_response(
         client
-            .post(format!("{}/api/v1/auraterm/console/connect-grant", device.base_url))
+            .post(format!(
+                "{}/api/v1/auraterm/console/connect-grant",
+                device.base_url
+            ))
             .header("Authorization", &bearer)
             .json(&json!({
                 "boot_id": device.boot_id, "key_version": device.key_version,
@@ -934,7 +1055,10 @@ async fn connect_attempt(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner
     } else {
         let relay: RelayConnectResponse = json_response(
             client
-                .post(format!("{}/console-relay/v1/agent/connect", device.base_url))
+                .post(format!(
+                    "{}/console-relay/v1/agent/connect",
+                    device.base_url
+                ))
                 .json(&json!({"relay_grant": grant.relay_grant, "boot_id": device.boot_id}))
                 .send()
                 .await
@@ -999,15 +1123,24 @@ async fn connect_websocket(
     if reply.get("kind").and_then(|v| v.as_str()) != Some("AUTH_OK") {
         return Err(format!(
             "relay refused the agent: {}",
-            reply.get("error").and_then(|v| v.as_str()).unwrap_or("AUTH_FAILED")
+            reply
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("AUTH_FAILED")
         ));
     }
-    device.relay_connection = reply.get("connection_id").and_then(|v| v.as_str()).unwrap_or("ws").to_string();
+    device.relay_connection = reply
+        .get("connection_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ws")
+        .to_string();
     let (outbound_tx, outbound_rx) = tokio::sync::mpsc::channel(64);
     {
         let mut guard = inner.lock().map_err(|e| e.to_string())?;
         guard.device = Some(device.clone());
-        guard.transport = Some(AgentTransport::Ws { outbound: outbound_tx });
+        guard.transport = Some(AgentTransport::Ws {
+            outbound: outbound_tx,
+        });
     }
     spawn_ws_pumps(
         client.clone(),
@@ -1034,8 +1167,15 @@ async fn disconnect_transport(client: &reqwest::Client, inner: &Arc<Mutex<Bridge
         }
         guard.transport.take()
     };
-    if let Some(AgentTransport::Http { base_url, connection }) = transport {
-        let _ = client.delete(format!("{base_url}/console-relay/v1/agent/{connection}")).send().await;
+    if let Some(AgentTransport::Http {
+        base_url,
+        connection,
+    }) = transport
+    {
+        let _ = client
+            .delete(format!("{base_url}/console-relay/v1/agent/{connection}"))
+            .send()
+            .await;
     }
 }
 
@@ -1048,14 +1188,23 @@ struct PresencePingResponse {
 /// Idle-mode liveness: one authenticated POST carrying only the Live Relay
 /// capability summary. The server stages liveness in Redis with a short TTL
 /// (no relay connection exists) and persists the summary when it changed.
-async fn idle_presence_ping(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>) -> Result<Option<u64>, String> {
+async fn idle_presence_ping(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+) -> Result<Option<u64>, String> {
     let (device, relay_policy) = {
         let guard = inner.lock().map_err(|e| e.to_string())?;
-        let device = guard.device.clone().ok_or_else(|| "device is not enrolled".to_string())?;
+        let device = guard
+            .device
+            .clone()
+            .ok_or_else(|| "device is not enrolled".to_string())?;
         (device, RelayPolicySummary::from_state(&guard.relay))
     };
     let response = client
-        .post(format!("{}/api/v1/auraterm/console/presence", device.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/presence",
+            device.base_url
+        ))
         .header("Authorization", format!("Bearer {}", device.credential))
         .json(&json!({"relay_policy": relay_policy}))
         .send()
@@ -1064,7 +1213,9 @@ async fn idle_presence_ping(client: &reqwest::Client, inner: &Arc<Mutex<BridgeIn
     if !response.status().is_success() {
         return Err(format!("presence ping rejected: {}", response.status()));
     }
-    let body: PresencePingResponse = response.json().await.unwrap_or(PresencePingResponse { ping_interval: None });
+    let body: PresencePingResponse = response.json().await.unwrap_or(PresencePingResponse {
+        ping_interval: None,
+    });
     Ok(body.ping_interval)
 }
 
@@ -1072,7 +1223,12 @@ async fn idle_presence_ping(client: &reqwest::Client, inner: &Arc<Mutex<BridgeIn
 /// is held up (exponential backoff on failures); with none it is dropped
 /// after a grace period and the agent downgrades to lightweight presence
 /// pings — no data plane, just liveness. One supervisor per app.
-pub(crate) fn ensure_supervisor(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, port: Arc<dyn SharedSessionPort>, app: ServiceContext) {
+pub(crate) fn ensure_supervisor(
+    client: reqwest::Client,
+    inner: Arc<Mutex<BridgeInner>>,
+    port: Arc<dyn SharedSessionPort>,
+    app: ServiceContext,
+) {
     {
         let Ok(mut guard) = inner.lock() else { return };
         if guard.supervisor_running {
@@ -1091,7 +1247,10 @@ pub(crate) fn ensure_supervisor(client: reqwest::Client, inner: Arc<Mutex<Bridge
                 (
                     guard.want_online && guard.device.is_some(),
                     guard.has_cloud_sessions(),
-                    guard.device.as_ref().is_some_and(|device| !device.relay_connection.is_empty()),
+                    guard
+                        .device
+                        .as_ref()
+                        .is_some_and(|device| !device.relay_connection.is_empty()),
                 )
             }) else {
                 continue;
@@ -1107,7 +1266,14 @@ pub(crate) fn ensure_supervisor(client: reqwest::Client, inner: Arc<Mutex<Bridge
                     failures = 0;
                     continue;
                 }
-                match connect_inner(client.clone(), Arc::clone(&inner), Arc::clone(&port), app.clone()).await {
+                match connect_inner(
+                    client.clone(),
+                    Arc::clone(&inner),
+                    Arc::clone(&port),
+                    app.clone(),
+                )
+                .await
+                {
                     Ok(()) => failures = 0,
                     Err(_) => {
                         failures = failures.saturating_add(1);
@@ -1129,7 +1295,8 @@ pub(crate) fn ensure_supervisor(client: reqwest::Client, inner: Arc<Mutex<Bridge
             }
             idle_connected_since = None;
             if std::time::Instant::now() >= next_ping {
-                next_ping = std::time::Instant::now() + std::time::Duration::from_secs(ping_interval);
+                next_ping =
+                    std::time::Instant::now() + std::time::Duration::from_secs(ping_interval);
                 if let Ok(Some(interval)) = idle_presence_ping(&client, &inner).await {
                     ping_interval = interval.clamp(10, 300);
                 }
@@ -1179,7 +1346,8 @@ async fn process_inbound_frame(
             return;
         };
         let role = authorized.role;
-        let Ok((peer, agent_public)) = derive_peer_cipher(cloud_id, connection_id, peer_public) else {
+        let Ok((peer, agent_public)) = derive_peer_cipher(cloud_id, connection_id, peer_public)
+        else {
             return;
         };
         // Resolve the ring WITHOUT registering the peer yet: the moment the
@@ -1189,17 +1357,23 @@ async fn process_inbound_frame(
         // no key until READY) treats it as a dead connection. Register the
         // peer only after READY + snapshot are on the wire.
         let ring = inner.lock().ok().and_then(|guard| {
-            guard
-                .shares
-                .iter()
-                .find_map(|(local, share)| (share.cloud_session_id == cloud_id).then(|| (Arc::clone(&share.ring), guard.terminal_size(local))))
+            guard.shares.iter().find_map(|(local, share)| {
+                (share.cloud_session_id == cloud_id)
+                    .then(|| (Arc::clone(&share.ring), guard.terminal_size(local)))
+            })
         });
         let Some((ring, (cols, rows))) = ring else {
             return;
         };
         let Ok(proof) = ed25519_sign_b64(
             &device.identity_key,
-            &e2ee_context(&device.device_id, cloud_id, connection_id, peer_public, &agent_public),
+            &e2ee_context(
+                &device.device_id,
+                cloud_id,
+                connection_id,
+                peer_public,
+                &agent_public,
+            ),
         ) else {
             return;
         };
@@ -1221,7 +1395,10 @@ async fn process_inbound_frame(
         let snapshot = json!({"kind": "TERMINAL_SNAPSHOT",
             "snapshot_seq": seq, "cols": cols, "rows": rows,
             "data_hex": encode_hex(&bytes)});
-        if send_e2ee_frame(client, inner, cloud_id, connection_id, &peer, &snapshot).await.is_err() {
+        if send_e2ee_frame(client, inner, cloud_id, connection_id, &peer, &snapshot)
+            .await
+            .is_err()
+        {
             return;
         }
         if let Ok(mut guard) = inner.lock() {
@@ -1230,7 +1407,9 @@ async fn process_inbound_frame(
                     continue;
                 }
                 share.peers.insert(connection_id.to_string(), peer.clone());
-                share.peer_roles.insert(connection_id.to_string(), role.clone());
+                share
+                    .peer_roles
+                    .insert(connection_id.to_string(), role.clone());
             }
         }
         let _ = app.emit("cloud-bridge-peers-changed", ());
@@ -1253,10 +1432,18 @@ async fn process_inbound_frame(
     }
     let mut e2ee_reply = None;
     if kind == Some("E2EE_FRAME") {
-        let Some(cloud_id) = frame.get("session_id").and_then(|v| v.as_str()).map(str::to_string) else {
+        let Some(cloud_id) = frame
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        else {
             return;
         };
-        let Some(connection_id) = frame.get("connection_id").and_then(|v| v.as_str()).map(str::to_string) else {
+        let Some(connection_id) = frame
+            .get("connection_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        else {
             return;
         };
         let peer = inner.lock().ok().and_then(|guard| {
@@ -1269,7 +1456,8 @@ async fn process_inbound_frame(
         let Some(peer) = peer else {
             return;
         };
-        let Ok(decrypted) = peer.decrypt(&cloud_id, &connection_id, DIRECTION_BROWSER, &frame) else {
+        let Ok(decrypted) = peer.decrypt(&cloud_id, &connection_id, DIRECTION_BROWSER, &frame)
+        else {
             return;
         };
         frame = decrypted;
@@ -1296,7 +1484,9 @@ async fn process_inbound_frame(
                     if share.cloud_session_id != cloud_id {
                         return None;
                     }
-                    Some(verify_input_frame(share, device, &frame).map(|(bytes, fence, input_seq)| (local_id.clone(), bytes, fence, input_seq)))
+                    Some(verify_input_frame(share, device, &frame).map(
+                        |(bytes, fence, input_seq)| (local_id.clone(), bytes, fence, input_seq),
+                    ))
                 })
             }
         } else {
@@ -1304,7 +1494,10 @@ async fn process_inbound_frame(
         };
         if let Some(Ok((local_id, bytes, fence, input_seq))) = validated {
             let byte_count = bytes.len();
-            let protocol = inner.lock().ok().and_then(|guard| guard.shares.get(&local_id).map(|s| s.protocol));
+            let protocol = inner
+                .lock()
+                .ok()
+                .and_then(|guard| guard.shares.get(&local_id).map(|s| s.protocol));
             if let Some(protocol) = protocol {
                 if port.write_tx(protocol, &local_id, &bytes).await.is_err() {
                     return;
@@ -1321,7 +1514,9 @@ async fn process_inbound_frame(
                     "kind": "INPUT_ACK", "input_seq": input_seq,
                     "fence": fence, "byte_count": byte_count
                 });
-                let _ = send_e2ee_frame(client, inner, &cloud_id, reply_connection, reply_peer, &ack).await;
+                let _ =
+                    send_e2ee_frame(client, inner, &cloud_id, reply_connection, reply_peer, &ack)
+                        .await;
             }
         }
         return;
@@ -1333,10 +1528,9 @@ async fn process_inbound_frame(
         return;
     };
     let removed = if let Ok(mut guard) = inner.lock() {
-        let local_id = guard
-            .shares
-            .iter()
-            .find_map(|(local_id, share)| (share.cloud_session_id == cloud_id).then(|| local_id.clone()));
+        let local_id = guard.shares.iter().find_map(|(local_id, share)| {
+            (share.cloud_session_id == cloud_id).then(|| local_id.clone())
+        });
         local_id.and_then(|local_id| guard.shares.remove(&local_id))
     } else {
         None
@@ -1351,7 +1545,11 @@ async fn process_inbound_frame(
 /// pill flips to reconnecting and the supervisor dials again.
 fn mark_disconnected(inner: &Arc<Mutex<BridgeInner>>, relay_connection: &str) {
     if let Ok(mut guard) = inner.lock() {
-        if guard.device.as_ref().is_some_and(|configured| configured.relay_connection == relay_connection) {
+        if guard
+            .device
+            .as_ref()
+            .is_some_and(|configured| configured.relay_connection == relay_connection)
+        {
             if let Some(configured) = guard.device.as_mut() {
                 configured.relay_connection.clear();
             }
@@ -1378,7 +1576,10 @@ fn spawn_control_pump(
     crate::runtime().spawn(async move {
         let mut last_heartbeat_at = std::time::Instant::now();
         loop {
-            let current = inner.lock().ok().and_then(|guard| guard.device.as_ref().map(|d| d.relay_connection.clone()));
+            let current = inner
+                .lock()
+                .ok()
+                .and_then(|guard| guard.device.as_ref().map(|d| d.relay_connection.clone()));
             if current.as_deref() != Some(device.relay_connection.as_str()) {
                 break; // deliberately downgraded to idle, or replaced
             }
@@ -1405,7 +1606,10 @@ fn spawn_control_pump(
             }
             if last_heartbeat_at.elapsed() >= heartbeat_every {
                 let heartbeat = client
-                    .post(format!("{}/console-relay/v1/agent/{}/heartbeat", device.base_url, device.relay_connection))
+                    .post(format!(
+                        "{}/console-relay/v1/agent/{}/heartbeat",
+                        device.base_url, device.relay_connection
+                    ))
                     .json(&json!({}))
                     .send()
                     .await;
@@ -1428,7 +1632,9 @@ fn spawn_ws_pumps(
     port: Arc<dyn SharedSessionPort>,
     app: ServiceContext,
     device: DeviceConfig,
-    socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
     mut outbound_rx: tokio::sync::mpsc::Receiver<serde_json::Value>,
     heartbeat_every: std::time::Duration,
 ) {
@@ -1497,7 +1703,12 @@ pub async fn cloud_bridge_share_session(
     // Global "Allow Remote Send" gate: while it is off every new share is
     // clamped to view-only, so the server and console UI reflect the same
     // policy the INPUT path enforces locally.
-    let tx_policy = if state.inner.lock().map_err(|e| e.to_string())?.allow_remote_send {
+    let tx_policy = if state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .allow_remote_send
+    {
         tx_policy
     } else {
         TxPolicy::ReadOnly
@@ -1512,19 +1723,35 @@ pub async fn cloud_bridge_share_session(
     let policy = SessionPolicy {
         tx: tx_policy.clone(),
         tx_expires_at,
-        rx_ring_bytes: rx_ring_bytes.unwrap_or(DEFAULT_RX_RING_BYTES).clamp(4096, MAX_RX_RING_BYTES),
+        rx_ring_bytes: rx_ring_bytes
+            .unwrap_or(DEFAULT_RX_RING_BYTES)
+            .clamp(4096, MAX_RX_RING_BYTES),
     };
     let allow_tx = policy.allows_tx(std::time::SystemTime::now());
     let device = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        let device = inner.device.clone().ok_or_else(|| "Enroll this AuraTerm device first.".to_string())?;
+        let device = inner
+            .device
+            .clone()
+            .ok_or_else(|| "Enroll this AuraTerm device first.".to_string())?;
         inner.want_online = true;
         device
     };
     // Idle mode holds no relay connection; sharing dials on demand.
     if device.relay_connection.is_empty() {
-        connect_inner(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app.clone()).await?;
-        ensure_supervisor(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app);
+        connect_inner(
+            state.client.clone(),
+            Arc::clone(&state.inner),
+            Arc::clone(&state.port),
+            app.clone(),
+        )
+        .await?;
+        ensure_supervisor(
+            state.client.clone(),
+            Arc::clone(&state.inner),
+            Arc::clone(&state.port),
+            app,
+        );
         let connected = state
             .inner
             .lock()
@@ -1536,12 +1763,21 @@ pub async fn cloud_bridge_share_session(
             return Err("Cloud Console connection failed.".into());
         }
     }
-    if state.inner.lock().map_err(|e| e.to_string())?.shares.contains_key(&local_session_id) {
+    if state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .shares
+        .contains_key(&local_session_id)
+    {
         return Err("This session is already shared.".into());
     }
     let response = state
         .client
-        .post(format!("{}/api/v1/auraterm/console/shared-sessions", device.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/shared-sessions",
+            device.base_url
+        ))
         .header("Authorization", format!("Bearer {}", device.credential))
         .json(&json!({
             "protocol_version": 1,
@@ -1588,35 +1824,54 @@ pub async fn cloud_bridge_share_session(
         console_viewer_count: 0,
         console_controller_count: 0,
     };
-    state.inner.lock().map_err(|e| e.to_string())?.shares.insert(
-        local_session_id.clone(),
-        SharedSession {
-            cloud_session_id: shared.session_id,
-            label,
-            protocol,
-            subscription,
-            policy,
-            ring,
-            output_notify,
-            peers: HashMap::new(),
-            peer_roles: HashMap::new(),
-            last_fence: 0,
-            last_input_seq: 0,
-        },
+    state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .shares
+        .insert(
+            local_session_id.clone(),
+            SharedSession {
+                cloud_session_id: shared.session_id,
+                label,
+                protocol,
+                subscription,
+                policy,
+                ring,
+                output_notify,
+                peers: HashMap::new(),
+                peer_roles: HashMap::new(),
+                last_fence: 0,
+                last_input_seq: 0,
+            },
+        );
+    spawn_output_pump(
+        state.client.clone(),
+        Arc::clone(&state.inner),
+        local_session_id,
     );
-    spawn_output_pump(state.client.clone(), Arc::clone(&state.inner), local_session_id);
     Ok(view)
 }
 
 pub(crate) fn system_time_seconds(value: Option<std::time::SystemTime>) -> Option<u64> {
-    value.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()))
+    value.and_then(|time| {
+        time.duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
+    })
 }
 
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) fn e2ee_context(device_id: &str, session_id: &str, connection_id: &str, peer_public_key: &str, agent_public_key: &str) -> String {
+pub(crate) fn e2ee_context(
+    device_id: &str,
+    session_id: &str,
+    connection_id: &str,
+    peer_public_key: &str,
+    agent_public_key: &str,
+) -> String {
     format!(
         "auraxlab-console|e2ee-v1|{device_id}|{session_id}|{connection_id}|{}|{}",
         sha256_hex(peer_public_key),
@@ -1624,11 +1879,16 @@ pub(crate) fn e2ee_context(device_id: &str, session_id: &str, connection_id: &st
     )
 }
 
-pub(crate) fn derive_peer_cipher(session_id: &str, connection_id: &str, peer_public_key: &str) -> Result<(PeerCipher, String), String> {
+pub(crate) fn derive_peer_cipher(
+    session_id: &str,
+    connection_id: &str,
+    peer_public_key: &str,
+) -> Result<(PeerCipher, String), String> {
     let peer_bytes = URL_SAFE_NO_PAD
         .decode(peer_public_key)
         .map_err(|_| "invalid browser E2EE public key".to_string())?;
-    let peer = PublicKey::from_sec1_bytes(&peer_bytes).map_err(|_| "invalid browser E2EE public key".to_string())?;
+    let peer = PublicKey::from_sec1_bytes(&peer_bytes)
+        .map_err(|_| "invalid browser E2EE public key".to_string())?;
     let secret = EphemeralSecret::random(&mut rand::rngs::OsRng);
     let agent_public = secret.public_key();
     let shared = secret.diffie_hellman(&peer);
@@ -1656,7 +1916,11 @@ pub(crate) async fn send_e2ee_frame(
     send_frame(client, inner, session_id, envelope).await
 }
 
-fn spawn_output_pump(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, local_session_id: String) {
+fn spawn_output_pump(
+    client: reqwest::Client,
+    inner: Arc<Mutex<BridgeInner>>,
+    local_session_id: String,
+) {
     crate::runtime().spawn(async move {
         while let Some((cloud_id, ring, notify, peers)) = inner.lock().ok().and_then(|guard| {
             guard.shares.get(&local_session_id).map(|share| {
@@ -1668,23 +1932,34 @@ fn spawn_output_pump(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, lo
                 )
             })
         }) {
-            let next = ring
-                .lock()
-                .ok()
-                .and_then(|ring| ring.chunks.iter().find(|(seq, _)| *seq > ring.delivered_seq).cloned());
+            let next = ring.lock().ok().and_then(|ring| {
+                ring.chunks
+                    .iter()
+                    .find(|(seq, _)| *seq > ring.delivered_seq)
+                    .cloned()
+            });
             let Some((seq, bytes)) = next else {
                 notify.notified().await;
                 continue;
             };
-            let expected = ring.lock().map(|ring| ring.delivered_seq + 1).unwrap_or(seq);
+            let expected = ring
+                .lock()
+                .map(|ring| ring.delivered_seq + 1)
+                .unwrap_or(seq);
             if seq != expected {
-                let (snapshot_seq, snapshot_bytes) = ring.lock().map(|r| r.e2ee_snapshot()).unwrap_or_default();
-                let (cols, rows) = inner.lock().map(|g| g.terminal_size(&local_session_id)).unwrap_or((80, 24));
+                let (snapshot_seq, snapshot_bytes) =
+                    ring.lock().map(|r| r.e2ee_snapshot()).unwrap_or_default();
+                let (cols, rows) = inner
+                    .lock()
+                    .map(|g| g.terminal_size(&local_session_id))
+                    .unwrap_or((80, 24));
                 let snapshot = json!({"kind": "TERMINAL_SNAPSHOT",
                     "snapshot_seq": snapshot_seq, "cols": cols, "rows": rows,
                     "data_hex": encode_hex(&snapshot_bytes)});
                 for (connection_id, peer) in &peers {
-                    let _ = send_e2ee_frame(&client, &inner, &cloud_id, connection_id, peer, &snapshot).await;
+                    let _ =
+                        send_e2ee_frame(&client, &inner, &cloud_id, connection_id, peer, &snapshot)
+                            .await;
                 }
                 if let Ok(mut ring) = ring.lock() {
                     ring.delivered_seq = snapshot_seq;
@@ -1696,7 +1971,8 @@ fn spawn_output_pump(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, lo
             let output = json!({"kind": "OUTPUT", "output_seq": seq,
                 "data_hex": encode_hex(&bytes)});
             for (connection_id, peer) in &peers {
-                let _ = send_e2ee_frame(&client, &inner, &cloud_id, connection_id, peer, &output).await;
+                let _ =
+                    send_e2ee_frame(&client, &inner, &cloud_id, connection_id, peer, &output).await;
             }
             if let Ok(mut ring) = ring.lock() {
                 ring.delivered_seq = ring.delivered_seq.max(seq);
@@ -1712,19 +1988,31 @@ async fn recover_shares(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>)
             guard
                 .shares
                 .iter()
-                .map(|(local, share)| (local.clone(), share.cloud_session_id.clone(), Arc::clone(&share.ring), share.peers.clone()))
+                .map(|(local, share)| {
+                    (
+                        local.clone(),
+                        share.cloud_session_id.clone(),
+                        Arc::clone(&share.ring),
+                        share.peers.clone(),
+                    )
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
     for (local, cloud, ring, peers) in shares {
         let (seq, bytes) = ring.lock().map(|r| r.e2ee_snapshot()).unwrap_or_default();
-        let (cols, rows) = inner.lock().map(|g| g.terminal_size(&local)).unwrap_or((80, 24));
+        let (cols, rows) = inner
+            .lock()
+            .map(|g| g.terminal_size(&local))
+            .unwrap_or((80, 24));
         let snapshot = json!({"kind": "TERMINAL_SNAPSHOT",
             "snapshot_seq": seq, "cols": cols, "rows": rows,
             "data_hex": encode_hex(&bytes)});
         let mut recovered = true;
         for (connection_id, peer) in &peers {
-            recovered &= send_e2ee_frame(&client, &inner, &cloud, connection_id, peer, &snapshot).await.is_ok();
+            recovered &= send_e2ee_frame(&client, &inner, &cloud, connection_id, peer, &snapshot)
+                .await
+                .is_ok();
         }
         if recovered {
             spawn_output_pump(client.clone(), Arc::clone(&inner), local);
@@ -1732,7 +2020,12 @@ async fn recover_shares(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>)
     }
 }
 
-pub(crate) async fn send_frame(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, session_id: &str, frame: serde_json::Value) -> Result<(), String> {
+pub(crate) async fn send_frame(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    session_id: &str,
+    frame: serde_json::Value,
+) -> Result<(), String> {
     let transport = inner
         .lock()
         .map_err(|e| e.to_string())?
@@ -1740,9 +2033,14 @@ pub(crate) async fn send_frame(client: &reqwest::Client, inner: &Arc<Mutex<Bridg
         .clone()
         .ok_or_else(|| "relay is not connected".to_string())?;
     match transport {
-        AgentTransport::Http { base_url, connection } => {
+        AgentTransport::Http {
+            base_url,
+            connection,
+        } => {
             let response = client
-                .post(format!("{base_url}/console-relay/v1/agent/{connection}/frames"))
+                .post(format!(
+                    "{base_url}/console-relay/v1/agent/{connection}/frames"
+                ))
                 .json(&json!({"session_id": session_id, "frame": frame}))
                 .send()
                 .await
@@ -1761,10 +2059,16 @@ pub(crate) async fn send_frame(client: &reqwest::Client, inner: &Arc<Mutex<Bridg
 }
 
 #[crate::command]
-pub async fn cloud_bridge_stop_share(state: State<'_, CloudBridgeState>, local_session_id: String) -> Result<(), String> {
+pub async fn cloud_bridge_stop_share(
+    state: State<'_, CloudBridgeState>,
+    local_session_id: String,
+) -> Result<(), String> {
     let (device, share) = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        let device = inner.device.clone().ok_or_else(|| "Device is not enrolled.".to_string())?;
+        let device = inner
+            .device
+            .clone()
+            .ok_or_else(|| "Device is not enrolled.".to_string())?;
         let share = inner
             .shares
             .remove(&local_session_id)
@@ -1793,13 +2097,20 @@ pub async fn cloud_bridge_stop_share(state: State<'_, CloudBridgeState>, local_s
 /// Console viewers and Remote Assist guests get a RESIZE frame when it
 /// changes, so they render the same cols/rows as the host instead of a
 /// hard-coded 80x24.
-pub async fn cloud_bridge_report_size(state: State<'_, CloudBridgeState>, local_session_id: String, cols: u16, rows: u16) -> Result<(), String> {
+pub async fn cloud_bridge_report_size(
+    state: State<'_, CloudBridgeState>,
+    local_session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
     if cols == 0 || rows == 0 {
         return Ok(());
     }
     let (changed, console_peers, assist_targets) = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        let previous = inner.terminal_sizes.insert(local_session_id.clone(), (cols, rows));
+        let previous = inner
+            .terminal_sizes
+            .insert(local_session_id.clone(), (cols, rows));
         let changed = previous != Some((cols, rows));
         let console_peers = inner
             .shares
@@ -1819,12 +2130,28 @@ pub async fn cloud_bridge_report_size(state: State<'_, CloudBridgeState>, local_
     let resize = json!({"kind": "RESIZE", "cols": cols, "rows": rows});
     if let Some((cloud_id, peers)) = console_peers {
         for (connection_id, peer) in &peers {
-            let _ = send_e2ee_frame(&state.client, &state.inner, &cloud_id, connection_id, peer, &resize).await;
+            let _ = send_e2ee_frame(
+                &state.client,
+                &state.inner,
+                &cloud_id,
+                connection_id,
+                peer,
+                &resize,
+            )
+            .await;
         }
     }
     if let Some((assist_id, guests)) = assist_targets {
         for (connection_id, cipher) in &guests {
-            let _ = crate::assist_host::send_to_guest(&state.client, &state.inner, &assist_id, connection_id, cipher, &resize).await;
+            let _ = crate::assist_host::send_to_guest(
+                &state.client,
+                &state.inner,
+                &assist_id,
+                connection_id,
+                cipher,
+                &resize,
+            )
+            .await;
         }
     }
     Ok(())
@@ -1836,7 +2163,10 @@ pub(crate) mod test_support {
     //! transport whose outbound frames land in a channel instead of a socket.
     use super::*;
 
-    pub(crate) fn install_fake_device(inner: &Arc<Mutex<BridgeInner>>, base_url: &str) -> tokio::sync::mpsc::Receiver<serde_json::Value> {
+    pub(crate) fn install_fake_device(
+        inner: &Arc<Mutex<BridgeInner>>,
+        base_url: &str,
+    ) -> tokio::sync::mpsc::Receiver<serde_json::Value> {
         let (tx, rx) = tokio::sync::mpsc::channel(256);
         let mut guard = inner.lock().unwrap();
         guard.device = Some(DeviceConfig {
@@ -1896,8 +2226,15 @@ pub(crate) mod test_support {
 /// Mirror the persisted "Allow Remote Send" setting into the bridge. The
 /// frontend pushes it on startup and on every toggle; until the first push
 /// the bridge keeps its fail-closed default and drops all remote INPUT.
-pub fn cloud_bridge_set_allow_remote_send(state: State<'_, CloudBridgeState>, allowed: bool) -> Result<(), String> {
-    state.inner.lock().map_err(|e| e.to_string())?.allow_remote_send = allowed;
+pub fn cloud_bridge_set_allow_remote_send(
+    state: State<'_, CloudBridgeState>,
+    allowed: bool,
+) -> Result<(), String> {
+    state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .allow_remote_send = allowed;
     Ok(())
 }
 
@@ -1988,18 +2325,27 @@ pub fn cloud_bridge_status(state: State<'_, CloudBridgeState>) -> Result<BridgeS
         .map(|(local, share)| share_status_view(local, share, inner.allow_remote_send))
         .collect::<Vec<_>>();
     shares.sort_by(|a, b| a.local_session_id.cmp(&b.local_session_id));
-    let connected = inner.device.as_ref().is_some_and(|d| !d.relay_connection.is_empty());
+    let connected = inner
+        .device
+        .as_ref()
+        .is_some_and(|d| !d.relay_connection.is_empty());
     let has_shares = inner.has_cloud_sessions();
     Ok(BridgeStatus {
         enrolled: inner.device.is_some(),
         connected,
         reconnecting: inner.want_online && !connected && inner.device.is_some() && has_shares,
         standby: inner.want_online && !connected && inner.device.is_some() && !has_shares,
-        pending_user_code: inner.pending.as_ref().map(|pending| pending.user_code.clone()),
+        pending_user_code: inner
+            .pending
+            .as_ref()
+            .map(|pending| pending.user_code.clone()),
         device_id: inner.device.as_ref().map(|d| d.device_id.clone()),
         device_label: inner.device.as_ref().map(|d| d.label.clone()),
         account_subject: inner.device.as_ref().map(|d| d.account_subject.clone()),
-        fingerprint: inner.device.as_ref().map(|d| sha256_hex(&d.identity_public)),
+        fingerprint: inner
+            .device
+            .as_ref()
+            .map(|d| sha256_hex(&d.identity_public)),
         shares,
         assist: inner.assist.as_ref().map(|assist| assist.status_view()),
     })
@@ -2012,9 +2358,18 @@ mod tests {
     #[test]
     fn legacy_device_migration_only_accepts_official_scoped_credentials() {
         assert!(legacy_device_config_allowed("", "axdev_secret"));
-        assert!(legacy_device_config_allowed(crate::account::AURAXLAB_ORIGIN, "axdev_secret"));
-        assert!(!legacy_device_config_allowed("https://other.example", "axdev_secret"));
-        assert!(!legacy_device_config_allowed(crate::account::AURAXLAB_ORIGIN, "legacy-token"));
+        assert!(legacy_device_config_allowed(
+            crate::account::AURAXLAB_ORIGIN,
+            "axdev_secret"
+        ));
+        assert!(!legacy_device_config_allowed(
+            "https://other.example",
+            "axdev_secret"
+        ));
+        assert!(!legacy_device_config_allowed(
+            crate::account::AURAXLAB_ORIGIN,
+            "legacy-token"
+        ));
     }
 
     fn authority_signing_key() -> ed25519_dalek::SigningKey {
@@ -2061,21 +2416,42 @@ mod tests {
     #[test]
     fn status_counts_console_separately_from_relay_and_respects_tx_gates() {
         let (_, mut share) = fixture();
-        for (id, role) in [("relay", "relay_viewer"), ("browser", "controller"), ("watcher", "observer")] {
+        for (id, role) in [
+            ("relay", "relay_viewer"),
+            ("browser", "controller"),
+            ("watcher", "observer"),
+        ] {
             share.peers.insert(id.into(), PeerCipher::new([1; 32]));
             share.peer_roles.insert(id.into(), role.into());
         }
-        share.peer_roles.insert("disconnected".into(), "controller".into());
+        share
+            .peer_roles
+            .insert("disconnected".into(), "controller".into());
         let view = share_status_view("local", &share, true);
-        assert_eq!((view.console_viewer_count, view.console_controller_count), (1, 1));
+        assert_eq!(
+            (view.console_viewer_count, view.console_controller_count),
+            (1, 1)
+        );
         assert_eq!(view.viewer_count, 3);
         let blocked = share_status_view("local", &share, false);
-        assert_eq!((blocked.console_viewer_count, blocked.console_controller_count), (2, 0));
+        assert_eq!(
+            (
+                blocked.console_viewer_count,
+                blocked.console_controller_count
+            ),
+            (2, 0)
+        );
         assert!(blocked.tx_allowed); // Per-share policy, independent of the global gate.
         share.policy.tx = TxPolicy::Temporary;
         share.policy.tx_expires_at = Some(std::time::UNIX_EPOCH);
         let expired = share_status_view("local", &share, true);
-        assert_eq!((expired.console_viewer_count, expired.console_controller_count), (2, 0));
+        assert_eq!(
+            (
+                expired.console_viewer_count,
+                expired.console_controller_count
+            ),
+            (2, 0)
+        );
         assert!(!expired.tx_allowed);
         let json = serde_json::to_value(expired).unwrap();
         assert_eq!(json["consoleViewerCount"], 2);
@@ -2092,7 +2468,10 @@ mod tests {
         });
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
         let signature = authority_signing_key().sign(format!("lease-grant.{payload}").as_bytes());
-        format!("cav1.k1.{payload}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+        format!(
+            "cav1.k1.{payload}.{}",
+            URL_SAFE_NO_PAD.encode(signature.to_bytes())
+        )
     }
 
     fn input(device: &DeviceConfig, fence: u64, seq: u64, exp: i64) -> serde_json::Value {
@@ -2104,8 +2483,13 @@ mod tests {
     #[test]
     fn tx_lease_accepts_bytes_and_rejects_duplicates_and_stale_fences() {
         let (device, mut share) = fixture();
-        let exp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 60;
-        let (bytes, fence, seq) = verify_input_frame(&mut share, &device, &input(&device, 2, 1, exp)).unwrap();
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 60;
+        let (bytes, fence, seq) =
+            verify_input_frame(&mut share, &device, &input(&device, 2, 1, exp)).unwrap();
         assert_eq!(bytes, b"A\r\n");
         assert_eq!((fence, seq), (2, 1));
         assert!(verify_input_frame(&mut share, &device, &input(&device, 2, 1, exp)).is_err());
@@ -2134,13 +2518,23 @@ mod tests {
     #[test]
     fn e2ee_envelope_round_trips_and_authenticates_direction() {
         let browser_secret = EphemeralSecret::random(&mut rand::rngs::OsRng);
-        let browser_public = URL_SAFE_NO_PAD.encode(browser_secret.public_key().to_encoded_point(false).as_bytes());
-        let (agent_peer, agent_public) = derive_peer_cipher("session-1", "connection-1", &browser_public).unwrap();
-        let agent_public = PublicKey::from_sec1_bytes(&URL_SAFE_NO_PAD.decode(agent_public).unwrap()).unwrap();
+        let browser_public = URL_SAFE_NO_PAD.encode(
+            browser_secret
+                .public_key()
+                .to_encoded_point(false)
+                .as_bytes(),
+        );
+        let (agent_peer, agent_public) =
+            derive_peer_cipher("session-1", "connection-1", &browser_public).unwrap();
+        let agent_public =
+            PublicKey::from_sec1_bytes(&URL_SAFE_NO_PAD.decode(agent_public).unwrap()).unwrap();
         let shared = browser_secret.diffie_hellman(&agent_public);
         let mut browser_key = [0_u8; 32];
         Hkdf::<Sha256>::new(Some(&[0_u8; 32]), shared.raw_secret_bytes())
-            .expand(b"auraxlab-console|e2ee-v1|session-1|connection-1", &mut browser_key)
+            .expand(
+                b"auraxlab-console|e2ee-v1|session-1|connection-1",
+                &mut browser_key,
+            )
             .unwrap();
         assert_eq!(agent_peer.key, browser_key);
 
@@ -2148,8 +2542,22 @@ mod tests {
         let envelope = PeerCipher::new(browser_key)
             .encrypt("session-1", "connection-1", DIRECTION_BROWSER, &input)
             .unwrap();
-        assert_eq!(agent_peer.decrypt("session-1", "connection-1", DIRECTION_BROWSER, &envelope).unwrap(), input);
-        assert!(agent_peer.decrypt("session-1", "connection-1", DIRECTION_BROWSER, &envelope).is_err());
-        assert!(agent_peer.decrypt("session-1", "other-connection", DIRECTION_BROWSER, &envelope).is_err());
+        assert_eq!(
+            agent_peer
+                .decrypt("session-1", "connection-1", DIRECTION_BROWSER, &envelope)
+                .unwrap(),
+            input
+        );
+        assert!(agent_peer
+            .decrypt("session-1", "connection-1", DIRECTION_BROWSER, &envelope)
+            .is_err());
+        assert!(agent_peer
+            .decrypt(
+                "session-1",
+                "other-connection",
+                DIRECTION_BROWSER,
+                &envelope
+            )
+            .is_err());
     }
 }

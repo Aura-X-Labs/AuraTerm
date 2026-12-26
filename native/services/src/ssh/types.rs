@@ -37,9 +37,15 @@ pub struct AutoLoginRule {
     pub timeout_secs: u64,
 }
 
-fn default_ssh_port() -> u16 { 22 }
-fn default_password_auth() -> String { "password".to_string() }
-fn default_expect_timeout() -> u64 { 30 }
+fn default_ssh_port() -> u16 {
+    22
+}
+fn default_password_auth() -> String {
+    "password".to_string()
+}
+fn default_expect_timeout() -> u64 {
+    30
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +54,6 @@ pub struct GeneratedSshKeyPair {
     pub public_key: String,
     pub fingerprint: String,
 }
-
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

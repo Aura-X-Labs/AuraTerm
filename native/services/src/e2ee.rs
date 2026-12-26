@@ -63,7 +63,8 @@ impl PeerCipher {
         direction: &str,
         frame: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| "invalid E2EE key".to_string())?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&self.key).map_err(|_| "invalid E2EE key".to_string())?;
         let mut nonce = [0_u8; 12];
         rand::thread_rng().fill(&mut nonce);
         let counter = {
@@ -121,7 +122,8 @@ impl PeerCipher {
                     .ok_or_else(|| "missing E2EE ciphertext".to_string())?,
             )
             .map_err(|_| "invalid E2EE ciphertext".to_string())?;
-        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| "invalid E2EE key".to_string())?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&self.key).map_err(|_| "invalid E2EE key".to_string())?;
         let counter = envelope
             .get("counter")
             .and_then(|v| v.as_u64())
@@ -142,7 +144,8 @@ impl PeerCipher {
                 },
             )
             .map_err(|_| "E2EE authentication failed".to_string())?;
-        let decoded = serde_json::from_slice(&plaintext).map_err(|_| "invalid E2EE payload".to_string())?;
+        let decoded =
+            serde_json::from_slice(&plaintext).map_err(|_| "invalid E2EE payload".to_string())?;
         // Re-check under the lock: a concurrent decrypt of a later frame
         // may have advanced the window while this one was being opened.
         let mut counters = self.counters.lock().map_err(|e| e.to_string())?;
@@ -179,7 +182,10 @@ mod tests {
         let guest = PeerCipher::new(key);
         let frame = json!({"kind": "INPUT", "data_hex": "41"});
         let envelope = guest.encrypt("s", "c", DIRECTION_GUEST, &frame).unwrap();
-        assert_eq!(host.decrypt("s", "c", DIRECTION_GUEST, &envelope).unwrap(), frame);
+        assert_eq!(
+            host.decrypt("s", "c", DIRECTION_GUEST, &envelope).unwrap(),
+            frame
+        );
         // Replay: the counter did not advance.
         assert!(host.decrypt("s", "c", DIRECTION_GUEST, &envelope).is_err());
         // A host-labelled decrypt of a guest-labelled frame must fail (AAD).
@@ -187,7 +193,9 @@ mod tests {
         assert!(host2.decrypt("s", "c", DIRECTION_HOST, &envelope).is_err());
         // Wrong connection id in AAD.
         let host3 = PeerCipher::new(key);
-        assert!(host3.decrypt("s", "other", DIRECTION_GUEST, &envelope).is_err());
+        assert!(host3
+            .decrypt("s", "other", DIRECTION_GUEST, &envelope)
+            .is_err());
     }
 
     #[test]
@@ -195,15 +203,32 @@ mod tests {
         let key = [9_u8; 32];
         let host = PeerCipher::new(key);
         let guest = PeerCipher::new(key);
-        let first = guest.encrypt("s", "c", DIRECTION_HOST, &json!({"n": 1})).unwrap();
+        let first = guest
+            .encrypt("s", "c", DIRECTION_HOST, &json!({"n": 1}))
+            .unwrap();
         // Counter 2 never reaches the peer (the send failed after the
         // counter advanced).
-        let lost = guest.encrypt("s", "c", DIRECTION_HOST, &json!({"n": 2})).unwrap();
-        let third = guest.encrypt("s", "c", DIRECTION_HOST, &json!({"n": 3})).unwrap();
-        let fourth = guest.encrypt("s", "c", DIRECTION_HOST, &json!({"n": 4})).unwrap();
-        assert_eq!(host.decrypt("s", "c", DIRECTION_HOST, &first).unwrap()["n"], 1);
-        assert_eq!(host.decrypt("s", "c", DIRECTION_HOST, &third).unwrap()["n"], 3);
-        assert_eq!(host.decrypt("s", "c", DIRECTION_HOST, &fourth).unwrap()["n"], 4);
+        let lost = guest
+            .encrypt("s", "c", DIRECTION_HOST, &json!({"n": 2}))
+            .unwrap();
+        let third = guest
+            .encrypt("s", "c", DIRECTION_HOST, &json!({"n": 3}))
+            .unwrap();
+        let fourth = guest
+            .encrypt("s", "c", DIRECTION_HOST, &json!({"n": 4}))
+            .unwrap();
+        assert_eq!(
+            host.decrypt("s", "c", DIRECTION_HOST, &first).unwrap()["n"],
+            1
+        );
+        assert_eq!(
+            host.decrypt("s", "c", DIRECTION_HOST, &third).unwrap()["n"],
+            3
+        );
+        assert_eq!(
+            host.decrypt("s", "c", DIRECTION_HOST, &fourth).unwrap()["n"],
+            4
+        );
         // Still replay-safe: anything at or below the last accepted counter
         // is refused, including the late arrival of the skipped frame.
         assert!(host.decrypt("s", "c", DIRECTION_HOST, &lost).is_err());
@@ -216,12 +241,17 @@ mod tests {
         let key = [3_u8; 32];
         let host = PeerCipher::new(key);
         let guest = PeerCipher::new(key);
-        let real = guest.encrypt("s", "c", DIRECTION_GUEST, &json!({"n": 1})).unwrap();
+        let real = guest
+            .encrypt("s", "c", DIRECTION_GUEST, &json!({"n": 1}))
+            .unwrap();
         // The counter is bound into the AAD: bumping it on the wire breaks
         // authentication and must not move the replay window forward.
         let mut forged = real.clone();
         forged["counter"] = json!(1_000_000);
         assert!(host.decrypt("s", "c", DIRECTION_GUEST, &forged).is_err());
-        assert_eq!(host.decrypt("s", "c", DIRECTION_GUEST, &real).unwrap()["n"], 1);
+        assert_eq!(
+            host.decrypt("s", "c", DIRECTION_GUEST, &real).unwrap()["n"],
+            1
+        );
     }
 }

@@ -100,10 +100,27 @@ pub(crate) struct Merged<T> {
 
 /// Merge `local` and `remote` against `base` (`None`: nothing to compare with,
 /// so union with the cloud copy winning, and no deletes).
-pub(crate) fn three_way<T: Record>(base: Option<&[T]>, local: Vec<T>, remote: Vec<T>, held: &Held) -> Merged<T> {
-    let base_by_key: Option<HashMap<&str, &T>> = base.map(|items| items.iter().map(|item| (item.key(), item)).collect());
-    let mut remote_by_key: HashMap<String, T> = remote.iter().map(|item| (item.key().to_string(), item.clone())).collect();
-    let mut out = Merged { local: Vec::new(), upload: Vec::new(), added: 0, updated: 0, removed: Vec::new(), dropped: Vec::new(), conflicts: Vec::new() };
+pub(crate) fn three_way<T: Record>(
+    base: Option<&[T]>,
+    local: Vec<T>,
+    remote: Vec<T>,
+    held: &Held,
+) -> Merged<T> {
+    let base_by_key: Option<HashMap<&str, &T>> =
+        base.map(|items| items.iter().map(|item| (item.key(), item)).collect());
+    let mut remote_by_key: HashMap<String, T> = remote
+        .iter()
+        .map(|item| (item.key().to_string(), item.clone()))
+        .collect();
+    let mut out = Merged {
+        local: Vec::new(),
+        upload: Vec::new(),
+        added: 0,
+        updated: 0,
+        removed: Vec::new(),
+        dropped: Vec::new(),
+        conflicts: Vec::new(),
+    };
 
     for mine in local {
         let key = mine.key().to_string();
@@ -112,7 +129,9 @@ pub(crate) fn three_way<T: Record>(base: Option<&[T]>, local: Vec<T>, remote: Ve
             out.local.push(mine);
             continue;
         }
-        let before = base_by_key.as_ref().and_then(|map| map.get(key.as_str()).copied());
+        let before = base_by_key
+            .as_ref()
+            .and_then(|map| map.get(key.as_str()).copied());
         match theirs {
             Some(mut theirs) if mine.same_as(&theirs) => {
                 theirs.absorb(&mine);
@@ -218,7 +237,12 @@ impl Item {
     fn display_name(&self) -> String {
         ["label", "name"]
             .iter()
-            .find_map(|field| self.value.get(field).and_then(Value::as_str).filter(|text| !text.is_empty()))
+            .find_map(|field| {
+                self.value
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+            })
             .unwrap_or(&self.key)
             .to_string()
     }
@@ -234,7 +258,10 @@ fn keyed_items(value: &Value) -> Option<Vec<Item>> {
         .iter()
         .map(|element| {
             let key = element.as_str().or_else(|| element.get("id")?.as_str())?;
-            Some(Item { key: key.to_string(), value: element.clone() })
+            Some(Item {
+                key: key.to_string(),
+                value: element.clone(),
+            })
         })
         .collect::<Option<_>>()?;
     let unique: HashSet<&str> = items.iter().map(|item| item.key.as_str()).collect();
@@ -262,13 +289,27 @@ pub(crate) fn merge_settings(base: Option<&Value>, local: &Value, remote: &Value
         }
         let before = base.and_then(|map| map.and_then(|map| map.get(key)));
         let one_sided = before.is_some() && (mine == before || Some(theirs) == before);
-        if let (false, Some(my_items), Some(their_items)) = (one_sided, mine.and_then(keyed_items), keyed_items(theirs)) {
+        if let (false, Some(my_items), Some(their_items)) =
+            (one_sided, mine.and_then(keyed_items), keyed_items(theirs))
+        {
             // With a base, a list it does not have yet counts as empty.
             let before_items = base.map(|_| before.and_then(keyed_items).unwrap_or_default());
-            let merged = three_way(before_items.as_deref(), my_items, their_items, &Held::default());
+            let merged = three_way(
+                before_items.as_deref(),
+                my_items,
+                their_items,
+                &Held::default(),
+            );
             for id in &merged.conflicts {
-                let name = merged.local.iter().find(|item| &item.key == id).map(Item::display_name);
-                out.conflicts.push(SettingConflict { key: key.clone(), item: name.or_else(|| Some(id.clone())) });
+                let name = merged
+                    .local
+                    .iter()
+                    .find(|item| &item.key == id)
+                    .map(Item::display_name);
+                out.conflicts.push(SettingConflict {
+                    key: key.clone(),
+                    item: name.or_else(|| Some(id.clone())),
+                });
             }
             let list = Value::Array(merged.local.into_iter().map(|item| item.value).collect());
             if Some(&list) != mine {
@@ -285,7 +326,10 @@ pub(crate) fn merge_settings(base: Option<&Value>, local: &Value, remote: &Value
         };
         if theirs_changed {
             if mine_changed {
-                out.conflicts.push(SettingConflict { key: key.clone(), item: None });
+                out.conflicts.push(SettingConflict {
+                    key: key.clone(),
+                    item: None,
+                });
             }
             out.apply.insert(key.clone(), theirs.clone());
         }
@@ -303,13 +347,21 @@ mod tests {
         items.iter().map(|c| c.name.as_str()).collect()
     }
 
-    fn merge(base: &[SavedConnection], local: Vec<SavedConnection>, remote: Vec<SavedConnection>) -> Merged<SavedConnection> {
+    fn merge(
+        base: &[SavedConnection],
+        local: Vec<SavedConnection>,
+        remote: Vec<SavedConnection>,
+    ) -> Merged<SavedConnection> {
         three_way(Some(base), local, remote, &Held::default())
     }
 
     #[test]
     fn additions_on_either_side_are_kept() {
-        let out = merge(&[], vec![bookmark("a", "mine")], vec![bookmark("b", "theirs")]);
+        let out = merge(
+            &[],
+            vec![bookmark("a", "mine")],
+            vec![bookmark("b", "theirs")],
+        );
         assert_eq!(names(&out.local), ["mine", "theirs"]);
         assert_eq!(names(&out.upload), ["mine", "theirs"]);
         assert_eq!((out.added, out.updated), (1, 0));
@@ -319,7 +371,11 @@ mod tests {
     #[test]
     fn untouched_entries_stay_as_they_are() {
         let base = [bookmark("a", "same")];
-        let out = merge(&base, vec![bookmark("a", "same")], vec![bookmark("a", "same")]);
+        let out = merge(
+            &base,
+            vec![bookmark("a", "same")],
+            vec![bookmark("a", "same")],
+        );
         assert_eq!(names(&out.local), ["same"]);
         assert_eq!((out.added, out.updated), (0, 0));
     }
@@ -327,17 +383,28 @@ mod tests {
     #[test]
     fn a_change_on_one_side_wins_over_the_unchanged_side() {
         let base = [bookmark("a", "old"), bookmark("b", "old")];
-        let out = merge(&base, vec![bookmark("a", "mine"), bookmark("b", "old")], vec![bookmark("a", "old"), bookmark("b", "theirs")]);
+        let out = merge(
+            &base,
+            vec![bookmark("a", "mine"), bookmark("b", "old")],
+            vec![bookmark("a", "old"), bookmark("b", "theirs")],
+        );
         assert_eq!(names(&out.local), ["mine", "theirs"]);
         assert_eq!(names(&out.upload), ["mine", "theirs"]);
-        assert_eq!(out.updated, 1, "only the entry the cloud copy changed counts as updated here");
+        assert_eq!(
+            out.updated, 1,
+            "only the entry the cloud copy changed counts as updated here"
+        );
         assert!(out.conflicts.is_empty());
     }
 
     #[test]
     fn the_same_change_on_both_sides_is_not_a_conflict() {
         let base = [bookmark("a", "old")];
-        let out = merge(&base, vec![bookmark("a", "new")], vec![bookmark("a", "new")]);
+        let out = merge(
+            &base,
+            vec![bookmark("a", "new")],
+            vec![bookmark("a", "new")],
+        );
         assert_eq!(names(&out.local), ["new"]);
         assert!(out.conflicts.is_empty());
         assert_eq!(out.updated, 0);
@@ -346,7 +413,11 @@ mod tests {
     #[test]
     fn different_changes_on_both_sides_conflict_and_the_cloud_copy_wins() {
         let base = [bookmark("a", "old")];
-        let out = merge(&base, vec![bookmark("a", "mine")], vec![bookmark("a", "theirs")]);
+        let out = merge(
+            &base,
+            vec![bookmark("a", "mine")],
+            vec![bookmark("a", "theirs")],
+        );
         assert_eq!(names(&out.local), ["theirs"]);
         assert_eq!(out.conflicts, ["a"]);
         assert_eq!(out.updated, 1);
@@ -354,7 +425,11 @@ mod tests {
 
     #[test]
     fn the_same_key_added_differently_on_both_sides_conflicts() {
-        let out = merge(&[], vec![bookmark("a", "mine")], vec![bookmark("a", "theirs")]);
+        let out = merge(
+            &[],
+            vec![bookmark("a", "mine")],
+            vec![bookmark("a", "theirs")],
+        );
         assert_eq!(names(&out.local), ["theirs"]);
         assert_eq!(out.conflicts, ["a"]);
     }
@@ -362,7 +437,11 @@ mod tests {
     #[test]
     fn a_local_delete_is_dropped_from_the_upload() {
         let base = [bookmark("a", "keep"), bookmark("b", "gone")];
-        let out = merge(&base, vec![bookmark("a", "keep")], vec![bookmark("a", "keep"), bookmark("b", "gone")]);
+        let out = merge(
+            &base,
+            vec![bookmark("a", "keep")],
+            vec![bookmark("a", "keep"), bookmark("b", "gone")],
+        );
         assert_eq!(names(&out.local), ["keep"]);
         assert_eq!(names(&out.upload), ["keep"]);
         assert_eq!(out.dropped, ["b"]);
@@ -372,7 +451,11 @@ mod tests {
     #[test]
     fn a_remote_delete_is_removed_here() {
         let base = [bookmark("a", "keep"), bookmark("b", "gone")];
-        let out = merge(&base, vec![bookmark("a", "keep"), bookmark("b", "gone")], vec![bookmark("a", "keep")]);
+        let out = merge(
+            &base,
+            vec![bookmark("a", "keep"), bookmark("b", "gone")],
+            vec![bookmark("a", "keep")],
+        );
         assert_eq!(names(&out.local), ["keep"]);
         assert_eq!(out.removed, ["b"]);
     }
@@ -381,7 +464,11 @@ mod tests {
     fn an_edit_beats_a_delete_in_both_directions() {
         let base = [bookmark("a", "old"), bookmark("b", "old")];
         // a: deleted here, edited there. b: edited here, deleted there.
-        let out = merge(&base, vec![bookmark("b", "edited-here")], vec![bookmark("a", "edited-there")]);
+        let out = merge(
+            &base,
+            vec![bookmark("b", "edited-here")],
+            vec![bookmark("a", "edited-there")],
+        );
         assert_eq!(names(&out.local), ["edited-here", "edited-there"]);
         assert_eq!(names(&out.upload), ["edited-here", "edited-there"]);
         assert!(out.removed.is_empty() && out.dropped.is_empty());
@@ -403,7 +490,10 @@ mod tests {
         let out = three_way(None, local, remote, &Held::default());
         assert_eq!(names(&out.local), ["theirs", "only-here", "only-there"]);
         assert_eq!((out.added, out.updated), (1, 1));
-        assert!(out.conflicts.is_empty(), "without a base a difference is not known to be a conflict");
+        assert!(
+            out.conflicts.is_empty(),
+            "without a base a difference is not known to be a conflict"
+        );
         assert!(out.removed.is_empty() && out.dropped.is_empty());
     }
 
@@ -417,7 +507,11 @@ mod tests {
         let base = [used("old", Some(1))];
 
         // Connecting here must not shield the entry from the cloud copy's edit…
-        let out = merge(&base, vec![used("old", Some(50))], vec![used("renamed", Some(9))]);
+        let out = merge(
+            &base,
+            vec![used("old", Some(50))],
+            vec![used("renamed", Some(9))],
+        );
         assert_eq!(names(&out.local), ["renamed"]);
         assert_eq!(out.local[0].last_used, Some(50));
         assert_eq!(out.upload[0].last_used, Some(50));
@@ -430,22 +524,41 @@ mod tests {
 
     #[test]
     fn held_deletes_leave_both_sides_as_they_are() {
-        let base = [bookmark("a", "gone-there"), bookmark("b", "gone-here"), bookmark("c", "stays")];
+        let base = [
+            bookmark("a", "gone-there"),
+            bookmark("b", "gone-here"),
+            bookmark("c", "stays"),
+        ];
         let local = vec![bookmark("a", "gone-there"), bookmark("c", "stays")];
         let remote = vec![bookmark("b", "gone-here"), bookmark("c", "stays")];
-        let held = Held { remote_deletes: HashSet::from(["a".to_string()]), local_deletes: HashSet::from(["b".to_string()]) };
+        let held = Held {
+            remote_deletes: HashSet::from(["a".to_string()]),
+            local_deletes: HashSet::from(["b".to_string()]),
+        };
 
         let out = three_way(Some(&base), local, remote, &held);
 
-        assert_eq!(names(&out.local), ["gone-there", "stays"], "kept here, still deleted here");
-        assert_eq!(names(&out.upload), ["stays", "gone-here"], "kept out of the upload, still in the upload");
+        assert_eq!(
+            names(&out.local),
+            ["gone-there", "stays"],
+            "kept here, still deleted here"
+        );
+        assert_eq!(
+            names(&out.upload),
+            ["stays", "gone-here"],
+            "kept out of the upload, still in the upload"
+        );
         assert!(out.removed.is_empty() && out.dropped.is_empty());
         assert_eq!(out.added, 0);
     }
 
     #[test]
     fn a_cloud_copy_listing_an_id_twice_yields_it_once() {
-        let remote = vec![bookmark("a", "first"), bookmark("b", "kept"), bookmark("a", "second")];
+        let remote = vec![
+            bookmark("a", "first"),
+            bookmark("b", "kept"),
+            bookmark("a", "second"),
+        ];
 
         // New here, with and without a base.
         for base in [None, Some(&[][..])] {
@@ -470,26 +583,46 @@ mod tests {
             credential
         };
         let base = [cred("a", "old"), cred("b", "old"), cred("c", "old")];
-        let local = vec![cred("a", "changed-here"), cred("b", "old"), cred("c", "old")];
+        let local = vec![
+            cred("a", "changed-here"),
+            cred("b", "old"),
+            cred("c", "old"),
+        ];
         let remote = vec![cred("a", "old"), cred("b", "changed-there")];
 
         let out = three_way(Some(&base), local, remote, &Held::default());
 
-        let passwords: Vec<_> = out.local.iter().map(|c| c.password.clone().unwrap_or_default()).collect();
+        let passwords: Vec<_> = out
+            .local
+            .iter()
+            .map(|c| c.password.clone().unwrap_or_default())
+            .collect();
         assert_eq!(passwords, ["changed-here", "changed-there"]);
         assert_eq!(out.removed, ["c"]);
     }
 
     #[test]
     fn settings_merge_key_by_key() {
-        let base = json!({"theme": "dark", "fontSize": 13, "scrollback": 1000, "fontFamily": "Menlo"});
-        let local = json!({"theme": "light", "fontSize": 13, "scrollback": 5000, "fontFamily": "Menlo"});
+        let base =
+            json!({"theme": "dark", "fontSize": 13, "scrollback": 1000, "fontFamily": "Menlo"});
+        let local =
+            json!({"theme": "light", "fontSize": 13, "scrollback": 5000, "fontFamily": "Menlo"});
         let remote = json!({"theme": "dark", "fontSize": 16, "scrollback": 9000});
 
         let out = merge_settings(Some(&base), &local, &remote);
 
-        assert_eq!(Value::Object(out.apply), json!({"fontSize": 16, "scrollback": 9000}), "theme changed here only; fontFamily is missing there, not deleted");
-        assert_eq!(out.conflicts, [SettingConflict { key: "scrollback".into(), item: None }]);
+        assert_eq!(
+            Value::Object(out.apply),
+            json!({"fontSize": 16, "scrollback": 9000}),
+            "theme changed here only; fontFamily is missing there, not deleted"
+        );
+        assert_eq!(
+            out.conflicts,
+            [SettingConflict {
+                key: "scrollback".into(),
+                item: None
+            }]
+        );
     }
 
     fn button(id: &str, label: &str) -> Value {
@@ -505,7 +638,16 @@ mod tests {
 
         let out = merge_settings(Some(&base), &local, &remote);
 
-        assert_eq!(out.apply["quickButtons"], json!([button("a", "A2"), button("c", "C"), button("d", "D"), button("e", "E")]), "local order, then what the cloud copy added");
+        assert_eq!(
+            out.apply["quickButtons"],
+            json!([
+                button("a", "A2"),
+                button("c", "C"),
+                button("d", "D"),
+                button("e", "E")
+            ]),
+            "local order, then what the cloud copy added"
+        );
         assert!(out.conflicts.is_empty());
     }
 
@@ -518,7 +660,13 @@ mod tests {
         let out = merge_settings(Some(&base), &local, &remote);
 
         assert_eq!(out.apply["outputRules"][0]["pattern"], json!("FATAL"));
-        assert_eq!(out.conflicts, [SettingConflict { key: "outputRules".into(), item: Some("errors".into()) }]);
+        assert_eq!(
+            out.conflicts,
+            [SettingConflict {
+                key: "outputRules".into(),
+                item: Some("errors".into())
+            }]
+        );
     }
 
     #[test]
@@ -537,30 +685,67 @@ mod tests {
     #[test]
     fn lists_of_strings_merge_by_value_and_without_a_base_they_union() {
         let base = json!({"bookmarkGroups": ["prod", "lab"]});
-        let out = merge_settings(Some(&base), &json!({"bookmarkGroups": ["prod", "lab", "home"]}), &json!({"bookmarkGroups": ["prod", "office"]}));
-        assert_eq!(out.apply["bookmarkGroups"], json!(["prod", "home", "office"]), "lab was deleted there, home added here, office added there");
+        let out = merge_settings(
+            Some(&base),
+            &json!({"bookmarkGroups": ["prod", "lab", "home"]}),
+            &json!({"bookmarkGroups": ["prod", "office"]}),
+        );
+        assert_eq!(
+            out.apply["bookmarkGroups"],
+            json!(["prod", "home", "office"]),
+            "lab was deleted there, home added here, office added there"
+        );
 
-        let out = merge_settings(None, &json!({"bookmarkGroups": ["home"]}), &json!({"bookmarkGroups": ["office"]}));
-        assert_eq!(out.apply["bookmarkGroups"], json!(["home", "office"]), "a first merge keeps what this device already had");
+        let out = merge_settings(
+            None,
+            &json!({"bookmarkGroups": ["home"]}),
+            &json!({"bookmarkGroups": ["office"]}),
+        );
+        assert_eq!(
+            out.apply["bookmarkGroups"],
+            json!(["home", "office"]),
+            "a first merge keeps what this device already had"
+        );
     }
 
     #[test]
     fn a_list_without_usable_keys_is_merged_as_a_whole() {
         let base = json!({"weights": [1, 2]});
-        let out = merge_settings(Some(&base), &json!({"weights": [1, 2, 3]}), &json!({"weights": [9]}));
+        let out = merge_settings(
+            Some(&base),
+            &json!({"weights": [1, 2, 3]}),
+            &json!({"weights": [9]}),
+        );
         assert_eq!(out.apply["weights"], json!([9]));
-        assert_eq!(out.conflicts, [SettingConflict { key: "weights".into(), item: None }]);
+        assert_eq!(
+            out.conflicts,
+            [SettingConflict {
+                key: "weights".into(),
+                item: None
+            }]
+        );
 
         // A repeated id is not a usable key either.
         let twice = json!({"quickButtons": [button("a", "A"), button("a", "again")]});
-        let out = merge_settings(Some(&json!({"quickButtons": []})), &twice, &json!({"quickButtons": [button("b", "B")]}));
+        let out = merge_settings(
+            Some(&json!({"quickButtons": []})),
+            &twice,
+            &json!({"quickButtons": [button("b", "B")]}),
+        );
         assert_eq!(out.apply["quickButtons"], json!([button("b", "B")]));
     }
 
     #[test]
     fn settings_without_a_base_take_the_cloud_copy() {
-        let out = merge_settings(None, &json!({"theme": "light", "fontSize": 13}), &json!({"theme": "dark", "fontSize": 13, "new": true}));
-        assert_eq!(Value::Object(out.apply), json!({"theme": "dark", "new": true}));
+        let out = merge_settings(
+            None,
+            &json!({"theme": "light", "fontSize": 13}),
+            &json!({"theme": "dark", "fontSize": 13, "new": true}),
+        );
+        assert_eq!(
+            Value::Object(out.apply),
+            json!({"theme": "dark", "new": true})
+        );
         assert!(out.conflicts.is_empty());
     }
 }

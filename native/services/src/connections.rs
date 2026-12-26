@@ -1,10 +1,10 @@
 use crate::encryption::{
     self, CredentialStore, MasterPasswordState, StoredCredential, StoredJumpCredential,
 };
-use serde::{Deserialize, Serialize};
-use std::fs;
 use crate::{ServiceContext, State};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fs;
 
 fn default_protocol() -> String {
     "ssh".to_string()
@@ -85,7 +85,10 @@ pub struct SavedConnection {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_reconnect: bool,
     /// SSH reconnect mode: "manual", "simple", "tmux", or "screen" (default: "manual")
-    #[serde(default = "default_reconnect_type", skip_serializing_if = "is_default_reconnect_type")]
+    #[serde(
+        default = "default_reconnect_type",
+        skip_serializing_if = "is_default_reconnect_type"
+    )]
     pub reconnect_type: String,
     /// Saved port-forwarding tunnels (SSH only). Stored in plaintext alongside
     /// connection metadata — these carry no secrets.
@@ -137,13 +140,22 @@ pub struct SavedAutoLoginRule {
     pub response: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub case_sensitive: bool,
-    #[serde(default = "default_expect_timeout", skip_serializing_if = "is_default_expect_timeout")]
+    #[serde(
+        default = "default_expect_timeout",
+        skip_serializing_if = "is_default_expect_timeout"
+    )]
     pub timeout_secs: u64,
 }
 
-fn default_ssh_port() -> u16 { 22 }
-fn default_expect_timeout() -> u64 { 30 }
-fn is_default_expect_timeout(value: &u64) -> bool { *value == 30 }
+fn default_ssh_port() -> u16 {
+    22
+}
+fn default_expect_timeout() -> u64 {
+    30
+}
+fn is_default_expect_timeout(value: &u64) -> bool {
+    *value == 30
+}
 
 /// Persisted definition of a single port-forwarding tunnel. Mirrors the
 /// frontend `TunnelConfig`; behaviour lives in `ssh::forwarding`.
@@ -250,7 +262,10 @@ fn hydrate_connection_secrets(
         };
         // Phase 2 stored key passphrases in the password field.
         connection.passphrase = if connection.auth_type == "key" {
-            stored.passphrase.clone().or_else(|| stored.password.clone())
+            stored
+                .passphrase
+                .clone()
+                .or_else(|| stored.password.clone())
         } else {
             None
         };
@@ -330,16 +345,22 @@ fn persist_connection_secrets(
 }
 
 fn collect_jump_credentials(connection: &SavedConnection) -> Vec<StoredJumpCredential> {
-    connection.jump_hosts.iter().map(|jump| StoredJumpCredential {
-        id: jump.id.clone(),
-        password: jump.password.clone(),
-        private_key: jump.private_key.clone(),
-        passphrase: jump.passphrase.clone(),
-    }).collect()
+    connection
+        .jump_hosts
+        .iter()
+        .map(|jump| StoredJumpCredential {
+            id: jump.id.clone(),
+            password: jump.password.clone(),
+            private_key: jump.private_key.clone(),
+            passphrase: jump.passphrase.clone(),
+        })
+        .collect()
 }
 
 fn collect_auto_login_responses(connection: &SavedConnection) -> Vec<String> {
-    connection.auto_login_rules.iter()
+    connection
+        .auto_login_rules
+        .iter()
         .map(|rule| rule.response.clone().unwrap_or_default())
         .collect()
 }
@@ -367,7 +388,10 @@ pub(crate) fn connections_file_exists(app: &ServiceContext) -> Result<bool, Stri
     Ok(connections_path(app)?.exists())
 }
 
-pub(crate) fn write_connections(app: &ServiceContext, connections: &[SavedConnection]) -> Result<(), String> {
+pub(crate) fn write_connections(
+    app: &ServiceContext,
+    connections: &[SavedConnection],
+) -> Result<(), String> {
     let path = connections_path(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -487,7 +511,10 @@ fn delete_connections_and_credentials(
     let mut connections = load_connections(app)?;
     let before = connections.len();
     connections.retain(|connection| !doomed.contains(connection.id.as_str()));
-    let remaining: HashSet<&str> = connections.iter().map(|connection| connection.id.as_str()).collect();
+    let remaining: HashSet<&str> = connections
+        .iter()
+        .map(|connection| connection.id.as_str())
+        .collect();
 
     credential_store
         .credentials
@@ -522,7 +549,11 @@ pub fn set_connection_pinned(app: ServiceContext, id: String, pinned: bool) -> R
 /// Store the order of one group's bookmarks, or of the pinned section when
 /// `pinned`: each listed id gets its index. Metadata only, so it works while
 /// credentials are locked.
-pub fn reorder_connections(app: ServiceContext, ids: Vec<String>, pinned: bool) -> Result<(), String> {
+pub fn reorder_connections(
+    app: ServiceContext,
+    ids: Vec<String>,
+    pinned: bool,
+) -> Result<(), String> {
     let mut connections = load_connections(&app)?;
     apply_order(&mut connections, &ids, pinned);
     write_connections(&app, &connections)
@@ -533,10 +564,20 @@ pub fn reorder_connections(app: ServiceContext, ids: Vec<String>, pinned: bool) 
 /// update) keeps them from the stored copy, whatever the caller sent. A move to
 /// another group drops the old group's position; it joins the new one at the end.
 fn keep_arrangement(saved: &mut SavedConnection, existing: &SavedConnection) {
-    let group = |connection: &SavedConnection| connection.group.as_deref().map(normalize_group_path).unwrap_or_default();
+    let group = |connection: &SavedConnection| {
+        connection
+            .group
+            .as_deref()
+            .map(normalize_group_path)
+            .unwrap_or_default()
+    };
     saved.pinned = existing.pinned;
     saved.pin_order = existing.pin_order;
-    saved.order = if group(saved) == group(existing) { existing.order } else { None };
+    saved.order = if group(saved) == group(existing) {
+        existing.order
+    } else {
+        None
+    };
 }
 
 fn apply_order(connections: &mut [SavedConnection], ids: &[String], pinned: bool) {
@@ -547,7 +588,11 @@ fn apply_order(connections: &mut [SavedConnection], ids: &[String], pinned: bool
         .collect();
     for connection in connections {
         if let Some(position) = positions.get(connection.id.as_str()) {
-            let slot = if pinned { &mut connection.pin_order } else { &mut connection.order };
+            let slot = if pinned {
+                &mut connection.pin_order
+            } else {
+                &mut connection.order
+            };
             *slot = Some(*position);
         }
     }
@@ -627,7 +672,11 @@ pub fn rename_group(app: ServiceContext, from: String, to: String) -> Result<usi
 /// Move every bookmark under `source` to `target`; returns how many moved.
 fn rename_group_in(connections: &mut [SavedConnection], source: &str, target: &str) -> usize {
     let group_of = |connection: &SavedConnection| {
-        connection.group.as_deref().map(normalize_group_path).unwrap_or_default()
+        connection
+            .group
+            .as_deref()
+            .map(normalize_group_path)
+            .unwrap_or_default()
     };
     // Groups outside the renamed subtree that already hold bookmarks. Renamed
     // ones landing in such a group would collide with its positions, so they
@@ -659,7 +708,11 @@ fn renamed_group_path(current: &str, source: &str, target: &str) -> Option<Strin
         return Some(target.to_string());
     }
     let rest = current.strip_prefix(&format!("{}/", source))?;
-    Some(if target.is_empty() { rest.to_string() } else { format!("{}/{}", target, rest) })
+    Some(if target.is_empty() {
+        rest.to_string()
+    } else {
+        format!("{}/{}", target, rest)
+    })
 }
 
 /// 复制一条书签，连同它的凭据。返回新书签的 id。
@@ -940,7 +993,11 @@ fn parse_auraterm_export(content: &str, base_group: &str) -> Result<ParsedImport
         .as_ref()
         .map(|share| normalize_group_path(&share.root_name))
         .unwrap_or_default();
-    let base_group = if base_group.is_empty() { root.as_str() } else { base_group };
+    let base_group = if base_group.is_empty() {
+        root.as_str()
+    } else {
+        base_group
+    };
 
     let groups = share
         .as_ref()
@@ -987,7 +1044,12 @@ fn parse_auraterm_export(content: &str, base_group: &str) -> Result<ParsedImport
             connection
         })
         .collect();
-    Ok(ParsedImport { entries, warnings, groups, share })
+    Ok(ParsedImport {
+        entries,
+        warnings,
+        groups,
+        share,
+    })
 }
 
 /// 落点分组：用户指定的优先；留空时 AuraTerm 包沿用包内分组（分享包即它自己的
@@ -1004,7 +1066,11 @@ fn import_base_group(format: &str, group: Option<&str>) -> String {
     } else {
         format!(
             "Imported/{}",
-            if format.eq_ignore_ascii_case("putty") { "PuTTY" } else { "OpenSSH" }
+            if format.eq_ignore_ascii_case("putty") {
+                "PuTTY"
+            } else {
+                "OpenSSH"
+            }
         )
     }
 }
@@ -1013,10 +1079,20 @@ fn parse_import(format: &str, content: &str, group: Option<&str>) -> Result<Pars
     let base_group = import_base_group(format, group);
     if format.eq_ignore_ascii_case("putty") {
         let (entries, warnings) = parse_putty_registry(content, &base_group);
-        Ok(ParsedImport { entries, warnings, groups: Vec::new(), share: None })
+        Ok(ParsedImport {
+            entries,
+            warnings,
+            groups: Vec::new(),
+            share: None,
+        })
     } else if format.eq_ignore_ascii_case("openssh") {
         let (entries, warnings) = parse_openssh_config(content, &base_group);
-        Ok(ParsedImport { entries, warnings, groups: Vec::new(), share: None })
+        Ok(ParsedImport {
+            entries,
+            warnings,
+            groups: Vec::new(),
+            share: None,
+        })
     } else if format.eq_ignore_ascii_case("auraterm") {
         parse_auraterm_export(content, &base_group)
     } else {
@@ -1104,7 +1180,11 @@ impl ImportRisks {
             if !entry.post_connect_commands.is_empty() {
                 risks.post_connect_commands += 1;
             }
-            if entry.auto_login_rules.iter().any(|rule| rule.response.is_some()) {
+            if entry
+                .auto_login_rules
+                .iter()
+                .any(|rule| rule.response.is_some())
+            {
                 risks.auto_login_responses += 1;
             }
             if entry.jump_hosts.iter().any(|jump| {
@@ -1163,7 +1243,9 @@ fn same_endpoint(left: &SavedConnection, right: &SavedConnection) -> bool {
     if left.protocol == "serial" {
         return left.port_name.is_some() && left.port_name == right.port_name;
     }
-    left.host.eq_ignore_ascii_case(&right.host) && left.port == right.port && left.user == right.user
+    left.host.eq_ignore_ascii_case(&right.host)
+        && left.port == right.port
+        && left.user == right.user
 }
 
 /// 待导入条目与本地已有书签的关系，按优先级回落。返回 (本地下标, 依据)。
@@ -1208,7 +1290,10 @@ fn display_target(connection: &SavedConnection) -> String {
             connection.baud_rate.unwrap_or(9600)
         ),
         "telnet" => format!("{}:{}", connection.host, connection.port),
-        _ => format!("{}@{}:{}", connection.user, connection.host, connection.port),
+        _ => format!(
+            "{}@{}:{}",
+            connection.user, connection.host, connection.port
+        ),
     }
 }
 
@@ -1249,7 +1334,13 @@ fn unique_name(name: &str, group: Option<&str>, connections: &[SavedConnection])
         .unwrap_or_else(|| name.to_string())
 }
 
-fn build_plan(app: &ServiceContext, plan_id: String, format: &str, content: &str, group: Option<&str>) -> Result<ImportPlan, String> {
+fn build_plan(
+    app: &ServiceContext,
+    plan_id: String,
+    format: &str,
+    content: &str,
+    group: Option<&str>,
+) -> Result<ImportPlan, String> {
     let parsed = parse_import(format, content, group)?;
     let existing = load_connections(app)?;
     let entries = parsed
@@ -1294,8 +1385,18 @@ pub fn preview_bookmark_import(
     let plan_id = uuid::Uuid::new_v4().to_string();
     let plan = build_plan(&app, plan_id.clone(), &format, &content, group.as_deref())?;
 
-    let mut cache = plans.0.lock().map_err(|_| "Import plan cache is poisoned".to_string())?;
-    cache.insert(plan_id, CachedImport { format, content, created_at: now_millis() });
+    let mut cache = plans
+        .0
+        .lock()
+        .map_err(|_| "Import plan cache is poisoned".to_string())?;
+    cache.insert(
+        plan_id,
+        CachedImport {
+            format,
+            content,
+            created_at: now_millis(),
+        },
+    );
     while cache.len() > MAX_CACHED_IMPORTS {
         let Some(oldest) = cache
             .iter()
@@ -1317,16 +1418,27 @@ pub fn retarget_bookmark_import(
     plans: State<'_, ImportPlanState>,
 ) -> Result<ImportPlan, String> {
     let (format, content) = {
-        let cache = plans.0.lock().map_err(|_| "Import plan cache is poisoned".to_string())?;
-        let cached = cache.get(&plan_id).ok_or("This import preview has expired; pick the file again")?;
+        let cache = plans
+            .0
+            .lock()
+            .map_err(|_| "Import plan cache is poisoned".to_string())?;
+        let cached = cache
+            .get(&plan_id)
+            .ok_or("This import preview has expired; pick the file again")?;
         (cached.format.clone(), cached.content.clone())
     };
     build_plan(&app, plan_id, &format, &content, group.as_deref())
 }
 
 /// 丢弃一份预览（用户取消）。缓存里躺着的可能是带凭据的明文，别留着。
-pub fn discard_bookmark_import(plan_id: String, plans: State<'_, ImportPlanState>) -> Result<(), String> {
-    let mut cache = plans.0.lock().map_err(|_| "Import plan cache is poisoned".to_string())?;
+pub fn discard_bookmark_import(
+    plan_id: String,
+    plans: State<'_, ImportPlanState>,
+) -> Result<(), String> {
+    let mut cache = plans
+        .0
+        .lock()
+        .map_err(|_| "Import plan cache is poisoned".to_string())?;
     cache.remove(&plan_id);
     Ok(())
 }
@@ -1343,8 +1455,13 @@ pub fn apply_bookmark_import(
     plans: State<'_, ImportPlanState>,
 ) -> Result<BookmarkImportResult, String> {
     let (format, content) = {
-        let cache = plans.0.lock().map_err(|_| "Import plan cache is poisoned".to_string())?;
-        let cached = cache.get(&plan_id).ok_or("This import preview has expired; pick the file again")?;
+        let cache = plans
+            .0
+            .lock()
+            .map_err(|_| "Import plan cache is poisoned".to_string())?;
+        let cached = cache
+            .get(&plan_id)
+            .ok_or("This import preview has expired; pick the file again")?;
         (cached.format.clone(), cached.content.clone())
     };
     let parsed = parse_import(&format, &content, group.as_deref())?;
@@ -1367,7 +1484,12 @@ fn apply_import(
     decisions: &HashMap<usize, String>,
     trust: ImportTrust,
 ) -> Result<BookmarkImportResult, String> {
-    let ParsedImport { mut entries, mut warnings, groups, .. } = parsed;
+    let ParsedImport {
+        mut entries,
+        mut warnings,
+        groups,
+        ..
+    } = parsed;
     for candidate in &mut entries {
         apply_trust(candidate, &trust);
     }
@@ -1377,7 +1499,10 @@ fn apply_import(
         if encryption::credentials_accessible(app, master_state) {
             Some(encryption::resolve_secret(app, master_state)?)
         } else {
-            warnings.push("Credentials in this file were skipped: unlock the master password first".to_string());
+            warnings.push(
+                "Credentials in this file were skipped: unlock the master password first"
+                    .to_string(),
+            );
             None
         }
     } else {
@@ -1431,7 +1556,8 @@ fn apply_import(
                 updated += 1;
             }
             None => {
-                candidate.name = unique_name(&candidate.name, candidate.group.as_deref(), &connections);
+                candidate.name =
+                    unique_name(&candidate.name, candidate.group.as_deref(), &connections);
                 if carries_secrets {
                     if let Some(store) = credential_store.as_mut() {
                         persist_connection_secrets(&candidate, store)?;
@@ -1450,7 +1576,13 @@ fn apply_import(
         encryption::save_encrypted_credentials(app, store, secret)?;
     }
     write_connections(app, &connections)?;
-    Ok(BookmarkImportResult { imported, updated, skipped, warnings, created_groups: groups })
+    Ok(BookmarkImportResult {
+        imported,
+        updated,
+        skipped,
+        warnings,
+        created_groups: groups,
+    })
 }
 
 /// 无预览的一步导入，保留给旧调用点。等价于「按默认处置全部接受，且信任载荷」
@@ -1469,7 +1601,10 @@ pub fn import_bookmarks(
         &master_state,
         parsed,
         &HashMap::new(),
-        ImportTrust { allow_commands: true, allow_credentials: true },
+        ImportTrust {
+            allow_commands: true,
+            allow_credentials: true,
+        },
     )
 }
 
@@ -1482,7 +1617,10 @@ fn connection_carries_secrets(connection: &SavedConnection) -> bool {
         || connection.jump_hosts.iter().any(|jump| {
             jump.password.is_some() || jump.private_key.is_some() || jump.passphrase.is_some()
         })
-        || connection.auto_login_rules.iter().any(|rule| rule.response.is_some())
+        || connection
+            .auto_login_rules
+            .iter()
+            .any(|rule| rule.response.is_some())
 }
 
 /// Milliseconds since the Unix epoch, 0 if the clock is before it.
@@ -1502,7 +1640,14 @@ fn normalize_group_path(value: &str) -> String {
         .join("/")
 }
 
-fn imported_connection(name: String, group: String, protocol: &str, host: String, port: u16, user: String) -> SavedConnection {
+fn imported_connection(
+    name: String,
+    group: String,
+    protocol: &str,
+    host: String,
+    port: u16,
+    user: String,
+) -> SavedConnection {
     let now = now_millis();
     SavedConnection {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1513,7 +1658,11 @@ fn imported_connection(name: String, group: String, protocol: &str, host: String
         host,
         port,
         user,
-        auth_type: if protocol == "ssh" { "agent".to_string() } else { "none".to_string() },
+        auth_type: if protocol == "ssh" {
+            "agent".to_string()
+        } else {
+            "none".to_string()
+        },
         password: None,
         private_key: None,
         passphrase: None,
@@ -1551,7 +1700,9 @@ struct OpenSshConfigBlock {
 
 impl OpenSshConfigBlock {
     fn applies_to(&self, alias: &str) -> bool {
-        let Some(patterns) = &self.patterns else { return true };
+        let Some(patterns) = &self.patterns else {
+            return true;
+        };
         let mut matched = false;
         for pattern in patterns {
             if let Some(negated) = pattern.strip_prefix('!') {
@@ -1617,7 +1768,10 @@ struct OpenSshConfig {
 
 impl OpenSshConfig {
     fn parse(content: &str, warnings: &mut Vec<String>) -> Self {
-        let mut blocks = vec![OpenSshConfigBlock { patterns: None, options: Vec::new() }];
+        let mut blocks = vec![OpenSshConfigBlock {
+            patterns: None,
+            options: Vec::new(),
+        }];
         // Options under `Match` cannot be evaluated here; drop them rather
         // than apply them to every host.
         let mut skipping_match = false;
@@ -1626,7 +1780,9 @@ impl OpenSshConfig {
             if line.is_empty() {
                 continue;
             }
-            let Some((key, value)) = split_config_line(line) else { continue };
+            let Some((key, value)) = split_config_line(line) else {
+                continue;
+            };
             let key = key.to_ascii_lowercase();
             match key.as_str() {
                 "host" => {
@@ -1642,7 +1798,11 @@ impl OpenSshConfig {
                 }
                 "include" => warnings.push(format!("Include files were not imported: {value}")),
                 _ if skipping_match => {}
-                _ => blocks.last_mut().expect("global block").options.push((key, value.to_string())),
+                _ => blocks
+                    .last_mut()
+                    .expect("global block")
+                    .options
+                    .push((key, value.to_string())),
             }
         }
         Self { blocks }
@@ -1652,7 +1812,11 @@ impl OpenSshConfig {
     fn aliases(&self, warnings: &mut Vec<String>) -> Vec<String> {
         let mut seen = HashSet::new();
         let mut aliases = Vec::new();
-        for patterns in self.blocks.iter().filter_map(|block| block.patterns.as_ref()) {
+        for patterns in self
+            .blocks
+            .iter()
+            .filter_map(|block| block.patterns.as_ref())
+        {
             for alias in patterns {
                 if is_openssh_pattern(alias) {
                     // `Host *` & co. still apply to the concrete hosts below.
@@ -1682,7 +1846,12 @@ impl OpenSshConfig {
 }
 
 fn parse_openssh_config(content: &str, base_group: &str) -> (Vec<SavedConnection>, Vec<String>) {
-    parse_openssh_config_with(content, base_group, user_home_dir().as_deref(), &read_identity_file)
+    parse_openssh_config_with(
+        content,
+        base_group,
+        user_home_dir().as_deref(),
+        &read_identity_file,
+    )
 }
 
 fn parse_openssh_config_with(
@@ -1697,8 +1866,14 @@ fn parse_openssh_config_with(
 
     for alias in config.aliases(&mut warnings) {
         let options = config.options_for(&alias);
-        let host = options.get("hostname").cloned().unwrap_or_else(|| alias.clone());
-        let port = options.get("port").and_then(|value| value.parse::<u16>().ok()).unwrap_or(22);
+        let host = options
+            .get("hostname")
+            .cloned()
+            .unwrap_or_else(|| alias.clone());
+        let port = options
+            .get("port")
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(22);
         let user = options.get("user").cloned().unwrap_or_default();
         let normalized_alias = normalize_group_path(&alias);
         let (name, group) = match normalized_alias.rsplit_once('/') {
@@ -1706,7 +1881,9 @@ fn parse_openssh_config_with(
             None => (alias.clone(), base_group.to_string()),
         };
         let mut connection = imported_connection(name, group, "ssh", host, port, user);
-        connection.agent_forwarding = options.get("forwardagent").is_some_and(|value| value.eq_ignore_ascii_case("yes"));
+        connection.agent_forwarding = options
+            .get("forwardagent")
+            .is_some_and(|value| value.eq_ignore_ascii_case("yes"));
         if let Some((private_key, note)) = import_identity(&alias, &options, home, read_identity) {
             connection.auth_type = "key".to_string();
             connection.private_key = Some(private_key);
@@ -1716,7 +1893,15 @@ fn parse_openssh_config_with(
         }
         if let Some(proxy) = options.get("proxyjump") {
             let mut visiting = vec![alias.to_lowercase()];
-            match resolve_proxy_jump(&config, proxy, &connection.user, home, read_identity, &mut visiting, &mut warnings) {
+            match resolve_proxy_jump(
+                &config,
+                proxy,
+                &connection.user,
+                home,
+                read_identity,
+                &mut visiting,
+                &mut warnings,
+            ) {
                 Some(hops) => connection.jump_hosts = hops,
                 None => warnings.push(format!("ProxyJump for {alias} was not imported: {proxy}")),
             }
@@ -1747,7 +1932,11 @@ fn resolve_proxy_jump(
         return None;
     }
     let mut hops = Vec::new();
-    for hop in value.split(',').map(str::trim).filter(|hop| !hop.is_empty()) {
+    for hop in value
+        .split(',')
+        .map(str::trim)
+        .filter(|hop| !hop.is_empty())
+    {
         let hop = hop.strip_prefix("ssh://").unwrap_or(hop);
         let (explicit_user, address) = match hop.rsplit_once('@') {
             Some((user, address)) => (Some(user), address),
@@ -1767,7 +1956,15 @@ fn resolve_proxy_jump(
         }
         if let Some(inner) = options.get("proxyjump") {
             visiting.push(key);
-            let earlier = resolve_proxy_jump(config, inner, default_user, home, read_identity, visiting, warnings)?;
+            let earlier = resolve_proxy_jump(
+                config,
+                inner,
+                default_user,
+                home,
+                read_identity,
+                visiting,
+                warnings,
+            )?;
             visiting.pop();
             hops.extend(earlier);
         }
@@ -1777,7 +1974,10 @@ fn resolve_proxy_jump(
             .unwrap_or_else(|| default_user.to_string());
         let mut jump = SavedJumpHost {
             id: uuid::Uuid::new_v4().to_string(),
-            host: options.get("hostname").cloned().unwrap_or_else(|| name.to_string()),
+            host: options
+                .get("hostname")
+                .cloned()
+                .unwrap_or_else(|| name.to_string()),
             port: explicit_port
                 .or_else(|| options.get("port").and_then(|port| port.parse().ok()))
                 .unwrap_or(22),
@@ -1804,7 +2004,10 @@ fn identity_path(value: &str, home: Option<&std::path::Path>) -> Option<std::pat
     let home = home?;
     let expanded = if value == "~" {
         home.to_path_buf()
-    } else if let Some(rest) = value.strip_prefix("~/").or_else(|| value.strip_prefix("%d/")) {
+    } else if let Some(rest) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("%d/"))
+    {
         home.join(rest)
     } else if value.contains('%') || value.starts_with('~') {
         return None;
@@ -1830,7 +2033,10 @@ fn import_identity(
     let path = identity_path(value, home)?;
     let content = read_identity(&path)?;
     russh::keys::decode_secret_key(&content, None).ok()?;
-    Some((content, Some(format!("Imported the private key {value} for {alias}"))))
+    Some((
+        content,
+        Some(format!("Imported the private key {value} for {alias}")),
+    ))
 }
 
 /// Why an IdentityFile was left out, for the import report.
@@ -1857,7 +2063,9 @@ fn parse_putty_registry(content: &str, base_group: &str) -> (Vec<SavedConnection
     let mut session_name: Option<String> = None;
     let mut values = HashMap::<String, String>::new();
 
-    let flush = |name: &mut Option<String>, values: &mut HashMap<String, String>, entries: &mut Vec<SavedConnection>| {
+    let flush = |name: &mut Option<String>,
+                 values: &mut HashMap<String, String>,
+                 entries: &mut Vec<SavedConnection>| {
         let Some(raw_name) = name.take() else { return };
         let host = values.get("HostName").cloned().unwrap_or_default();
         if host.is_empty() || raw_name == "Default Settings" {
@@ -1869,12 +2077,14 @@ fn parse_putty_registry(content: &str, base_group: &str) -> (Vec<SavedConnection
             values.clear();
             return;
         }
-        let port = values.get("PortNumber")
+        let port = values
+            .get("PortNumber")
             .and_then(|value| u16::from_str_radix(value.trim_start_matches("dword:"), 16).ok())
             .unwrap_or(if protocol == "telnet" { 23 } else { 22 });
         let decoded_name = decode_putty_name(&raw_name);
         let normalized = normalize_group_path(&decoded_name);
-        let (display_name, group) = normalized.rsplit_once('/')
+        let (display_name, group) = normalized
+            .rsplit_once('/')
             .map(|(folder, name)| (name.to_string(), format!("{base_group}/{folder}")))
             .unwrap_or((decoded_name, base_group.to_string()));
         entries.push(imported_connection(
@@ -1893,7 +2103,9 @@ fn parse_putty_registry(content: &str, base_group: &str) -> (Vec<SavedConnection
         if line.starts_with('[') && line.ends_with(']') {
             flush(&mut session_name, &mut values, &mut entries);
             let marker = "\\PuTTY\\Sessions\\";
-            session_name = line.find(marker).map(|index| line[index + marker.len()..line.len() - 1].to_string());
+            session_name = line
+                .find(marker)
+                .map(|index| line[index + marker.len()..line.len() - 1].to_string());
             continue;
         }
         if session_name.is_none() {
@@ -1901,13 +2113,20 @@ fn parse_putty_registry(content: &str, base_group: &str) -> (Vec<SavedConnection
         }
         if let Some((key, value)) = line.split_once('=') {
             let key = key.trim_matches('"').to_string();
-            let value = value.trim().trim_matches('"').replace("\\\\", "\\").replace("\\\"", "\"");
+            let value = value
+                .trim()
+                .trim_matches('"')
+                .replace("\\\\", "\\")
+                .replace("\\\"", "\"");
             values.insert(key, value);
         }
     }
     flush(&mut session_name, &mut values, &mut entries);
     if content.contains("PublicKeyFile") {
-        warnings.push("PuTTY private-key paths were not imported; PPK conversion is required before use".to_string());
+        warnings.push(
+            "PuTTY private-key paths were not imported; PPK conversion is required before use"
+                .to_string(),
+        );
     }
     (entries, warnings)
 }
@@ -1952,7 +2171,10 @@ mod import_tests {
         let (entries, warnings) = parse_openssh_config(config, "Imported/OpenSSH");
         assert!(warnings.is_empty(), "{warnings:?}");
         let web = entries.iter().find(|entry| entry.name == "web").unwrap();
-        assert_eq!((web.user.as_str(), web.port, web.agent_forwarding), ("deploy", 2022, true));
+        assert_eq!(
+            (web.user.as_str(), web.port, web.agent_forwarding),
+            ("deploy", 2022, true)
+        );
         let db = entries.iter().find(|entry| entry.name == "db").unwrap();
         assert_eq!((db.user.as_str(), db.port), ("fallback", 2200));
     }
@@ -1991,13 +2213,22 @@ mod import_tests {
         );
         let looped = entries.iter().find(|entry| entry.name == "loop").unwrap();
         assert!(looped.jump_hosts.is_empty());
-        assert!(warnings.iter().any(|warning| warning.contains("ProxyJump for loop")), "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("ProxyJump for loop")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
     fn identity_files_are_imported_when_they_open_without_a_passphrase() {
-        let plain = crate::ssh::ssh_generate_key_pair(None, None).unwrap().private_key;
-        let locked = crate::ssh::ssh_generate_key_pair(Some("pw".to_string()), None).unwrap().private_key;
+        let plain = crate::ssh::ssh_generate_key_pair(None, None)
+            .unwrap()
+            .private_key;
+        let locked = crate::ssh::ssh_generate_key_pair(Some("pw".to_string()), None)
+            .unwrap()
+            .private_key;
         let home = Path::new("/home/alice");
         let reader = |path: &Path| -> Option<String> {
             // Home expansion uses the platform's path separator.
@@ -2022,13 +2253,22 @@ mod import_tests {
         let (entries, warnings) = parse_openssh_config_with(config, "g", Some(home), &reader);
         let by_name = |name: &str| entries.iter().find(|entry| entry.name == name).unwrap();
         assert_eq!(by_name("plain").auth_type, "key");
-        assert_eq!(by_name("plain").private_key.as_deref(), Some(plain.as_str()));
+        assert_eq!(
+            by_name("plain").private_key.as_deref(),
+            Some(plain.as_str())
+        );
         assert_eq!(by_name("locked").auth_type, "agent");
         assert!(by_name("locked").private_key.is_none());
         assert_eq!(by_name("missing").auth_type, "agent");
         assert_eq!(by_name("via").jump_hosts[0].auth_type, "key");
-        assert!(warnings.iter().any(|warning| warning.contains("id_locked")), "{warnings:?}");
-        assert!(warnings.iter().any(|warning| warning.contains("nope")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|warning| warning.contains("id_locked")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning.contains("nope")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
@@ -2114,7 +2354,12 @@ mod tests {
     #[test]
     fn pinned_round_trips_and_is_omitted_when_false() {
         let mut connection = imported_connection(
-            "web".into(), "Web".into(), "ssh", "10.0.0.1".into(), 22, "ops".into(),
+            "web".into(),
+            "Web".into(),
+            "ssh",
+            "10.0.0.1".into(),
+            22,
+            "ops".into(),
         );
         let plain = serde_json::to_value(&connection).expect("encode");
         assert!(plain.get("pinned").is_none());
@@ -2130,7 +2375,12 @@ mod tests {
     #[test]
     fn save_keeps_the_stored_arrangement() {
         let mut existing = imported_connection(
-            "web".into(), "Web".into(), "ssh", "10.0.0.1".into(), 22, "ops".into(),
+            "web".into(),
+            "Web".into(),
+            "ssh",
+            "10.0.0.1".into(),
+            22,
+            "ops".into(),
         );
         existing.pinned = true;
         existing.order = Some(2);
@@ -2159,7 +2409,12 @@ mod tests {
     fn apply_order_numbers_the_listed_bookmarks_only() {
         let make = |id: &str| {
             let mut connection = imported_connection(
-                id.into(), id.into(), "ssh", "10.0.0.1".into(), 22, "ops".into(),
+                id.into(),
+                id.into(),
+                "ssh",
+                "10.0.0.1".into(),
+                22,
+                "ops".into(),
             );
             connection.id = id.to_string();
             connection
@@ -2187,7 +2442,12 @@ mod tests {
     fn renaming_into_an_occupied_group_drops_the_newcomers_positions() {
         let make = |id: &str, group: &str, order: u32| {
             let mut connection = imported_connection(
-                id.into(), id.into(), "ssh", "10.0.0.1".into(), 22, "ops".into(),
+                id.into(),
+                id.into(),
+                "ssh",
+                "10.0.0.1".into(),
+                22,
+                "ops".into(),
             );
             connection.id = id.to_string();
             connection.group = Some(group.to_string());
@@ -2199,7 +2459,11 @@ mod tests {
         assert_eq!(rename_group_in(&mut connections, "A", "B"), 2);
         assert_eq!(connections[0].order, None);
         assert_eq!(connections[1].order, None);
-        assert_eq!(connections[2].order, Some(0), "the existing members keep theirs");
+        assert_eq!(
+            connections[2].order,
+            Some(0),
+            "the existing members keep theirs"
+        );
 
         let mut connections = vec![make("a", "A", 1), make("c", "B", 0)];
         rename_group_in(&mut connections, "A", "Fresh");
@@ -2224,9 +2488,18 @@ mod tests {
 
     #[test]
     fn rename_carries_subfolders_and_leaves_others_alone() {
-        assert_eq!(renamed_group_path("Prod", "Prod", "Production"), Some("Production".to_string()));
-        assert_eq!(renamed_group_path("Prod/EU", "Prod", "Production"), Some("Production/EU".to_string()));
-        assert_eq!(renamed_group_path("Prod/EU/Web", "Prod/EU", "Prod/APAC"), Some("Prod/APAC/Web".to_string()));
+        assert_eq!(
+            renamed_group_path("Prod", "Prod", "Production"),
+            Some("Production".to_string())
+        );
+        assert_eq!(
+            renamed_group_path("Prod/EU", "Prod", "Production"),
+            Some("Production/EU".to_string())
+        );
+        assert_eq!(
+            renamed_group_path("Prod/EU/Web", "Prod/EU", "Prod/APAC"),
+            Some("Prod/APAC/Web".to_string())
+        );
         assert_eq!(renamed_group_path("Production", "Prod", "Production"), None);
         assert_eq!(renamed_group_path("", "Prod", "Production"), None);
     }
@@ -2234,7 +2507,10 @@ mod tests {
     #[test]
     fn empty_target_dissolves_the_group() {
         assert_eq!(renamed_group_path("Lab", "Lab", ""), Some(String::new()));
-        assert_eq!(renamed_group_path("Lab/Bench", "Lab", ""), Some("Bench".to_string()));
+        assert_eq!(
+            renamed_group_path("Lab/Bench", "Lab", ""),
+            Some("Bench".to_string())
+        );
     }
 
     #[test]
@@ -2258,11 +2534,20 @@ mod tests {
 
         let parsed = parse_auraterm_export(&json, "").expect("parse");
         assert_eq!(parsed.entries[0].group.as_deref(), Some("Production/EU"));
-        assert_ne!(parsed.entries[0].id, export.connections[0].id, "ids are reassigned on import");
-        assert!(parsed.groups.is_empty(), "a plain backup carries no explicit groups");
+        assert_ne!(
+            parsed.entries[0].id, export.connections[0].id,
+            "ids are reassigned on import"
+        );
+        assert!(
+            parsed.groups.is_empty(),
+            "a plain backup carries no explicit groups"
+        );
 
         let nested = parse_auraterm_export(&json, "Restored").expect("parse");
-        assert_eq!(nested.entries[0].group.as_deref(), Some("Restored/Production/EU"));
+        assert_eq!(
+            nested.entries[0].group.as_deref(),
+            Some("Restored/Production/EU")
+        );
     }
 
     /// Builds the share bundle `export_group_bookmarks` would write for group
@@ -2306,26 +2591,46 @@ mod tests {
 
     #[test]
     fn relative_paths_are_the_root_rename_with_an_empty_target() {
-        assert_eq!(relative_group_path("Prod/EU/Web", "Prod/EU"), Some("Web".to_string()));
-        assert_eq!(relative_group_path("Prod/EU", "Prod/EU"), Some(String::new()));
-        assert_eq!(relative_group_path("Prod/EUR", "Prod/EU"), None, "prefix, not a parent");
+        assert_eq!(
+            relative_group_path("Prod/EU/Web", "Prod/EU"),
+            Some("Web".to_string())
+        );
+        assert_eq!(
+            relative_group_path("Prod/EU", "Prod/EU"),
+            Some(String::new())
+        );
+        assert_eq!(
+            relative_group_path("Prod/EUR", "Prod/EU"),
+            None,
+            "prefix, not a parent"
+        );
         assert_eq!(relative_group_path("Lab", "Prod/EU"), None);
         // Separator and whitespace noise is normalised before the comparison.
-        assert_eq!(relative_group_path("Prod\\EU\\Web ", "Prod/EU"), Some("Web".to_string()));
+        assert_eq!(
+            relative_group_path("Prod\\EU\\Web ", "Prod/EU"),
+            Some("Web".to_string())
+        );
     }
 
     #[test]
     fn only_subfolders_no_bookmark_rebuilds_travel_with_the_share() {
         let packed = vec![
             imported_connection("a".into(), "Web".into(), "ssh", "h".into(), 22, "u".into()),
-            imported_connection("b".into(), "DB/Replicas".into(), "ssh", "h".into(), 22, "u".into()),
+            imported_connection(
+                "b".into(),
+                "DB/Replicas".into(),
+                "ssh",
+                "h".into(),
+                22,
+                "u".into(),
+            ),
         ];
         let explicit = [
-            "Prod/EU/Web".to_string(),      // a bookmark sits here
-            "Prod/EU/DB".to_string(),       // rebuilt from DB/Replicas
-            "Prod/EU/Staging".to_string(),  // genuinely empty -> must travel
-            "Prod/EU".to_string(),          // the root itself
-            "Lab".to_string(),              // outside the subtree
+            "Prod/EU/Web".to_string(),     // a bookmark sits here
+            "Prod/EU/DB".to_string(),      // rebuilt from DB/Replicas
+            "Prod/EU/Staging".to_string(), // genuinely empty -> must travel
+            "Prod/EU".to_string(),         // the root itself
+            "Lab".to_string(),             // outside the subtree
         ];
         assert_eq!(
             shared_empty_groups(&explicit, "Prod/EU", &packed),
@@ -2353,7 +2658,12 @@ mod tests {
     #[test]
     fn sharing_strips_local_and_secret_fields_but_keeps_a_stable_identity() {
         let mut connection = imported_connection(
-            "web".into(), "Web".into(), "ssh", "10.0.0.1".into(), 22, "ops".into(),
+            "web".into(),
+            "Web".into(),
+            "ssh",
+            "10.0.0.1".into(),
+            22,
+            "ops".into(),
         );
         connection.id = "local-uuid".to_string();
         connection.log_path = Some("/Users/bill/logs/web.log".to_string());
@@ -2376,25 +2686,43 @@ mod tests {
         assert_eq!(connection.log_path, None);
         assert_eq!(connection.last_used, None);
         assert!(!connection.pinned, "the recipient decides what to pin");
-        assert_eq!(connection.order, None, "the recipient arranges their own groups");
+        assert_eq!(
+            connection.order, None,
+            "the recipient arranges their own groups"
+        );
         assert_eq!(connection.pin_order, None);
         assert_eq!(connection.password, None);
         assert!(connection.post_connect_commands.is_empty());
         assert_eq!(connection.auto_login_rules[0].response, None);
-        assert_eq!(connection.auto_login_rules[0].expect, "assword:", "topology survives");
+        assert_eq!(
+            connection.auto_login_rules[0].expect, "assword:",
+            "topology survives"
+        );
         let origin = connection.origin.expect("origin is stamped");
         assert_eq!(origin.bundle_id, "bundle-1");
-        assert_eq!(origin.entry_id, "local-uuid", "identity outlives the reassigned id");
+        assert_eq!(
+            origin.entry_id, "local-uuid",
+            "identity outlives the reassigned id"
+        );
     }
 
     #[test]
     fn the_origin_stamp_survives_the_id_being_reassigned() {
         let json = share_bundle("Prod", &["Web"], &[]);
         let parsed = parse_auraterm_export(&json, "").expect("parse");
-        let origin = parsed.entries[0].origin.as_ref().expect("origin survives the import");
-        assert_eq!(origin.entry_id, "entry-0", "the sharer's identity is what stays put");
+        let origin = parsed.entries[0]
+            .origin
+            .as_ref()
+            .expect("origin survives the import");
+        assert_eq!(
+            origin.entry_id, "entry-0",
+            "the sharer's identity is what stays put"
+        );
         assert_eq!(origin.bundle_id, "bundle-1");
-        assert!(!parsed.entries[0].id.is_empty(), "a fresh local id is handed out");
+        assert!(
+            !parsed.entries[0].id.is_empty(),
+            "a fresh local id is handed out"
+        );
     }
 
     /// The whole reason `version` stays at 1 and `share` is optional: a client
@@ -2423,10 +2751,16 @@ mod tests {
         let json = share_bundle("Prod/EU", &["Web"], &["Staging"]);
         let legacy: LegacyExport = serde_json::from_str(&json).expect("old clients still parse it");
         assert_eq!(legacy.format, BOOKMARK_EXPORT_FORMAT);
-        assert_eq!(legacy.version, 1, "bumping this locks older clients out of every share");
+        assert_eq!(
+            legacy.version, 1,
+            "bumping this locks older clients out of every share"
+        );
         assert_eq!(legacy.connections[0].name, "host-0");
         assert_eq!(legacy.connections[0].host, "10.0.0.0");
-        assert_eq!(legacy.connections[0].id, "", "cleared, and reassigned by any importer");
+        assert_eq!(
+            legacy.connections[0].id, "",
+            "cleared, and reassigned by any importer"
+        );
         // Relative paths are what makes the fallback correct rather than merely
         // parseable: an old importer prefixes its own target group and gets the
         // subtree in the right shape, only without the share's name.
@@ -2437,7 +2771,12 @@ mod tests {
 
     fn ssh(name: &str, host: &str, user: &str) -> SavedConnection {
         imported_connection(
-            name.to_string(), String::new(), "ssh", host.to_string(), 22, user.to_string(),
+            name.to_string(),
+            String::new(),
+            "ssh",
+            host.to_string(),
+            22,
+            user.to_string(),
         )
     }
 
@@ -2460,7 +2799,10 @@ mod tests {
             entry_id: "entry-1".to_string(),
         });
         assert_eq!(match_existing(&candidate, &existing), Some((1, "origin")));
-        assert_eq!(default_action(match_existing(&candidate, &existing)), ACTION_UPDATE);
+        assert_eq!(
+            default_action(match_existing(&candidate, &existing)),
+            ACTION_UPDATE
+        );
     }
 
     #[test]
@@ -2470,7 +2812,10 @@ mod tests {
         // included the name, so this used to import as a second copy.
         let candidate = ssh("web-1", "10.0.0.1", "ops");
         assert_eq!(match_existing(&candidate, &existing), Some((0, "endpoint")));
-        assert_eq!(default_action(match_existing(&candidate, &existing)), ACTION_SKIP);
+        assert_eq!(
+            default_action(match_existing(&candidate, &existing)),
+            ACTION_SKIP
+        );
 
         let elsewhere = ssh("prod-web", "10.0.0.2", "ops");
         assert_eq!(match_existing(&elsewhere, &existing), None);
@@ -2480,7 +2825,12 @@ mod tests {
     #[test]
     fn serial_bookmarks_match_on_the_device_not_the_empty_host() {
         let mut left = imported_connection(
-            "uart".into(), String::new(), "serial", String::new(), 0, String::new(),
+            "uart".into(),
+            String::new(),
+            "serial",
+            String::new(),
+            0,
+            String::new(),
         );
         left.port_name = Some("/dev/ttyUSB0".to_string());
         let mut right = left.clone();
@@ -2492,7 +2842,10 @@ mod tests {
 
         let mut unnamed = left.clone();
         unnamed.port_name = None;
-        assert!(!same_endpoint(&unnamed, &unnamed.clone()), "no device path, no match");
+        assert!(
+            !same_endpoint(&unnamed, &unnamed.clone()),
+            "no device path, no match"
+        );
     }
 
     #[test]
@@ -2527,23 +2880,44 @@ mod tests {
         apply_trust(&mut stripped, &ImportTrust::default());
         assert!(stripped.post_connect_commands.is_empty());
         assert_eq!(stripped.auto_login_rules[0].response, None);
-        assert_eq!(stripped.auto_login_rules[0].expect, "assword:", "the topology stays");
+        assert_eq!(
+            stripped.auto_login_rules[0].expect, "assword:",
+            "the topology stays"
+        );
         assert_eq!(stripped.password, None);
         assert_eq!(stripped.jump_hosts[0].password, None);
-        assert_eq!(stripped.jump_hosts[0].host, "bastion", "the hop itself stays");
+        assert_eq!(
+            stripped.jump_hosts[0].host, "bastion",
+            "the hop itself stays"
+        );
 
         let mut trusted = connection.clone();
-        apply_trust(&mut trusted, &ImportTrust { allow_commands: true, allow_credentials: true });
+        apply_trust(
+            &mut trusted,
+            &ImportTrust {
+                allow_commands: true,
+                allow_credentials: true,
+            },
+        );
         assert_eq!(trusted.post_connect_commands, vec!["sudo -i".to_string()]);
         assert_eq!(trusted.password.as_deref(), Some("hunter2"));
 
         // The two switches are independent: commands can be kept without
         // adopting somebody else's passwords.
         let mut half = connection.clone();
-        apply_trust(&mut half, &ImportTrust { allow_commands: true, allow_credentials: false });
+        apply_trust(
+            &mut half,
+            &ImportTrust {
+                allow_commands: true,
+                allow_credentials: false,
+            },
+        );
         assert_eq!(half.post_connect_commands, vec!["sudo -i".to_string()]);
         assert_eq!(half.password, None);
-        assert_eq!(half.auto_login_rules[0].response.as_deref(), Some("hunter2"));
+        assert_eq!(
+            half.auto_login_rules[0].response.as_deref(),
+            Some("hunter2")
+        );
     }
 
     #[test]
@@ -2562,7 +2936,11 @@ mod tests {
 
     #[test]
     fn foreign_files_are_rejected() {
-        assert!(parse_auraterm_export("{\"format\":\"other\",\"version\":1,\"connections\":[]}", "").is_err());
+        assert!(parse_auraterm_export(
+            "{\"format\":\"other\",\"version\":1,\"connections\":[]}",
+            ""
+        )
+        .is_err());
         assert!(parse_auraterm_export("not json", "").is_err());
     }
 }

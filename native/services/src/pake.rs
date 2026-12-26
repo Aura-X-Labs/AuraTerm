@@ -12,7 +12,6 @@
 //! vector plus a cross-language interop fixture shared with the browser
 //! implementation in AuraXLab.
 
-
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use p256::elliptic_curve::{
@@ -64,7 +63,8 @@ fn decode_hex(value: &str) -> Vec<u8> {
 }
 
 fn fixed_point(compressed_hex: &str) -> ProjectivePoint {
-    let encoded = EncodedPoint::from_bytes(decode_hex(compressed_hex)).expect("valid SEC1 constant");
+    let encoded =
+        EncodedPoint::from_bytes(decode_hex(compressed_hex)).expect("valid SEC1 constant");
     let affine = AffinePoint::from_encoded_point(&encoded).expect("constant is on the curve");
     ProjectivePoint::from(affine)
 }
@@ -155,7 +155,13 @@ impl Spake2 {
     }
 
     /// Start with a caller-supplied ephemeral scalar (test vectors only).
-    pub fn with_scalar(role: Role, w: &[u8; 32], secret: &[u8; 32], id_a: &[u8], id_b: &[u8]) -> Result<Self, PakeError> {
+    pub fn with_scalar(
+        role: Role,
+        w: &[u8; 32],
+        secret: &[u8; 32],
+        id_a: &[u8],
+        id_b: &[u8],
+    ) -> Result<Self, PakeError> {
         let w = scalar_from_bytes(w)?;
         let secret = scalar_from_bytes(secret)?;
         let blind = match role {
@@ -193,7 +199,8 @@ impl Spake2 {
             Role::A => (self.share.to_vec(), peer_share.to_vec()),
             Role::B => (peer_share.to_vec(), self.share.to_vec()),
         };
-        let mut transcript = Vec::with_capacity(8 * 6 + self.id_a.len() + self.id_b.len() + 3 * SHARE_LEN + 32);
+        let mut transcript =
+            Vec::with_capacity(8 * 6 + self.id_a.len() + self.id_b.len() + 3 * SHARE_LEN + 32);
         length_prefixed(&mut transcript, &self.id_a);
         length_prefixed(&mut transcript, &self.id_b);
         length_prefixed(&mut transcript, &pa);
@@ -246,7 +253,9 @@ pub struct Spake2Keys {
 
 impl std::fmt::Debug for Spake2Keys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Spake2Keys").field("role", &self.role).finish_non_exhaustive()
+        f.debug_struct("Spake2Keys")
+            .field("role", &self.role)
+            .finish_non_exhaustive()
     }
 }
 
@@ -363,7 +372,10 @@ mod tests {
             Sha256::digest(ka.transcript()).to_vec(),
             decode_hex("0e0672dc86f8e45565d338b0540abe6915bdf72e2b35b5c9e5663168e960a91b")
         );
-        assert_eq!(ka.ke().to_vec(), decode_hex("0e0672dc86f8e45565d338b0540abe69"));
+        assert_eq!(
+            ka.ke().to_vec(),
+            decode_hex("0e0672dc86f8e45565d338b0540abe69")
+        );
         assert_eq!(
             ka.own_confirmation().to_vec(),
             decode_hex("58ad4aa88e0b60d5061eb6b5dd93e80d9c4f00d127c65b3b35b1b5281fee38f0")
@@ -375,7 +387,10 @@ mod tests {
         assert!(ka.verify_peer_confirmation(kb.own_confirmation()));
         assert!(kb.verify_peer_confirmation(ka.own_confirmation()));
         assert!(!ka.verify_peer_confirmation(ka.own_confirmation()));
-        assert_eq!(ka.derive_key(b"info").as_slice(), kb.derive_key(b"info").as_slice());
+        assert_eq!(
+            ka.derive_key(b"info").as_slice(),
+            kb.derive_key(b"info").as_slice()
+        );
         assert_eq!(ka.fingerprint(b"sas"), kb.fingerprint(b"sas"));
         assert_eq!(ka.fingerprint(b"sas").len(), 8);
     }
@@ -401,7 +416,10 @@ mod tests {
         let kb = b.finish(&pa).unwrap();
         assert!(ka.verify_peer_confirmation(kb.own_confirmation()));
         assert!(kb.verify_peer_confirmation(ka.own_confirmation()));
-        assert_eq!(ka.derive_key(b"k").as_slice(), kb.derive_key(b"k").as_slice());
+        assert_eq!(
+            ka.derive_key(b"k").as_slice(),
+            kb.derive_key(b"k").as_slice()
+        );
     }
 
     #[test]

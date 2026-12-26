@@ -16,10 +16,10 @@ use crate::account::auraxlab_origin;
 use crate::assist::{self, PROTOCOL_VERSION};
 use crate::e2ee::{PeerCipher, DIRECTION_GUEST, DIRECTION_HOST};
 use crate::remote_tab::{self, FrameClass, RemoteTabs, TabProtocol, TabStateEvent};
+use crate::{ServiceContext, State};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use crate::{ServiceContext, State};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Assist frame names on the shared remote-tab vocabulary.
@@ -81,7 +81,15 @@ pub async fn assist_join(
     code: String,
     display_name: Option<String>,
 ) -> Result<AssistJoinView, String> {
-    let joined = join_session(&app, state.inner(), &auraxlab_origin(), id.clone(), code, display_name).await;
+    let joined = join_session(
+        &app,
+        state.inner(),
+        &auraxlab_origin(),
+        id.clone(),
+        code,
+        display_name,
+    )
+    .await;
     if joined.is_err() {
         // Nothing will retry this join; a close that raced it is settled.
         state.inner().tabs.forget_closed(&id);
@@ -103,7 +111,10 @@ pub(crate) async fn join_session(
     let client = reqwest::Client::new();
     let response = client
         .post(format!("{origin}/assist/v1/join"))
-        .header("User-Agent", format!("AuraTerm/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("AuraTerm/{}", env!("CARGO_PKG_VERSION")),
+        )
         .json(&json!({"route_code": parsed.route, "client": "auraterm",
                       "protocol_version": PROTOCOL_VERSION}))
         .send()
@@ -114,7 +125,9 @@ pub(crate) async fn join_session(
         return Err("Too many attempts; please wait a minute and retry.".into());
     }
     if !status.is_success() {
-        return Err("This share code is invalid, expired, already used, or the host is offline.".into());
+        return Err(
+            "This share code is invalid, expired, already used, or the host is offline.".into(),
+        );
     }
     let grant: JoinGrant = response.json().await.map_err(|e| e.to_string())?;
 
@@ -147,7 +160,9 @@ pub(crate) async fn join_session(
         let frame = remote_tab::recv_text(&mut stream).await?;
         match frame.get("kind").and_then(|v| v.as_str()) {
             Some("PAKE_B") => break frame,
-            Some("PAKE_FAILED") => return Err("The share code was not accepted by the host.".into()),
+            Some("PAKE_FAILED") => {
+                return Err("The share code was not accepted by the host.".into())
+            }
             Some("SESSION_END") => return Err("The host ended the assist session.".into()),
             _ => continue,
         }
@@ -157,7 +172,12 @@ pub(crate) async fn join_session(
         .map_err(|_| "malformed PAKE_B".to_string())?;
     let keys = guest.finish(&pb).map_err(|e| e.to_string())?;
     let confirm_b = URL_SAFE_NO_PAD
-        .decode(pake_b.get("confirm_b").and_then(|v| v.as_str()).unwrap_or(""))
+        .decode(
+            pake_b
+                .get("confirm_b")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        )
         .map_err(|_| "malformed PAKE_B".to_string())?;
     if !keys.verify_peer_confirmation(&confirm_b) {
         // Our own check failed: either a typo in the code or a host that
@@ -177,7 +197,9 @@ pub(crate) async fn join_session(
     let cipher = PeerCipher::new(*key);
 
     // ── hand the keyed connection to the shared remote-tab plumbing ────
-    state.tabs.insert(&id, &assist_id, &connection_id, cipher, outbound)?;
+    state
+        .tabs
+        .insert(&id, &assist_id, &connection_id, cipher, outbound)?;
     state
         .tabs
         .send(
@@ -201,7 +223,9 @@ pub(crate) async fn join_session(
             reason: None,
         },
     );
-    state.tabs.spawn_reader(app.clone(), id, fingerprint.clone(), stream);
+    state
+        .tabs
+        .spawn_reader(app.clone(), id, fingerprint.clone(), stream);
     Ok(AssistJoinView {
         assist_id,
         connection_id,
@@ -211,19 +235,37 @@ pub(crate) async fn join_session(
 
 /// Keystrokes from the tab; dropped unless the host granted control.
 #[crate::command]
-pub async fn write_assist_input(state: State<'_, AssistClientState>, id: String, data: String) -> Result<(), String> {
+pub async fn write_assist_input(
+    state: State<'_, AssistClientState>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
     state.inner().tabs.write_input(&id, &data).await
 }
 
 #[crate::command]
-pub async fn assist_request_control(state: State<'_, AssistClientState>, id: String) -> Result<(), String> {
-    state.inner().tabs.send(&id, json!({"kind": "CONTROL_REQUEST"})).await
+pub async fn assist_request_control(
+    state: State<'_, AssistClientState>,
+    id: String,
+) -> Result<(), String> {
+    state
+        .inner()
+        .tabs
+        .send(&id, json!({"kind": "CONTROL_REQUEST"}))
+        .await
 }
 
 #[crate::command]
-pub async fn assist_release_control(state: State<'_, AssistClientState>, id: String) -> Result<(), String> {
+pub async fn assist_release_control(
+    state: State<'_, AssistClientState>,
+    id: String,
+) -> Result<(), String> {
     state.inner().tabs.set_role(&id, "viewer");
-    state.inner().tabs.send(&id, json!({"kind": "CONTROL_RELEASE"})).await
+    state
+        .inner()
+        .tabs
+        .send(&id, json!({"kind": "CONTROL_RELEASE"}))
+        .await
 }
 
 #[crate::command]
@@ -260,15 +302,25 @@ mod tests {
                     && payload["protocol_version"] == 1;
                 let response = if ok {
                     tiny_http::Response::from_string(
-                        json!({"assist_id": assist_id, "ticket": "tick-1", "relay_url": relay_url}).to_string(),
+                        json!({"assist_id": assist_id, "ticket": "tick-1", "relay_url": relay_url})
+                            .to_string(),
                     )
                     .with_status_code(200)
                 } else {
-                    tiny_http::Response::from_string(json!({"error": "ASSIST_CODE_INVALID"}).to_string()).with_status_code(404)
+                    tiny_http::Response::from_string(
+                        json!({"error": "ASSIST_CODE_INVALID"}).to_string(),
+                    )
+                    .with_status_code(404)
                 };
-                let _ = request.respond(response.with_header(
-                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
-                ));
+                let _ = request.respond(
+                    response.with_header(
+                        tiny_http::Header::from_bytes(
+                            &b"Content-Type"[..],
+                            &b"application/json"[..],
+                        )
+                        .unwrap(),
+                    ),
+                );
             }
         });
         origin
@@ -284,7 +336,11 @@ mod tests {
     /// the host side of SPAKE2 with `secret`, then replies to the guest's
     /// E2EE frames like the real host would (ASSIST_STATE, snapshot,
     /// CONTROL_GRANT on request, INPUT_ACK + echo on input).
-    async fn fake_relay_host(secret: String, assist_id: String, observed: Arc<Mutex<HostSide>>) -> String {
+    async fn fake_relay_host(
+        secret: String,
+        assist_id: String,
+        observed: Arc<Mutex<HostSide>>,
+    ) -> String {
         use futures_util::{SinkExt, StreamExt};
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -384,23 +440,41 @@ mod tests {
         crate::runtime().block_on(async {
             let assist_id = "assist-client-test".to_string();
             let secret = "GHJKLMNP".to_string();
-            let observed = Arc::new(Mutex::new(HostSide { keys: None, frames_from_guest: Vec::new() }));
-            let relay_url = fake_relay_host(secret.clone(), assist_id.clone(), Arc::clone(&observed)).await;
+            let observed = Arc::new(Mutex::new(HostSide {
+                keys: None,
+                frames_from_guest: Vec::new(),
+            }));
+            let relay_url =
+                fake_relay_host(secret.clone(), assist_id.clone(), Arc::clone(&observed)).await;
             let origin = fake_auraxlab(relay_url, assist_id.clone());
             let app = crate::testsupport::Fixture::new();
             let handle = app.context.clone();
             let state = AssistClientState::default();
 
-            let joined = join_session(&handle, &state, &origin, "tab-guest".into(), "bcdf-ghjk-lmnp".into(), Some("Ada".into()))
-                .await
-                .expect("join succeeds with the right code");
+            let joined = join_session(
+                &handle,
+                &state,
+                &origin,
+                "tab-guest".into(),
+                "bcdf-ghjk-lmnp".into(),
+                Some("Ada".into()),
+            )
+            .await
+            .expect("join succeeds with the right code");
             assert_eq!(joined.assist_id, assist_id);
             assert_eq!(joined.connection_id, "conn-guest-1");
             // Both ends derived the same fingerprint.
             wait_for(|| observed.lock().unwrap().keys.is_some(), "host keys").await;
-            assert_eq!(assist::fingerprint(observed.lock().unwrap().keys.as_ref().unwrap()), joined.fingerprint);
+            assert_eq!(
+                assist::fingerprint(observed.lock().unwrap().keys.as_ref().unwrap()),
+                joined.fingerprint
+            );
             // HELLO arrived encrypted with the guest's name.
-            wait_for(|| !observed.lock().unwrap().frames_from_guest.is_empty(), "ASSIST_HELLO").await;
+            wait_for(
+                || !observed.lock().unwrap().frames_from_guest.is_empty(),
+                "ASSIST_HELLO",
+            )
+            .await;
             {
                 let host = observed.lock().unwrap();
                 assert_eq!(host.frames_from_guest[0]["kind"], "ASSIST_HELLO");
@@ -408,17 +482,44 @@ mod tests {
                 assert_eq!(host.frames_from_guest[0]["client"], "auraterm");
             }
             // Viewer: input is dropped locally, never sent.
-            wait_for(|| state.tabs.fence("tab-guest").is_some(), "ASSIST_STATE fence").await;
+            wait_for(
+                || state.tabs.fence("tab-guest").is_some(),
+                "ASSIST_STATE fence",
+            )
+            .await;
             state.tabs.write_input("tab-guest", "nope").await.unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert_eq!(observed.lock().unwrap().frames_from_guest.len(), 1);
             // Request control → grant → typing reaches the host with the new fence.
-            state.tabs.send("tab-guest", json!({"kind": "CONTROL_REQUEST"})).await.unwrap();
-            wait_for(|| state.tabs.role("tab-guest").as_deref() == Some("controller"), "CONTROL_GRANT").await;
+            state
+                .tabs
+                .send("tab-guest", json!({"kind": "CONTROL_REQUEST"}))
+                .await
+                .unwrap();
+            wait_for(
+                || state.tabs.role("tab-guest").as_deref() == Some("controller"),
+                "CONTROL_GRANT",
+            )
+            .await;
             state.tabs.write_input("tab-guest", "ls\n").await.unwrap();
-            wait_for(|| observed.lock().unwrap().frames_from_guest.iter().any(|f| f["kind"] == "INPUT"), "INPUT").await;
+            wait_for(
+                || {
+                    observed
+                        .lock()
+                        .unwrap()
+                        .frames_from_guest
+                        .iter()
+                        .any(|f| f["kind"] == "INPUT")
+                },
+                "INPUT",
+            )
+            .await;
             let host = observed.lock().unwrap();
-            let input = host.frames_from_guest.iter().find(|f| f["kind"] == "INPUT").unwrap();
+            let input = host
+                .frames_from_guest
+                .iter()
+                .find(|f| f["kind"] == "INPUT")
+                .unwrap();
             assert_eq!(input["data_hex"], encode_hex(b"ls\n"));
             assert_eq!(input["fence"], 1);
             assert_eq!(input["input_seq"], 1);
@@ -429,22 +530,51 @@ mod tests {
     fn wrong_code_is_detected_before_confirming() {
         crate::runtime().block_on(async {
             let assist_id = "assist-client-bad".to_string();
-            let observed = Arc::new(Mutex::new(HostSide { keys: None, frames_from_guest: Vec::new() }));
-            let relay_url = fake_relay_host("GHJKLMNP".into(), assist_id.clone(), Arc::clone(&observed)).await;
+            let observed = Arc::new(Mutex::new(HostSide {
+                keys: None,
+                frames_from_guest: Vec::new(),
+            }));
+            let relay_url =
+                fake_relay_host("GHJKLMNP".into(), assist_id.clone(), Arc::clone(&observed)).await;
             let origin = fake_auraxlab(relay_url, assist_id);
             let app = crate::testsupport::Fixture::new();
             let state = AssistClientState::default();
-            let error = join_session(&app.context, &state, &origin, "tab-bad".into(), "BCDF-GHJK-LMNQ".into(), None)
-                .await
-                .expect_err("a wrong secret must not join");
+            let error = join_session(
+                &app.context,
+                &state,
+                &origin,
+                "tab-bad".into(),
+                "BCDF-GHJK-LMNQ".into(),
+                None,
+            )
+            .await
+            .expect_err("a wrong secret must not join");
             assert!(error.contains("mismatch"), "{error}");
             assert!(state.tabs.is_empty());
             // The host never got a confirmation (and so never derived keys).
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(observed.lock().unwrap().keys.is_none());
             // Garbage and unknown codes fail before any network I/O.
-            assert!(join_session(&app.context, &state, &origin, "t".into(), "not-a-code".into(), None).await.is_err());
-            let unknown = join_session(&app.context, &state, &origin, "t".into(), "ZZZZ-GHJK-LMNP".into(), None).await.unwrap_err();
+            assert!(join_session(
+                &app.context,
+                &state,
+                &origin,
+                "t".into(),
+                "not-a-code".into(),
+                None
+            )
+            .await
+            .is_err());
+            let unknown = join_session(
+                &app.context,
+                &state,
+                &origin,
+                "t".into(),
+                "ZZZZ-GHJK-LMNP".into(),
+                None,
+            )
+            .await
+            .unwrap_err();
             assert!(unknown.contains("invalid"), "{unknown}");
         });
     }

@@ -25,12 +25,12 @@ use crate::e2ee::{sas_fingerprint, PeerCipher, DIRECTION_BROWSER};
 use crate::peer_key_auth::{unix_now, verify_e2ee_init};
 use crate::settings::LiveRelaySettings;
 use crate::shared_session::SharedSessionPort;
+use crate::{ServiceContext, State};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use crate::{ServiceContext, State};
 
 /// How long a knock may sit unanswered before the peer is denied.
 const APPROVAL_TIMEOUT_SECS: u64 = 60;
@@ -134,7 +134,9 @@ fn display_label(label: &str) -> String {
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    time.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 // ── frontend views ──────────────────────────────────────────────────────────
@@ -202,8 +204,11 @@ pub(crate) async fn handle_frame(
                     .then(|| peer_channel(&guard, connection_id))
                     .flatten()
             });
-            let Some((cipher, cloud_id)) = channel else { return false };
-            let Ok(decrypted) = cipher.decrypt(&cloud_id, connection_id, DIRECTION_BROWSER, frame) else {
+            let Some((cipher, cloud_id)) = channel else {
+                return false;
+            };
+            let Ok(decrypted) = cipher.decrypt(&cloud_id, connection_id, DIRECTION_BROWSER, frame)
+            else {
                 return true;
             };
             handle_peer_frame(client, inner, port, app, connection_id, &decrypted).await;
@@ -216,13 +221,19 @@ pub(crate) async fn handle_frame(
             ) else {
                 return true;
             };
-            let label = display_label(frame.get("consumer_label").and_then(|v| v.as_str()).unwrap_or(""));
+            let label = display_label(
+                frame
+                    .get("consumer_label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            );
             if let Ok(mut guard) = inner.lock() {
                 let now = SystemTime::now();
-                guard
-                    .relay
-                    .grants
-                    .retain(|_, meta| now.duration_since(meta.issued_at).map(|age| age.as_secs() < GRANT_META_TTL_SECS).unwrap_or(false));
+                guard.relay.grants.retain(|_, meta| {
+                    now.duration_since(meta.issued_at)
+                        .map(|age| age.as_secs() < GRANT_META_TTL_SECS)
+                        .unwrap_or(false)
+                });
                 guard.relay.grants.insert(
                     key_hash.to_string(),
                     RelayGrantMeta {
@@ -274,8 +285,14 @@ pub(crate) async fn handle_frame(
         "SESSION_UNSHARE" => {
             if let Some(cloud_id) = frame.get("session_id").and_then(|v| v.as_str()) {
                 if let Ok(mut guard) = inner.lock() {
-                    guard.relay.pending.retain(|_, peer| peer.cloud_session_id != cloud_id);
-                    guard.relay.peers.retain(|_, peer| peer.cloud_session_id != cloud_id);
+                    guard
+                        .relay
+                        .pending
+                        .retain(|_, peer| peer.cloud_session_id != cloud_id);
+                    guard
+                        .relay
+                        .peers
+                        .retain(|_, peer| peer.cloud_session_id != cloud_id);
                 }
                 let _ = app.emit("relay-peers-changed", ());
             }
@@ -304,7 +321,9 @@ async fn handle_relay_init(
     // Policy + share + identity metadata, all under one lock.
     let admission = {
         let Ok(guard) = inner.lock() else { return };
-        let Some(device) = guard.device.clone() else { return };
+        let Some(device) = guard.device.clone() else {
+            return;
+        };
         let share_label = guard
             .shares
             .values()
@@ -321,23 +340,38 @@ async fn handle_relay_init(
             None
         };
         let grant = guard.relay.grants.get(&sha256_hex(peer_public)).cloned();
-        (device, share_label.unwrap_or_default(), policy, denial, grant)
+        (
+            device,
+            share_label.unwrap_or_default(),
+            policy,
+            denial,
+            grant,
+        )
     };
     let (device, share_label, policy, denial, grant) = admission;
     // Only a key the control plane signed for this session, this device and
     // this relay role is answered at all — before the handshake, so a key a
     // compromised relay injected never even learns whether it was denied.
-    let Ok(authorized) = verify_e2ee_init(&device.authority_keys, &device.device_id, frame, unix_now()) else {
+    let Ok(authorized) =
+        verify_e2ee_init(&device.authority_keys, &device.device_id, frame, unix_now())
+    else {
         return;
     };
 
     // Handshake: derive, prove our identity, answer with E2EE_READY.
-    let Ok((cipher, agent_public)) = derive_peer_cipher(cloud_id, connection_id, peer_public) else {
+    let Ok((cipher, agent_public)) = derive_peer_cipher(cloud_id, connection_id, peer_public)
+    else {
         return;
     };
     let Ok(proof) = ed25519_sign_b64(
         &device.identity_key,
-        &e2ee_context(&device.device_id, cloud_id, connection_id, peer_public, &agent_public),
+        &e2ee_context(
+            &device.device_id,
+            cloud_id,
+            connection_id,
+            peer_public,
+            &agent_public,
+        ),
     ) else {
         return;
     };
@@ -363,7 +397,10 @@ async fn handle_relay_init(
     // Who is knocking: the signed claims when the server put them there,
     // else the (unauthenticated, display-only) RELAY_GRANT_ISSUED hint.
     let (consumer_label, consumer_device_id) = match authorized.consumer_device_id {
-        Some(id) => (display_label(authorized.consumer_label.as_deref().unwrap_or("")), id),
+        Some(id) => (
+            display_label(authorized.consumer_label.as_deref().unwrap_or("")),
+            id,
+        ),
         None => grant
             .map(|meta| (meta.consumer_label, meta.consumer_device_id))
             .unwrap_or_default(),
@@ -378,7 +415,10 @@ async fn handle_relay_init(
             "role": "viewer",
             "control_policy": if may_request_control { "on_request" } else { "view_only" },
             "host_label": share_label});
-        if send_e2ee_frame(client, inner, cloud_id, connection_id, &cipher, &state).await.is_err() {
+        if send_e2ee_frame(client, inner, cloud_id, connection_id, &cipher, &state)
+            .await
+            .is_err()
+        {
             return;
         }
         if let Ok(mut guard) = inner.lock() {
@@ -405,7 +445,12 @@ async fn handle_relay_init(
             },
         );
         let _ = app.emit("relay-peers-changed", ());
-        spawn_approval_timeout(client.clone(), Arc::clone(inner), app.clone(), connection_id.to_string());
+        spawn_approval_timeout(
+            client.clone(),
+            Arc::clone(inner),
+            app.clone(),
+            connection_id.to_string(),
+        );
     } else {
         admit(
             client,
@@ -426,7 +471,12 @@ async fn handle_relay_init(
 }
 
 /// Deny a still-pending peer after the knock sat unanswered too long.
-fn spawn_approval_timeout(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, app: ServiceContext, connection_id: String) {
+fn spawn_approval_timeout(
+    client: reqwest::Client,
+    inner: Arc<Mutex<BridgeInner>>,
+    app: ServiceContext,
+    connection_id: String,
+) {
     crate::runtime().spawn(async move {
         tokio::time::sleep(Duration::from_secs(APPROVAL_TIMEOUT_SECS)).await;
         let expired = inner
@@ -435,7 +485,15 @@ fn spawn_approval_timeout(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>
             .and_then(|mut guard| guard.relay.pending.remove(&connection_id));
         let Some(peer) = expired else { return };
         let state = json!({"kind": "RELAY_STATE", "state": "denied", "reason": "approval_timeout"});
-        let _ = send_e2ee_frame(&client, &inner, &peer.cloud_session_id, &connection_id, &peer.cipher, &state).await;
+        let _ = send_e2ee_frame(
+            &client,
+            &inner,
+            &peer.cloud_session_id,
+            &connection_id,
+            &peer.cipher,
+            &state,
+        )
+        .await;
         let _ = app.emit("relay-peers-changed", ());
     });
 }
@@ -468,22 +526,54 @@ async fn admit(
     let Some((ring, share_label, (cols, rows))) = ring else {
         // The share vanished while the knock was open.
         let state = json!({"kind": "RELAY_STATE", "state": "denied", "reason": "unknown_session"});
-        let _ = send_e2ee_frame(client, inner, &cloud_id, connection_id, &peer.cipher, &state).await;
+        let _ = send_e2ee_frame(
+            client,
+            inner,
+            &cloud_id,
+            connection_id,
+            &peer.cipher,
+            &state,
+        )
+        .await;
         return;
     };
     // `control_policy` tells the consumer whether to offer "ask for
     // control"; the answer still comes from this device, frame by frame.
-    let control_policy = if peer.may_request_control { "on_request" } else { "view_only" };
+    let control_policy = if peer.may_request_control {
+        "on_request"
+    } else {
+        "view_only"
+    };
     let state = json!({"kind": "RELAY_STATE", "state": "active", "role": "viewer",
         "control_policy": control_policy, "host_label": share_label,
         "cols": cols, "rows": rows, "fence": 0});
-    if send_e2ee_frame(client, inner, &cloud_id, connection_id, &peer.cipher, &state).await.is_err() {
+    if send_e2ee_frame(
+        client,
+        inner,
+        &cloud_id,
+        connection_id,
+        &peer.cipher,
+        &state,
+    )
+    .await
+    .is_err()
+    {
         return;
     }
     let (seq, bytes) = ring.lock().map(|r| r.e2ee_snapshot()).unwrap_or_default();
     let snapshot = json!({"kind": "TERMINAL_SNAPSHOT", "snapshot_seq": seq,
         "cols": cols, "rows": rows, "data_hex": encode_hex(&bytes)});
-    if send_e2ee_frame(client, inner, &cloud_id, connection_id, &peer.cipher, &snapshot).await.is_err() {
+    if send_e2ee_frame(
+        client,
+        inner,
+        &cloud_id,
+        connection_id,
+        &peer.cipher,
+        &snapshot,
+    )
+    .await
+    .is_err()
+    {
         return;
     }
     if let Ok(mut guard) = inner.lock() {
@@ -491,8 +581,12 @@ async fn admit(
             if share.cloud_session_id != cloud_id {
                 continue;
             }
-            share.peers.insert(connection_id.to_string(), peer.cipher.clone());
-            share.peer_roles.insert(connection_id.to_string(), "relay_viewer".to_string());
+            share
+                .peers
+                .insert(connection_id.to_string(), peer.cipher.clone());
+            share
+                .peer_roles
+                .insert(connection_id.to_string(), "relay_viewer".to_string());
         }
         guard.relay.peers.insert(
             connection_id.to_string(),
@@ -621,7 +715,12 @@ pub(crate) async fn set_relay_control(
                     peer.last_input_seq = 0;
                 }
                 if let Some((cipher, cloud_id)) = peer_channel(&guard, &other) {
-                    notify.push((other, cipher, cloud_id, json!({"kind": "CONTROL_REVOKE", "reason": "replaced"})));
+                    notify.push((
+                        other,
+                        cipher,
+                        cloud_id,
+                        json!({"kind": "CONTROL_REVOKE", "reason": "replaced"}),
+                    ));
                 }
             }
         }
@@ -652,7 +751,12 @@ pub(crate) async fn set_relay_control(
 /// The cipher + session a peer's frames travel on, taken from the share's
 /// peer map (the same map the output pump fans bytes through).
 fn peer_channel(guard: &BridgeInner, connection_id: &str) -> Option<(PeerCipher, String)> {
-    let cloud_id = guard.relay.peers.get(connection_id)?.cloud_session_id.clone();
+    let cloud_id = guard
+        .relay
+        .peers
+        .get(connection_id)?
+        .cloud_session_id
+        .clone();
     let cipher = guard
         .shares
         .values()
@@ -678,17 +782,31 @@ async fn handle_peer_frame(
                 let Ok(mut guard) = inner.lock() else { return };
                 let require_approval = guard.relay.policy.require_approval;
                 let allow_input = guard.relay.policy.allow_remote_input && guard.allow_remote_send;
-                let Some(peer) = guard.relay.peers.get_mut(connection_id) else { return };
+                let Some(peer) = guard.relay.peers.get_mut(connection_id) else {
+                    return;
+                };
                 if !peer.may_request_control || !allow_input {
                     None
                 } else if require_approval {
                     peer.control_requested = true;
-                    Some((false, peer.consumer_label.clone(), peer.fingerprint.clone(), peer.cloud_session_id.clone()))
+                    Some((
+                        false,
+                        peer.consumer_label.clone(),
+                        peer.fingerprint.clone(),
+                        peer.cloud_session_id.clone(),
+                    ))
                 } else {
-                    Some((true, peer.consumer_label.clone(), peer.fingerprint.clone(), peer.cloud_session_id.clone()))
+                    Some((
+                        true,
+                        peer.consumer_label.clone(),
+                        peer.fingerprint.clone(),
+                        peer.cloud_session_id.clone(),
+                    ))
                 }
             };
-            let Some((auto, label, fingerprint, cloud_id)) = decision else { return };
+            let Some((auto, label, fingerprint, cloud_id)) = decision else {
+                return;
+            };
             if auto {
                 let _ = set_relay_control(client, inner, app, connection_id, true).await;
                 return;
@@ -728,7 +846,9 @@ async fn handle_peer_frame(
                     return;
                 }
                 let fence = guard.relay.fence;
-                let Some(peer) = guard.relay.peers.get(connection_id) else { return };
+                let Some(peer) = guard.relay.peers.get(connection_id) else {
+                    return;
+                };
                 let cloud_id = peer.cloud_session_id.clone();
                 let input_seq = frame.get("input_seq").and_then(|v| v.as_u64()).unwrap_or(0);
                 if !peer.controller
@@ -750,7 +870,9 @@ async fn handle_peer_frame(
                         && share.policy.allows_tx(SystemTime::now()))
                     .then(|| (local.clone(), share.protocol))
                 });
-                let Some((local_id, protocol)) = target else { return };
+                let Some((local_id, protocol)) = target else {
+                    return;
+                };
                 if let Some(peer) = guard.relay.peers.get_mut(connection_id) {
                     peer.last_input_seq = input_seq;
                     peer.last_input_at = SystemTime::now();
@@ -772,11 +894,15 @@ async fn handle_peer_frame(
                     fence,
                 },
             );
-            let cipher = inner.lock().ok().and_then(|guard| peer_channel(&guard, connection_id).map(|(c, _)| c));
+            let cipher = inner
+                .lock()
+                .ok()
+                .and_then(|guard| peer_channel(&guard, connection_id).map(|(c, _)| c));
             if let Some(cipher) = cipher {
                 let ack = json!({"kind": "INPUT_ACK", "input_seq": input_seq,
                                  "fence": fence, "byte_count": byte_count});
-                let _ = send_e2ee_frame(client, inner, &cloud_id, connection_id, &cipher, &ack).await;
+                let _ =
+                    send_e2ee_frame(client, inner, &cloud_id, connection_id, &cipher, &ack).await;
             }
         }
         _ => {}
@@ -818,8 +944,14 @@ async fn handle_open_request(
     let Some(request_id) = frame.get("request_id").and_then(|v| v.as_str()) else {
         return;
     };
-    let kind = frame.get("open_kind").and_then(|v| v.as_str()).unwrap_or("");
-    let target_id = frame.get("target_id").and_then(|v| v.as_str()).unwrap_or("");
+    let kind = frame
+        .get("open_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let target_id = frame
+        .get("target_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let consumer_label = frame
         .get("consumer_label")
         .and_then(|v| v.as_str())
@@ -933,7 +1065,9 @@ pub async fn relay_resolve_open(
 // ── native commands ──────────────────────────────────────────────────────────
 
 #[crate::command]
-pub fn relay_provider_status(state: State<'_, CloudBridgeState>) -> Result<RelayProviderStatus, String> {
+pub fn relay_provider_status(
+    state: State<'_, CloudBridgeState>,
+) -> Result<RelayProviderStatus, String> {
     let guard = state.inner.lock().map_err(|e| e.to_string())?;
     let share_label = |cloud_id: &str| {
         guard
@@ -957,15 +1091,22 @@ pub fn relay_provider_status(state: State<'_, CloudBridgeState>) -> Result<Relay
             can_control: peer.may_request_control,
             control_requested: false,
         })
-        .chain(guard.relay.peers.iter().map(|(connection_id, peer)| RelayPeerView {
-            connection_id: connection_id.clone(),
-            label: peer.consumer_label.clone(),
-            fingerprint: peer.fingerprint.clone(),
-            share_label: share_label(&peer.cloud_session_id),
-            state: if peer.controller { "controller" } else { "viewer" }.into(),
-            joined_at: Some(unix_seconds(peer.joined_at)),
-            can_control: peer.may_request_control,
-            control_requested: peer.control_requested,
+        .chain(guard.relay.peers.iter().map(|(connection_id, peer)| {
+            RelayPeerView {
+                connection_id: connection_id.clone(),
+                label: peer.consumer_label.clone(),
+                fingerprint: peer.fingerprint.clone(),
+                share_label: share_label(&peer.cloud_session_id),
+                state: if peer.controller {
+                    "controller"
+                } else {
+                    "viewer"
+                }
+                .into(),
+                joined_at: Some(unix_seconds(peer.joined_at)),
+                can_control: peer.may_request_control,
+                control_requested: peer.control_requested,
+            }
         }))
         .collect();
     peers.sort_by(|a, b| a.connection_id.cmp(&b.connection_id));
@@ -994,19 +1135,36 @@ pub async fn relay_respond_knock(
         .remove(&connection_id);
     let Some(peer) = pending else {
         // Not a join knock: an admitted peer asking for control.
-        if state.inner.lock().map_err(|e| e.to_string())?.relay.peers.contains_key(&connection_id) {
-            return set_relay_control(&state.client, &state.inner, &app, &connection_id, allow).await;
+        if state
+            .inner
+            .lock()
+            .map_err(|e| e.to_string())?
+            .relay
+            .peers
+            .contains_key(&connection_id)
+        {
+            return set_relay_control(&state.client, &state.inner, &app, &connection_id, allow)
+                .await;
         }
         return Ok(());
     };
     if allow {
         admit(&state.client, &state.inner, &app, &connection_id, peer).await;
         if with_control == Some(true) {
-            let _ = set_relay_control(&state.client, &state.inner, &app, &connection_id, true).await;
+            let _ =
+                set_relay_control(&state.client, &state.inner, &app, &connection_id, true).await;
         }
     } else {
         let frame = json!({"kind": "RELAY_STATE", "state": "denied", "reason": "denied"});
-        let _ = send_e2ee_frame(&state.client, &state.inner, &peer.cloud_session_id, &connection_id, &peer.cipher, &frame).await;
+        let _ = send_e2ee_frame(
+            &state.client,
+            &state.inner,
+            &peer.cloud_session_id,
+            &connection_id,
+            &peer.cipher,
+            &frame,
+        )
+        .await;
         let _ = app.emit("relay-peers-changed", ());
     }
     Ok(())
@@ -1025,7 +1183,10 @@ pub async fn relay_set_control(
 
 /// Take control back from every relay peer at once (the panic button).
 #[crate::command]
-pub async fn relay_revoke_all_control(app: ServiceContext, state: State<'_, CloudBridgeState>) -> Result<(), String> {
+pub async fn relay_revoke_all_control(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+) -> Result<(), String> {
     let holders: Vec<String> = {
         let guard = state.inner.lock().map_err(|e| e.to_string())?;
         guard
@@ -1045,7 +1206,11 @@ pub async fn relay_revoke_all_control(app: ServiceContext, state: State<'_, Clou
 /// Kick one admitted peer (or cancel a pending knock): tell it inside the
 /// E2EE channel, then stop fanning output out to it.
 #[crate::command]
-pub async fn relay_kick(app: ServiceContext, state: State<'_, CloudBridgeState>, connection_id: String) -> Result<(), String> {
+pub async fn relay_kick(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+    connection_id: String,
+) -> Result<(), String> {
     let removed = {
         let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
         let pending = guard.relay.pending.remove(&connection_id);
@@ -1063,9 +1228,19 @@ pub async fn relay_kick(app: ServiceContext, state: State<'_, CloudBridgeState>,
             (None, None) => None,
         }
     };
-    let Some((cloud_id, cipher)) = removed else { return Ok(()) };
+    let Some((cloud_id, cipher)) = removed else {
+        return Ok(());
+    };
     let frame = json!({"kind": "RELAY_CLOSE", "reason": "kicked"});
-    let _ = send_e2ee_frame(&state.client, &state.inner, &cloud_id, &connection_id, &cipher, &frame).await;
+    let _ = send_e2ee_frame(
+        &state.client,
+        &state.inner,
+        &cloud_id,
+        &connection_id,
+        &cipher,
+        &frame,
+    )
+    .await;
     let _ = app.emit("relay-peers-changed", ());
     let _ = app.emit("cloud-bridge-peers-changed", ());
     Ok(())
@@ -1095,13 +1270,22 @@ mod tests {
         async fn contains(&self, _protocol: SessionProtocol, _session_id: &str) -> bool {
             true
         }
-        fn subscribe_rx(&self, session_id: &str, mut sink: Box<dyn FnMut(&TerminalEvent) + Send>) -> SubscriptionToken {
+        fn subscribe_rx(
+            &self,
+            session_id: &str,
+            mut sink: Box<dyn FnMut(&TerminalEvent) + Send>,
+        ) -> SubscriptionToken {
             self.hub.subscribe(session_id, move |event| sink(event))
         }
         fn unsubscribe_rx(&self, subscription: &SubscriptionToken) {
             self.hub.unsubscribe(subscription);
         }
-        async fn write_tx(&self, _protocol: SessionProtocol, _session_id: &str, bytes: &[u8]) -> Result<(), String> {
+        async fn write_tx(
+            &self,
+            _protocol: SessionProtocol,
+            _session_id: &str,
+            bytes: &[u8],
+        ) -> Result<(), String> {
             self.written.lock().unwrap().push(bytes.to_vec());
             Ok(())
         }
@@ -1167,9 +1351,14 @@ mod tests {
         knock_as(harness, "relay_viewer", CONNECTION_ID).await
     }
 
-    async fn knock_as(harness: &mut Harness, role: &str, connection_id: &str) -> crate::e2ee::PeerCipher {
+    async fn knock_as(
+        harness: &mut Harness,
+        role: &str,
+        connection_id: &str,
+    ) -> crate::e2ee::PeerCipher {
         let own_secret = EphemeralSecret::random(&mut rand::rngs::OsRng);
-        let own_public = URL_SAFE_NO_PAD.encode(own_secret.public_key().to_encoded_point(false).as_bytes());
+        let own_public =
+            URL_SAFE_NO_PAD.encode(own_secret.public_key().to_encoded_point(false).as_bytes());
         let client = reqwest::Client::new();
         // Identity metadata arrives from the control plane first.
         assert!(
@@ -1210,7 +1399,12 @@ mod tests {
     }
 
     /// Encrypt a consumer frame and push it through the provider hook.
-    async fn peer_says(harness: &Harness, connection_id: &str, cipher: &crate::e2ee::PeerCipher, frame: serde_json::Value) {
+    async fn peer_says(
+        harness: &Harness,
+        connection_id: &str,
+        cipher: &crate::e2ee::PeerCipher,
+        frame: serde_json::Value,
+    ) {
         let envelope = cipher
             .encrypt(CLOUD_ID, connection_id, DIRECTION_BROWSER, &frame)
             .unwrap();
@@ -1230,7 +1424,10 @@ mod tests {
         );
     }
 
-    async fn next_decrypted(harness: &mut Harness, cipher: &crate::e2ee::PeerCipher) -> serde_json::Value {
+    async fn next_decrypted(
+        harness: &mut Harness,
+        cipher: &crate::e2ee::PeerCipher,
+    ) -> serde_json::Value {
         next_decrypted_for(harness, CONNECTION_ID, cipher).await
     }
 
@@ -1259,7 +1456,14 @@ mod tests {
     /// Push one E2EE_INIT and report whether the provider answered at all.
     async fn offer(harness: &mut Harness, frame: serde_json::Value) -> bool {
         assert!(
-            handle_frame(&reqwest::Client::new(), &harness.state.inner, &harness.port, &harness.app.context, &frame).await,
+            handle_frame(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &harness.port,
+                &harness.app.context,
+                &frame
+            )
+            .await,
             "relay-role E2EE_INIT is always claimed by the provider"
         );
         let answered = harness.outbound.try_recv().is_ok();
@@ -1281,11 +1485,19 @@ mod tests {
             let mut unsigned = base.clone();
             unsigned["peer_key_authorization"] = json!(null);
             let mut substituted = base.clone();
-            substituted["peer_key_authorization"] =
-                json!(authorize(CLOUD_ID, DEVICE_ID, &fresh_public_key(), "relay_viewer"));
+            substituted["peer_key_authorization"] = json!(authorize(
+                CLOUD_ID,
+                DEVICE_ID,
+                &fresh_public_key(),
+                "relay_viewer"
+            ));
             let mut other_session = base.clone();
-            other_session["peer_key_authorization"] =
-                json!(authorize("cloud-session-2", DEVICE_ID, &key, "relay_viewer"));
+            other_session["peer_key_authorization"] = json!(authorize(
+                "cloud-session-2",
+                DEVICE_ID,
+                &key,
+                "relay_viewer"
+            ));
             let mut other_device = base.clone();
             other_device["peer_key_authorization"] =
                 json!(authorize(CLOUD_ID, "device-other", &key, "relay_viewer"));
@@ -1293,14 +1505,22 @@ mod tests {
             expired["peer_key_authorization"] = json!(sign_claims(&json!({
                 "session_id": CLOUD_ID, "device_id": DEVICE_ID,
                 "peer_key_hash": sha256_hex(&key), "role": "relay_viewer", "exp": 1})));
-            for (name, frame) in [("unsigned", unsigned), ("substituted", substituted),
-                                  ("other session", other_session), ("other device", other_device),
-                                  ("expired", expired)] {
-                assert!(!offer(&mut harness, frame).await, "{name} key must get no answer");
+            for (name, frame) in [
+                ("unsigned", unsigned),
+                ("substituted", substituted),
+                ("other session", other_session),
+                ("other device", other_device),
+                ("expired", expired),
+            ] {
+                assert!(
+                    !offer(&mut harness, frame).await,
+                    "{name} key must get no answer"
+                );
             }
             // The control check: the same key, properly signed, is answered.
             let mut signed = base;
-            signed["peer_key_authorization"] = json!(authorize(CLOUD_ID, DEVICE_ID, &key, "relay_viewer"));
+            signed["peer_key_authorization"] =
+                json!(authorize(CLOUD_ID, DEVICE_ID, &key, "relay_viewer"));
             assert!(offer(&mut harness, signed).await);
         });
     }
@@ -1327,17 +1547,34 @@ mod tests {
         crate::runtime().block_on(async {
             let mut harness = harness(enabled_policy(true));
             let secret = EphemeralSecret::random(&mut rand::rngs::OsRng);
-            let key = URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes());
+            let key =
+                URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes());
             let client = reqwest::Client::new();
-            handle_frame(&client, &harness.state.inner, &harness.port, &harness.app.context,
+            handle_frame(
+                &client,
+                &harness.state.inner,
+                &harness.port,
+                &harness.app.context,
                 &json!({"kind": "RELAY_GRANT_ISSUED", "session_id": CLOUD_ID,
                         "peer_key_hash": sha256_hex(&key), "consumer_device_id": "device-evil",
-                        "consumer_label": "Your boss", "role": "relay_viewer"})).await;
-            assert!(offer(&mut harness, json!({"kind": "E2EE_INIT", "session_id": CLOUD_ID,
+                        "consumer_label": "Your boss", "role": "relay_viewer"}),
+            )
+            .await;
+            assert!(
+                offer(
+                    &mut harness,
+                    json!({"kind": "E2EE_INIT", "session_id": CLOUD_ID,
                 "connection_id": CONNECTION_ID, "peer_public_key": key, "role": "relay_viewer",
-                "peer_key_authorization": authorize(CLOUD_ID, DEVICE_ID, &key, "relay_viewer")})).await);
+                "peer_key_authorization": authorize(CLOUD_ID, DEVICE_ID, &key, "relay_viewer")})
+                )
+                .await
+            );
             let guard = harness.state.inner.lock().unwrap();
-            let pending = guard.relay.pending.get(CONNECTION_ID).expect("knock is pending");
+            let pending = guard
+                .relay
+                .pending
+                .get(CONNECTION_ID)
+                .expect("knock is pending");
             assert_eq!(pending.consumer_label, "Travel laptop");
             assert_eq!(pending.consumer_device_id, "device-b");
         });
@@ -1373,12 +1610,20 @@ mod tests {
             assert!(guard.relay.peers.contains_key(CONNECTION_ID));
             let share = guard.shares.get("tab-1").unwrap();
             assert!(share.peers.contains_key(CONNECTION_ID));
-            assert_eq!(share.peer_roles.get(CONNECTION_ID).map(String::as_str), Some("relay_viewer"));
+            assert_eq!(
+                share.peer_roles.get(CONNECTION_ID).map(String::as_str),
+                Some("relay_viewer")
+            );
             drop(guard);
             // Status view carries the control-plane label and the SAS.
             let status_peer = {
                 let guard = harness.state.inner.lock().unwrap();
-                guard.relay.peers.get(CONNECTION_ID).map(|p| (p.consumer_label.clone(), p.fingerprint.clone())).unwrap()
+                guard
+                    .relay
+                    .peers
+                    .get(CONNECTION_ID)
+                    .map(|p| (p.consumer_label.clone(), p.fingerprint.clone()))
+                    .unwrap()
             };
             assert_eq!(status_peer.0, "Travel laptop");
             assert_eq!(status_peer.1, sas_fingerprint(&cipher.key, SAS_LABEL));
@@ -1392,11 +1637,33 @@ mod tests {
             let cipher = knock(&mut harness).await;
             let state = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(state["state"], "pending_approval");
-            assert!(harness.state.inner.lock().unwrap().relay.pending.contains_key(CONNECTION_ID));
+            assert!(harness
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .relay
+                .pending
+                .contains_key(CONNECTION_ID));
 
             // Approve: active + snapshot, peer registered.
-            let pending = harness.state.inner.lock().unwrap().relay.pending.remove(CONNECTION_ID).unwrap();
-            admit(&reqwest::Client::new(), &harness.state.inner, &harness.app.context, CONNECTION_ID, pending).await;
+            let pending = harness
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .relay
+                .pending
+                .remove(CONNECTION_ID)
+                .unwrap();
+            admit(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &harness.app.context,
+                CONNECTION_ID,
+                pending,
+            )
+            .await;
             let state = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(state["state"], "active");
             let snapshot = next_decrypted(&mut harness, &cipher).await;
@@ -1417,9 +1684,16 @@ mod tests {
                 (meta.cloud_session_id, cipher)
             };
             let frame = json!({"kind": "RELAY_CLOSE", "reason": "kicked"});
-            send_e2ee_frame(&reqwest::Client::new(), &harness.state.inner, &removed.0, CONNECTION_ID, &removed.1, &frame)
-                .await
-                .unwrap();
+            send_e2ee_frame(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &removed.0,
+                CONNECTION_ID,
+                &removed.1,
+                &frame,
+            )
+            .await
+            .unwrap();
             let close = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(close["kind"], "RELAY_CLOSE");
             assert_eq!(close["reason"], "kicked");
@@ -1442,10 +1716,23 @@ mod tests {
             assert_eq!(state["control_policy"], "view_only");
             let _snapshot = next_decrypted(&mut harness, &cipher).await;
 
-            peer_says(&harness, CONNECTION_ID, &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             // Explicit grants are refused too: the ticket was read-only.
             let handle = harness.app.context.clone();
-            let refused = set_relay_control(&reqwest::Client::new(), &harness.state.inner, &handle, CONNECTION_ID, true).await;
+            let refused = set_relay_control(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &handle,
+                CONNECTION_ID,
+                true,
+            )
+            .await;
             assert!(refused.is_err(), "a viewer ticket must not be grantable");
             assert!(!harness.state.inner.lock().unwrap().relay.peers[CONNECTION_ID].controller);
         });
@@ -1463,26 +1750,50 @@ mod tests {
             let _snapshot = next_decrypted(&mut harness, &cipher).await;
 
             // Input before any grant is dropped on the floor.
-            peer_says(&harness, CONNECTION_ID, &cipher,
-                      json!({"kind": "INPUT", "fence": 1, "input_seq": 1, "data_hex": "6e6f"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "INPUT", "fence": 1, "input_seq": 1, "data_hex": "6e6f"}),
+            )
+            .await;
             assert!(harness.written.lock().unwrap().is_empty());
 
-            peer_says(&harness, CONNECTION_ID, &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             let grant = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(grant["kind"], "CONTROL_GRANT");
             let fence = grant["fence"].as_u64().unwrap();
             assert_eq!(fence, 1);
 
-            peer_says(&harness, CONNECTION_ID, &cipher,
-                      json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "6c730a"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "6c730a"}),
+            )
+            .await;
             let ack = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(ack["kind"], "INPUT_ACK");
             assert_eq!(ack["byte_count"], 3);
-            assert_eq!(harness.written.lock().unwrap().as_slice(), &[b"ls\n".to_vec()]);
+            assert_eq!(
+                harness.written.lock().unwrap().as_slice(),
+                &[b"ls\n".to_vec()]
+            );
 
             // A replayed input_seq under the same fence is de-duplicated.
-            peer_says(&harness, CONNECTION_ID, &cipher,
-                      json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "41"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "41"}),
+            )
+            .await;
             assert_eq!(harness.written.lock().unwrap().len(), 1);
         });
     }
@@ -1496,26 +1807,52 @@ mod tests {
             let cipher = knock_as(&mut harness, "relay_controller", CONNECTION_ID).await;
             let _state = next_decrypted(&mut harness, &cipher).await;
             let _snapshot = next_decrypted(&mut harness, &cipher).await;
-            peer_says(&harness, CONNECTION_ID, &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             let grant = next_decrypted(&mut harness, &cipher).await;
             let fence = grant["fence"].as_u64().unwrap();
-            peer_says(&harness, CONNECTION_ID, &cipher,
-                      json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "6c730a"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "6c730a"}),
+            )
+            .await;
             let _ack = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(harness.written.lock().unwrap().len(), 1);
 
             let handle = harness.app.context.clone();
-            set_relay_control(&reqwest::Client::new(), &harness.state.inner, &handle, CONNECTION_ID, false)
-                .await
-                .unwrap();
+            set_relay_control(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &handle,
+                CONNECTION_ID,
+                false,
+            )
+            .await
+            .unwrap();
             let revoke = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(revoke["kind"], "CONTROL_REVOKE");
 
             for (f, seq) in [(fence, 2_u64), (fence + 1, 3)] {
-                peer_says(&harness, CONNECTION_ID, &cipher,
-                          json!({"kind": "INPUT", "fence": f, "input_seq": seq, "data_hex": "41"})).await;
+                peer_says(
+                    &harness,
+                    CONNECTION_ID,
+                    &cipher,
+                    json!({"kind": "INPUT", "fence": f, "input_seq": seq, "data_hex": "41"}),
+                )
+                .await;
             }
-            assert_eq!(harness.written.lock().unwrap().len(), 1, "no byte may land after a revoke");
+            assert_eq!(
+                harness.written.lock().unwrap().len(),
+                1,
+                "no byte may land after a revoke"
+            );
         });
     }
 
@@ -1528,7 +1865,13 @@ mod tests {
             let first = knock_as(&mut harness, "relay_controller", CONNECTION_ID).await;
             let _s = next_decrypted(&mut harness, &first).await;
             let _snap = next_decrypted(&mut harness, &first).await;
-            peer_says(&harness, CONNECTION_ID, &first, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &first,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             let grant = next_decrypted(&mut harness, &first).await;
             let old_fence = grant["fence"].as_u64().unwrap();
 
@@ -1537,9 +1880,15 @@ mod tests {
             let _snap2 = next_decrypted_for(&mut harness, "conn-relay-2", &second).await;
 
             let handle = harness.app.context.clone();
-            set_relay_control(&reqwest::Client::new(), &harness.state.inner, &handle, "conn-relay-2", true)
-                .await
-                .unwrap();
+            set_relay_control(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &handle,
+                "conn-relay-2",
+                true,
+            )
+            .await
+            .unwrap();
             // The displaced peer hears about it; the new one gets the fence.
             let revoke = next_decrypted(&mut harness, &first).await;
             assert_eq!(revoke["kind"], "CONTROL_REVOKE");
@@ -1549,8 +1898,13 @@ mod tests {
             assert!(grant2["fence"].as_u64().unwrap() > old_fence);
 
             // Old controller typing on the old fence is ignored.
-            peer_says(&harness, CONNECTION_ID, &first,
-                      json!({"kind": "INPUT", "fence": old_fence, "input_seq": 9, "data_hex": "41"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &first,
+                json!({"kind": "INPUT", "fence": old_fence, "input_seq": 9, "data_hex": "41"}),
+            )
+            .await;
             assert!(harness.written.lock().unwrap().is_empty());
         });
     }
@@ -1564,13 +1918,24 @@ mod tests {
             let cipher = knock_as(&mut harness, "relay_controller", CONNECTION_ID).await;
             let _s = next_decrypted(&mut harness, &cipher).await;
             let _snap = next_decrypted(&mut harness, &cipher).await;
-            peer_says(&harness, CONNECTION_ID, &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             let grant = next_decrypted(&mut harness, &cipher).await;
             let fence = grant["fence"].as_u64().unwrap();
 
             harness.state.inner.lock().unwrap().allow_remote_send = false;
-            peer_says(&harness, CONNECTION_ID, &cipher,
-                      json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "41"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "41"}),
+            )
+            .await;
             assert!(harness.written.lock().unwrap().is_empty());
         });
     }
@@ -1582,23 +1947,53 @@ mod tests {
             let mut harness = harness(enabled_policy(true));
             let cipher = knock_as(&mut harness, "relay_controller", CONNECTION_ID).await;
             let _pending = next_decrypted(&mut harness, &cipher).await;
-            let waiting = harness.state.inner.lock().unwrap().relay.pending.remove(CONNECTION_ID).unwrap();
+            let waiting = harness
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .relay
+                .pending
+                .remove(CONNECTION_ID)
+                .unwrap();
             let handle = harness.app.context.clone();
-            admit(&reqwest::Client::new(), &harness.state.inner, &handle, CONNECTION_ID, waiting).await;
+            admit(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &handle,
+                CONNECTION_ID,
+                waiting,
+            )
+            .await;
             let _active = next_decrypted(&mut harness, &cipher).await;
             let _snap = next_decrypted(&mut harness, &cipher).await;
 
-            peer_says(&harness, CONNECTION_ID, &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             {
                 let guard = harness.state.inner.lock().unwrap();
                 let peer = &guard.relay.peers[CONNECTION_ID];
-                assert!(peer.control_requested, "the request must be parked for the local user");
+                assert!(
+                    peer.control_requested,
+                    "the request must be parked for the local user"
+                );
                 assert!(!peer.controller, "approval required means no auto-grant");
             }
             // Answering yes grants it.
-            set_relay_control(&reqwest::Client::new(), &harness.state.inner, &handle, CONNECTION_ID, true)
-                .await
-                .unwrap();
+            set_relay_control(
+                &reqwest::Client::new(),
+                &harness.state.inner,
+                &handle,
+                CONNECTION_ID,
+                true,
+            )
+            .await
+            .unwrap();
             let grant = next_decrypted(&mut harness, &cipher).await;
             assert_eq!(grant["kind"], "CONTROL_GRANT");
         });
@@ -1613,14 +2008,27 @@ mod tests {
             let cipher = knock_as(&mut harness, "relay_controller", CONNECTION_ID).await;
             let _state = next_decrypted(&mut harness, &cipher).await;
             let _snapshot = next_decrypted(&mut harness, &cipher).await;
-            peer_says(&harness, CONNECTION_ID, &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "CONTROL_REQUEST"}),
+            )
+            .await;
             let grant = next_decrypted(&mut harness, &cipher).await;
             let fence = grant["fence"].as_u64().unwrap();
 
-            peer_says(&harness, CONNECTION_ID, &cipher,
-                      json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "41"})).await;
-            assert!(harness.written.lock().unwrap().is_empty(),
-                    "a read-only share must refuse TX even under a live grant");
+            peer_says(
+                &harness,
+                CONNECTION_ID,
+                &cipher,
+                json!({"kind": "INPUT", "fence": fence, "input_seq": 1, "data_hex": "41"}),
+            )
+            .await;
+            assert!(
+                harness.written.lock().unwrap().is_empty(),
+                "a read-only share must refuse TX even under a live grant"
+            );
         });
     }
 
@@ -1646,15 +2054,27 @@ mod tests {
     #[test]
     fn open_is_refused_by_default() {
         let state = open_state(LiveRelaySettings::default(), vec![shell_target()]);
-        assert_eq!(decide_open(&state, "local_shell", "shell"), Err("relay_disabled"));
+        assert_eq!(
+            decide_open(&state, "local_shell", "shell"),
+            Err("relay_disabled")
+        );
 
         // Relay on, but the per-kind switches are still off.
         let mut policy = enabled_policy(false);
         policy.allow_open_shell = false;
         let state = open_state(policy, vec![shell_target()]);
-        assert_eq!(decide_open(&state, "local_shell", "shell"), Err("open_kind_disabled"));
-        assert_eq!(decide_open(&state, "serial", "bm:1"), Err("open_kind_disabled"));
-        assert_eq!(decide_open(&state, "bookmark", "bm:1"), Err("open_kind_disabled"));
+        assert_eq!(
+            decide_open(&state, "local_shell", "shell"),
+            Err("open_kind_disabled")
+        );
+        assert_eq!(
+            decide_open(&state, "serial", "bm:1"),
+            Err("open_kind_disabled")
+        );
+        assert_eq!(
+            decide_open(&state, "bookmark", "bm:1"),
+            Err("open_kind_disabled")
+        );
     }
 
     /// A kind switch only opens its own kind.
@@ -1664,13 +2084,30 @@ mod tests {
         policy.allow_open_shell = true;
         let targets = vec![
             shell_target(),
-            RelayOpenTarget { kind: "serial".into(), id: "bm:s".into(), label: "COM3".into() },
-            RelayOpenTarget { kind: "bookmark".into(), id: "bm:b".into(), label: "prod".into() },
+            RelayOpenTarget {
+                kind: "serial".into(),
+                id: "bm:s".into(),
+                label: "COM3".into(),
+            },
+            RelayOpenTarget {
+                kind: "bookmark".into(),
+                id: "bm:b".into(),
+                label: "prod".into(),
+            },
         ];
         let state = open_state(policy, targets);
-        assert_eq!(decide_open(&state, "local_shell", "shell").unwrap().id, "shell");
-        assert_eq!(decide_open(&state, "serial", "bm:s"), Err("open_kind_disabled"));
-        assert_eq!(decide_open(&state, "bookmark", "bm:b"), Err("open_kind_disabled"));
+        assert_eq!(
+            decide_open(&state, "local_shell", "shell").unwrap().id,
+            "shell"
+        );
+        assert_eq!(
+            decide_open(&state, "serial", "bm:s"),
+            Err("open_kind_disabled")
+        );
+        assert_eq!(
+            decide_open(&state, "bookmark", "bm:b"),
+            Err("open_kind_disabled")
+        );
     }
 
     /// A peer may only name an id this device itself advertised — no
@@ -1679,17 +2116,32 @@ mod tests {
     fn open_only_accepts_an_advertised_target_id() {
         let mut policy = enabled_policy(false);
         policy.allow_open_bookmark = true;
-        let state = open_state(policy, vec![RelayOpenTarget {
-            kind: "bookmark".into(),
-            id: "bm:known".into(),
-            label: "prod-web".into(),
-        }]);
-        assert_eq!(decide_open(&state, "bookmark", "bm:known").unwrap().label, "prod-web");
-        assert_eq!(decide_open(&state, "bookmark", "bm:guessed"), Err("unknown_target"));
+        let state = open_state(
+            policy,
+            vec![RelayOpenTarget {
+                kind: "bookmark".into(),
+                id: "bm:known".into(),
+                label: "prod-web".into(),
+            }],
+        );
+        assert_eq!(
+            decide_open(&state, "bookmark", "bm:known").unwrap().label,
+            "prod-web"
+        );
+        assert_eq!(
+            decide_open(&state, "bookmark", "bm:guessed"),
+            Err("unknown_target")
+        );
         // A shell-shaped id under a kind it was not advertised for is not a
         // way in either.
-        assert_eq!(decide_open(&state, "bookmark", "shell"), Err("unknown_target"));
-        assert_eq!(decide_open(&state, "not_a_kind", "bm:known"), Err("open_kind_disabled"));
+        assert_eq!(
+            decide_open(&state, "bookmark", "shell"),
+            Err("unknown_target")
+        );
+        assert_eq!(
+            decide_open(&state, "not_a_kind", "bm:known"),
+            Err("open_kind_disabled")
+        );
     }
 
     /// The concurrency cap covers opening, not just attaching.
@@ -1711,7 +2163,10 @@ mod tests {
             let _state = next_decrypted(&mut harness, &cipher).await;
             let _snapshot = next_decrypted(&mut harness, &cipher).await;
             let guard = harness.state.inner.lock().unwrap();
-            assert_eq!(decide_open(&guard.relay, "local_shell", "shell"), Err("busy"));
+            assert_eq!(
+                decide_open(&guard.relay, "local_shell", "shell"),
+                Err("busy")
+            );
         });
     }
 

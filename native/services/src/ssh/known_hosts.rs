@@ -12,13 +12,13 @@
 //! - [`prompt_for_host_key_override`] which asks the user whether to trust a
 //!   newly-observed fingerprint when a mismatch is detected.
 
+use crate::ServiceContext;
 use russh::{client, ChannelOpenFailure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use crate::{ServiceContext};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -75,9 +75,8 @@ impl client::Handler for ClientHandler {
         server_public_key: &russh::keys::PublicKey,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
         let observed = self.observed_fingerprint.clone();
-        let (fingerprint, accepted) = super::auth::check_fingerprint(
-            server_public_key, self.expected_fingerprint.as_deref(),
-        );
+        let (fingerprint, accepted) =
+            super::auth::check_fingerprint(server_public_key, self.expected_fingerprint.as_deref());
 
         async move {
             if let Ok(mut guard) = observed.lock() {
@@ -328,7 +327,9 @@ async fn reset_known_hosts_at(path: &Path) -> Result<(), String> {
     write_known_hosts_at(path, &KnownHostsStore::default())
 }
 
-pub async fn ssh_list_known_hosts(app: ServiceContext) -> Result<Vec<TrustedSshHostKeyEntry>, String> {
+pub async fn ssh_list_known_hosts(
+    app: ServiceContext,
+) -> Result<Vec<TrustedSshHostKeyEntry>, String> {
     let known_hosts = load_known_hosts(&app).await?;
     let mut entries = Vec::new();
 
@@ -352,9 +353,15 @@ pub async fn ssh_list_known_hosts(app: ServiceContext) -> Result<Vec<TrustedSshH
     Ok(entries)
 }
 
-pub async fn ssh_delete_known_host(app: ServiceContext, host: String, port: u16) -> Result<(), String> {
+pub async fn ssh_delete_known_host(
+    app: ServiceContext,
+    host: String,
+    port: u16,
+) -> Result<(), String> {
     update_known_hosts(&app, |known_hosts| {
-        known_hosts.hosts.remove(&known_host_scope(host.trim(), port));
+        known_hosts
+            .hosts
+            .remove(&known_host_scope(host.trim(), port));
         Ok(())
     })
     .await
@@ -411,7 +418,9 @@ async fn connect_within(
     tcp_limit: Duration,
     handshake_limit: Duration,
 ) -> Result<(client::Handle<ClientHandler>, Option<String>), (String, Option<String>)> {
-    let stream = open_tcp(host, port, tcp_limit).await.map_err(|error| (error, None))?;
+    let stream = open_tcp(host, port, tcp_limit)
+        .await
+        .map_err(|error| (error, None))?;
     handshake_within(
         stream,
         expected_fingerprint,
@@ -583,7 +592,11 @@ mod tests {
         };
         assert!(error.contains("handshake"), "{error}");
         assert!(observed.is_none());
-        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     fn temp_store_path(name: &str) -> PathBuf {
@@ -603,7 +616,9 @@ mod tests {
                 let path = path.clone();
                 tokio::spawn(async move {
                     update_known_hosts_at(&path, |store| {
-                        store.hosts.insert(format!("host{index}:22"), format!("SHA256:{index}"));
+                        store
+                            .hosts
+                            .insert(format!("host{index}:22"), format!("SHA256:{index}"));
                         Ok(())
                     })
                     .await
@@ -624,18 +639,29 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{\"hosts\": {\"a:22\": \"SHA256:x\"").unwrap();
 
-        let error = load_known_hosts_at(&path).await.err().expect("a damaged file must not load");
+        let error = load_known_hosts_at(&path)
+            .await
+            .err()
+            .expect("a damaged file must not load");
         assert!(error.contains("Reset"), "{error}");
-        assert!(update_known_hosts_at(&path, |_| Ok(())).await.is_err(), "nothing may overwrite it silently");
+        assert!(
+            update_known_hosts_at(&path, |_| Ok(())).await.is_err(),
+            "nothing may overwrite it silently"
+        );
 
         reset_known_hosts_at(&path).await.unwrap();
         assert!(load_known_hosts_at(&path).await.unwrap().hosts.is_empty());
         let mut backup = path.as_os_str().to_owned();
         backup.push(".corrupt");
-        assert!(PathBuf::from(backup).exists(), "the damaged file is kept for inspection");
+        assert!(
+            PathBuf::from(backup).exists(),
+            "the damaged file is kept for inspection"
+        );
 
         update_known_hosts_at(&path, |store| {
-            store.hosts.insert("b:22".to_string(), "SHA256:y".to_string());
+            store
+                .hosts
+                .insert("b:22".to_string(), "SHA256:y".to_string());
             Ok(())
         })
         .await
@@ -654,7 +680,9 @@ mod tests {
     async fn ssh_transport_disables_nagle() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let stream = open_tcp("127.0.0.1", port, Duration::from_secs(2)).await.unwrap();
+        let stream = open_tcp("127.0.0.1", port, Duration::from_secs(2))
+            .await
+            .unwrap();
         assert!(stream.nodelay().unwrap());
     }
 
@@ -663,7 +691,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let error = open_tcp("127.0.0.1", port, Duration::from_secs(2)).await.unwrap_err();
+        let error = open_tcp("127.0.0.1", port, Duration::from_secs(2))
+            .await
+            .unwrap_err();
         assert!(error.starts_with("Connection error: "), "{error}");
     }
 }

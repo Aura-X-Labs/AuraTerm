@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use russh::{client, keys::PrivateKey, Disconnect, MethodKind};
 use crate::ServiceContext;
+use russh::{client, keys::PrivateKey, Disconnect, MethodKind};
 
 use super::{forwarding, known_hosts, AgentAuthError, JumpHostConfig, SharedSshHandle};
 use crate::connection_test::{

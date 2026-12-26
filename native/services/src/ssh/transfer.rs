@@ -19,11 +19,11 @@
 //!   - `ssh_download_file`
 //!   - `ssh_cancel_transfer`
 
+use crate::{ServiceContext, State};
 use russh::client;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use std::path::{Path, PathBuf};
-use crate::{ServiceContext, State};
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, SeekFrom};
 
@@ -135,7 +135,11 @@ pub(super) fn unique_local_path(dir: &Path, file_name: &str) -> PathBuf {
 /// on Windows `C:x` is a drive-relative path that `PathBuf::join` would let
 /// escape the download directory.
 pub(super) fn file_name_from_remote_path(path: &str) -> Result<String, String> {
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    let name = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
     if name.is_empty() || name == "." || name == ".." {
         return Err(format!("Invalid remote path: {path}"));
     }
@@ -170,7 +174,12 @@ pub(super) fn sanitize_local_file_name(name: &str, windows: bool) -> String {
 
     if windows {
         safe.truncate(safe.trim_end_matches(['.', ' ']).len());
-        let stem = safe.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        let stem = safe
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
         if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
             safe.insert(0, '_');
         }
@@ -240,7 +249,13 @@ impl TransferReporter {
         }
     }
 
-    fn emit(&self, status: SshTransferStatus, transferred_bytes: u64, total_bytes: Option<u64>, message: Option<String>) {
+    fn emit(
+        &self,
+        status: SshTransferStatus,
+        transferred_bytes: u64,
+        total_bytes: Option<u64>,
+        message: Option<String>,
+    ) {
         let Some(app) = &self.app else { return };
         let _ = app.emit(
             SSH_TRANSFER_PROGRESS_EVENT,
@@ -252,7 +267,10 @@ impl TransferReporter {
                 mode: self.mode,
                 file_name: self.file_name.clone(),
                 remote_path: self.remote_path.clone(),
-                local_path: self.local_path.as_ref().map(|value| value.to_string_lossy().into_owned()),
+                local_path: self
+                    .local_path
+                    .as_ref()
+                    .map(|value| value.to_string_lossy().into_owned()),
                 transferred_bytes,
                 total_bytes,
                 message,
@@ -267,13 +285,21 @@ impl TransferReporter {
     /// Report progress at most every [`TRANSFER_PROGRESS_EMIT_STEP`] bytes.
     fn progress(&mut self, transferred_bytes: u64) {
         if transferred_bytes == 0
-            || self.total_bytes.is_some_and(|total| transferred_bytes >= total)
-            || transferred_bytes.saturating_sub(self.last_reported_bytes) < TRANSFER_PROGRESS_EMIT_STEP
+            || self
+                .total_bytes
+                .is_some_and(|total| transferred_bytes >= total)
+            || transferred_bytes.saturating_sub(self.last_reported_bytes)
+                < TRANSFER_PROGRESS_EMIT_STEP
         {
             return;
         }
         self.last_reported_bytes = transferred_bytes;
-        self.emit(SshTransferStatus::Progress, transferred_bytes, self.total_bytes, None);
+        self.emit(
+            SshTransferStatus::Progress,
+            transferred_bytes,
+            self.total_bytes,
+            None,
+        );
     }
 
     fn completed(&self, transferred_bytes: u64) {
@@ -282,8 +308,17 @@ impl TransferReporter {
     }
 
     fn ended(&self, error: &str, cancelled: bool) {
-        let status = if cancelled { SshTransferStatus::Cancelled } else { SshTransferStatus::Failed };
-        self.emit(status, self.last_reported_bytes, self.total_bytes, Some(error.to_string()));
+        let status = if cancelled {
+            SshTransferStatus::Cancelled
+        } else {
+            SshTransferStatus::Failed
+        };
+        self.emit(
+            status,
+            self.last_reported_bytes,
+            self.total_bytes,
+            Some(error.to_string()),
+        );
     }
 }
 
@@ -305,12 +340,19 @@ impl TransferRegistration {
                 transfers.insert(transfer_id.to_string(), token.clone());
             }
         }
-        Self { state: state.clone(), transfer_id: transfer_id.map(str::to_string), token }
+        Self {
+            state: state.clone(),
+            transfer_id: transfer_id.map(str::to_string),
+            token,
+        }
     }
 
     /// Run `transfer` until it finishes or the transfer is cancelled; a
     /// cancel drops it mid-flight, closing its SFTP handle or SCP channel.
-    async fn run<T>(&self, transfer: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    async fn run<T>(
+        &self,
+        transfer: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
         tokio::select! {
             biased;
             _ = self.token.cancelled() => Err(TRANSFER_CANCELLED.to_string()),
@@ -337,7 +379,10 @@ impl Drop for TransferRegistration {
 /// transfer's own command then fails with [`TRANSFER_CANCELLED`] and emits a
 /// `cancelled` status. Unknown ids (already finished) are not an error.
 #[crate::command]
-pub async fn ssh_cancel_transfer(state: State<'_, SshState>, transfer_id: String) -> Result<(), String> {
+pub async fn ssh_cancel_transfer(
+    state: State<'_, SshState>,
+    transfer_id: String,
+) -> Result<(), String> {
     let token = state
         .transfers
         .lock()
@@ -496,24 +541,23 @@ async fn scp_download_to_path(
         .await
         .map_err(|error| format!("Failed to flush SCP request: {error}"))?;
 
-    let header = loop {
-        let line = read_scp_line(&mut stream).await?;
-        if let Some(rest) = line.strip_prefix('T') {
-            let _ = rest;
-            stream
-                .get_mut()
-                .write_all(&[0])
-                .await
-                .map_err(|error| format!("Failed to acknowledge SCP time header: {error}"))?;
-            stream
-                .get_mut()
-                .flush()
-                .await
-                .map_err(|error| format!("Failed to flush SCP time acknowledgement: {error}"))?;
-            continue;
-        }
-        break line;
-    };
+    let header =
+        loop {
+            let line = read_scp_line(&mut stream).await?;
+            if let Some(rest) = line.strip_prefix('T') {
+                let _ = rest;
+                stream
+                    .get_mut()
+                    .write_all(&[0])
+                    .await
+                    .map_err(|error| format!("Failed to acknowledge SCP time header: {error}"))?;
+                stream.get_mut().flush().await.map_err(|error| {
+                    format!("Failed to flush SCP time acknowledgement: {error}")
+                })?;
+                continue;
+            }
+            break line;
+        };
 
     if header.starts_with('D') {
         return Err("SCP directory download is not supported in the current UI".to_string());
@@ -802,12 +846,18 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<RawSftpSession, String>>,
 {
-    let target = sftp.canonicalize(path.to_string()).await.unwrap_or_else(|_| path.to_string());
+    let target = sftp
+        .canonicalize(path.to_string())
+        .await
+        .unwrap_or_else(|_| path.to_string());
     let existing = sftp.metadata(target.clone()).await.ok();
     let directory = remote_parent_path(&target).unwrap_or_else(|| ".".to_string());
     let name = target.rsplit('/').next().unwrap_or("file");
     let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let temp = join_remote_path(&directory, &format!(".{name}.auraterm-{}.tmp", &suffix[..12]));
+    let temp = join_remote_path(
+        &directory,
+        &format!(".{name}.auraterm-{}.tmp", &suffix[..12]),
+    );
 
     match write_temp_copy(sftp, &temp, existing.as_ref(), content).await {
         Ok(true) => {}
@@ -862,7 +912,9 @@ async fn write_temp_copy(
         .await
         .map_err(|error| format!("Failed to finalize remote file: {error}"))?;
 
-    let Some(existing) = existing else { return Ok(true) };
+    let Some(existing) = existing else {
+        return Ok(true);
+    };
     if let Some(mode) = existing.permissions {
         let mut attributes = FileAttributes::empty();
         attributes.permissions = Some(mode & 0o7777);
@@ -879,7 +931,11 @@ async fn write_temp_copy(
             let mut attributes = FileAttributes::empty();
             attributes.uid = Some(uid);
             attributes.gid = Some(gid);
-            if sftp.set_metadata(temp.to_string(), attributes).await.is_err() {
+            if sftp
+                .set_metadata(temp.to_string(), attributes)
+                .await
+                .is_err()
+            {
                 return Ok(false);
             }
         }
@@ -909,13 +965,20 @@ async fn posix_rename(
     // Dropping `raw` afterwards ends its session and channel.
     match raw.extended(POSIX_RENAME, data).await {
         Ok(Packet::Status(status)) if status.status_code == StatusCode::Ok => Ok(true),
-        Ok(Packet::Status(status)) => Err(format!("Failed to replace remote file: {}", status.error_message)),
+        Ok(Packet::Status(status)) => Err(format!(
+            "Failed to replace remote file: {}",
+            status.error_message
+        )),
         Ok(_) => Err("Failed to replace remote file: unexpected SFTP reply".to_string()),
         Err(error) => Err(format!("Failed to replace remote file: {error}")),
     }
 }
 
-async fn write_remote_file_in_place(sftp: &SftpSession, path: &str, content: &[u8]) -> Result<(), String> {
+async fn write_remote_file_in_place(
+    sftp: &SftpSession,
+    path: &str,
+    content: &[u8],
+) -> Result<(), String> {
     let mut remote_file = sftp
         .create(path.to_string())
         .await
@@ -1024,16 +1087,25 @@ async fn upload_local_file(
         SshTransferMode::Sftp => {
             let sftp = open_sftp_session(state, id).await?;
             let resume_offset = if resume {
-                sftp.metadata(remote_path.to_string()).await.map(|metadata| metadata.len()).unwrap_or(0)
+                sftp.metadata(remote_path.to_string())
+                    .await
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0)
             } else {
                 0
             };
             if resume_offset > total_bytes {
-                return Err("Remote file is larger than the local upload; disable resume to overwrite it".to_string());
+                return Err(
+                    "Remote file is larger than the local upload; disable resume to overwrite it"
+                        .to_string(),
+                );
             }
             let mut remote_file = if resume_offset > 0 {
                 let mut file = sftp
-                    .open_with_flags(remote_path.to_string(), OpenFlags::CREATE | OpenFlags::WRITE)
+                    .open_with_flags(
+                        remote_path.to_string(),
+                        OpenFlags::CREATE | OpenFlags::WRITE,
+                    )
                     .await
                     .map_err(|error| format!("Failed to resume remote file: {error}"))?;
                 file.seek(SeekFrom::Start(resume_offset))
@@ -1075,7 +1147,16 @@ async fn upload_local_file(
             Ok(transferred_bytes)
         }
         SshTransferMode::Scp => {
-            scp_upload(state, id, remote_dir, file_name, &mut local_file, total_bytes, reporter).await?;
+            scp_upload(
+                state,
+                id,
+                remote_dir,
+                file_name,
+                &mut local_file,
+                total_bytes,
+                reporter,
+            )
+            .await?;
             Ok(total_bytes)
         }
     }
@@ -1167,7 +1248,10 @@ async fn download_remote_file(
                 .await
                 .map_err(|error| format!("Failed to open remote file: {error}"))?;
             let resume_offset = if resume {
-                fs::metadata(destination_path).await.map(|metadata| metadata.len()).unwrap_or(0)
+                fs::metadata(destination_path)
+                    .await
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0)
             } else {
                 0
             };
@@ -1175,7 +1259,8 @@ async fn download_remote_file(
                 return Err("Local file is larger than the remote download; disable resume to create a new copy".to_string());
             }
             if resume_offset > 0 {
-                remote_file.seek(SeekFrom::Start(resume_offset))
+                remote_file
+                    .seek(SeekFrom::Start(resume_offset))
                     .await
                     .map_err(|error| format!("Failed to seek remote file: {error}"))?;
             }
@@ -1216,7 +1301,15 @@ async fn download_remote_file(
             if resume {
                 return Err("Resume is available for SFTP transfers only".to_string());
             }
-            scp_download_to_path(state, id, remote_path, destination_path, total_bytes, reporter).await
+            scp_download_to_path(
+                state,
+                id,
+                remote_path,
+                destination_path,
+                total_bytes,
+                reporter,
+            )
+            .await
         }
     }
 }
@@ -1262,7 +1355,8 @@ mod tests {
             return;
         };
         let sftp = SftpSession::new(stream).await.unwrap();
-        let dir = std::env::temp_dir().join(format!("auraterm-quick-edit-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("auraterm-quick-edit-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("app.conf");
         let link = dir.join("current.conf");
@@ -1273,7 +1367,11 @@ mod tests {
 
         write_remote_file_atomically(
             &sftp,
-            || async { local_sftp_stream().map(RawSftpSession::new).ok_or_else(|| "no sftp-server".to_string()) },
+            || async {
+                local_sftp_stream()
+                    .map(RawSftpSession::new)
+                    .ok_or_else(|| "no sftp-server".to_string())
+            },
             link.to_str().unwrap(),
             b"short\n",
         )
@@ -1282,9 +1380,19 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "short\n");
         let metadata = std::fs::metadata(&file).unwrap();
-        assert_ne!(metadata.ino(), original_inode, "replaced by rename, not rewritten in place");
+        assert_ne!(
+            metadata.ino(),
+            original_inode,
+            "replaced by rename, not rewritten in place"
+        );
         assert_eq!(metadata.permissions().mode() & 0o7777, 0o640, "mode kept");
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link stays a link"
+        );
         let leftovers = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|entry| entry.ok())
@@ -1298,7 +1406,13 @@ mod tests {
     async fn a_cancelled_transfer_stops_and_leaves_the_registry() {
         let state = SshState::default();
         let registration = TransferRegistration::new(&state, Some("t1"));
-        let token = state.transfers.lock().unwrap().get("t1").cloned().expect("registered");
+        let token = state
+            .transfers
+            .lock()
+            .unwrap()
+            .get("t1")
+            .cloned()
+            .expect("registered");
 
         let canceller = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1388,16 +1502,21 @@ mod tests {
         let mut client = super::super::test_support::connect(address).await;
         assert!(client.authenticate_none("test").await.unwrap().success());
         let state = SshState::default();
-        state.upsert_session("tab", |s| s.handle = Some(Arc::new(client))).await;
+        state
+            .upsert_session("tab", |s| s.handle = Some(Arc::new(client)))
+            .await;
 
         let dir = std::env::temp_dir().join(format!("auraterm-upload-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("payload.bin");
         // Several chunks plus a remainder.
-        let content: Vec<u8> = (0..(TRANSFER_CHUNK_SIZE * 3 + 123)).map(|index| (index % 251) as u8).collect();
+        let content: Vec<u8> = (0..(TRANSFER_CHUNK_SIZE * 3 + 123))
+            .map(|index| (index % 251) as u8)
+            .collect();
         std::fs::write(&path, &content).unwrap();
 
-        let mut reporter = TransferReporter::silent(SshTransferDirection::Upload, SshTransferMode::Scp);
+        let mut reporter =
+            TransferReporter::silent(SshTransferDirection::Upload, SshTransferMode::Scp);
         let sent = upload_local_file(
             &state,
             "tab",
@@ -1413,10 +1532,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(sent, content.len() as u64);
-        assert_eq!(sink.header.lock().unwrap().as_deref(), Some(format!("C0644 {} payload.bin", content.len()).as_str()));
+        assert_eq!(
+            sink.header.lock().unwrap().as_deref(),
+            Some(format!("C0644 {} payload.bin", content.len()).as_str())
+        );
         let received = sink.received.lock().unwrap().clone();
         assert_eq!(&received[..content.len()], &content[..]);
-        assert_eq!(received[content.len()..], [0u8], "terminated with the SCP end marker");
+        assert_eq!(
+            received[content.len()..],
+            [0u8],
+            "terminated with the SCP end marker"
+        );
         assert_eq!(reporter.total_bytes, Some(content.len() as u64));
 
         server.abort();
@@ -1425,7 +1551,10 @@ mod tests {
 
     #[test]
     fn remote_names_are_split_on_slashes_only() {
-        assert_eq!(file_name_from_remote_path("/var/log/syslog").unwrap(), "syslog");
+        assert_eq!(
+            file_name_from_remote_path("/var/log/syslog").unwrap(),
+            "syslog"
+        );
         assert_eq!(file_name_from_remote_path("/var/log/").unwrap(), "log");
         assert_eq!(file_name_from_remote_path("relative").unwrap(), "relative");
         for bad in ["", "/", "/tmp/..", "/tmp/.", "//"] {

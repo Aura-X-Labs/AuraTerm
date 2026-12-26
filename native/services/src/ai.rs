@@ -10,6 +10,7 @@
 //! the credential store: that store rides along with encrypted cloud sync and
 //! backup export, and the AI key must never leave this machine.
 
+use crate::{ServiceContext, State};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,7 +18,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use crate::{ServiceContext, State};
 use zeroize::Zeroizing;
 
 use crate::encryption;
@@ -63,36 +63,45 @@ fn emit_stream_event(app: &ServiceContext, event: AiStreamEvent) {
 }
 
 fn emit_delta(app: &ServiceContext, request_id: &str, text: String) {
-    emit_stream_event(app, AiStreamEvent {
-        request_id: request_id.to_string(),
-        kind: "delta",
-        text: Some(text),
-        message: None,
-        input_tokens: None,
-        output_tokens: None,
-    });
+    emit_stream_event(
+        app,
+        AiStreamEvent {
+            request_id: request_id.to_string(),
+            kind: "delta",
+            text: Some(text),
+            message: None,
+            input_tokens: None,
+            output_tokens: None,
+        },
+    );
 }
 
 fn emit_done(app: &ServiceContext, request_id: &str, usage: &StreamUsage) {
-    emit_stream_event(app, AiStreamEvent {
-        request_id: request_id.to_string(),
-        kind: "done",
-        text: None,
-        message: None,
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-    });
+    emit_stream_event(
+        app,
+        AiStreamEvent {
+            request_id: request_id.to_string(),
+            kind: "done",
+            text: None,
+            message: None,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+        },
+    );
 }
 
 fn emit_error(app: &ServiceContext, request_id: &str, message: String) {
-    emit_stream_event(app, AiStreamEvent {
-        request_id: request_id.to_string(),
-        kind: "error",
-        text: None,
-        message: Some(message),
-        input_tokens: None,
-        output_tokens: None,
-    });
+    emit_stream_event(
+        app,
+        AiStreamEvent {
+            request_id: request_id.to_string(),
+            kind: "error",
+            text: None,
+            message: Some(message),
+            input_tokens: None,
+            output_tokens: None,
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -128,18 +137,31 @@ impl Drop for StoredApiKey {
 /// Whether `host` (as `Url::host_str` gives it) is this machine, where plain
 /// `http://` never crosses a network.
 fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The base URL requests for `config` go to, normalised. Rejects anything
 /// but `https://` — plain `http://` would send the key in the clear — except
 /// for a server on this machine (Ollama, LM Studio).
 fn effective_base(config: &AiConfig) -> Result<reqwest::Url, String> {
-    let raw = config.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let raw = config
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let raw = match config.provider.as_str() {
         "anthropic" => raw.unwrap_or(DEFAULT_ANTHROPIC_BASE),
-        "openai-compatible" => raw.ok_or_else(|| "Base URL is required for OpenAI-compatible providers".to_string())?,
+        "openai-compatible" => {
+            raw.ok_or_else(|| "Base URL is required for OpenAI-compatible providers".to_string())?
+        }
         other => return Err(format!("Unknown AI provider: {}", other)),
     };
     let url = reqwest::Url::parse(raw).map_err(|e| format!("Invalid AI base URL: {}", e))?;
@@ -162,7 +184,11 @@ fn base_str(base: &reqwest::Url) -> &str {
 
 /// What a stored key is bound to: provider and normalised endpoint.
 fn endpoint_binding(config: &AiConfig) -> Result<String, String> {
-    Ok(format!("{} {}", config.provider, base_str(&effective_base(config)?)))
+    Ok(format!(
+        "{} {}",
+        config.provider,
+        base_str(&effective_base(config)?)
+    ))
 }
 
 fn read_stored_key(app: &ServiceContext) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
@@ -172,7 +198,9 @@ fn read_stored_key(app: &ServiceContext) -> Result<Option<Zeroizing<Vec<u8>>>, S
     }
     let encrypted = fs::read(&path).map_err(|e| format!("Failed to read AI API key: {}", e))?;
     let key = encryption::load_or_create_local_key(app)?;
-    Ok(Some(Zeroizing::new(encryption::decrypt_data(&encrypted, &key)?)))
+    Ok(Some(Zeroizing::new(encryption::decrypt_data(
+        &encrypted, &key,
+    )?)))
 }
 
 fn write_stored_key(app: &ServiceContext, stored: &StoredApiKey) -> Result<(), String> {
@@ -183,21 +211,35 @@ fn write_stored_key(app: &ServiceContext, stored: &StoredApiKey) -> Result<(), S
     let plaintext = Zeroizing::new(serde_json::to_vec(stored).map_err(|e| e.to_string())?);
     let key = encryption::load_or_create_local_key(app)?;
     let encrypted = encryption::encrypt_data(&plaintext, &key)?;
-    crate::util::write_private_atomic(&path, &encrypted).map_err(|e| format!("Failed to write AI API key: {}", e))
+    crate::util::write_private_atomic(&path, &encrypted)
+        .map_err(|e| format!("Failed to write AI API key: {}", e))
 }
 
 /// Decode the stored file. Builds before the binding stored the bare key; such
 /// a key is bound to `legacy_binding` (the endpoint in use when it is first
 /// read) and rewritten, so it keeps working where it was entered.
-fn decode_stored_key(plaintext: &[u8], legacy_binding: impl FnOnce() -> Result<String, String>) -> Result<(StoredApiKey, bool), String> {
+fn decode_stored_key(
+    plaintext: &[u8],
+    legacy_binding: impl FnOnce() -> Result<String, String>,
+) -> Result<(StoredApiKey, bool), String> {
     if let Ok(stored) = serde_json::from_slice::<StoredApiKey>(plaintext) {
         return Ok((stored, false));
     }
-    let key = std::str::from_utf8(plaintext).map_err(|_| "Stored AI API key is corrupt".to_string())?;
-    Ok((StoredApiKey { endpoint: legacy_binding()?, key: key.to_string() }, true))
+    let key =
+        std::str::from_utf8(plaintext).map_err(|_| "Stored AI API key is corrupt".to_string())?;
+    Ok((
+        StoredApiKey {
+            endpoint: legacy_binding()?,
+            key: key.to_string(),
+        },
+        true,
+    ))
 }
 
-fn load_stored_key(app: &ServiceContext, current: &AiConfig) -> Result<Option<StoredApiKey>, String> {
+fn load_stored_key(
+    app: &ServiceContext,
+    current: &AiConfig,
+) -> Result<Option<StoredApiKey>, String> {
     let Some(plaintext) = read_stored_key(app)? else {
         return Ok(None);
     };
@@ -218,7 +260,10 @@ pub(crate) fn bind_legacy_api_key(app: &ServiceContext, current: &AiConfig) {
 
 /// The key for a request to `config`'s endpoint — only if it was entered for
 /// exactly that endpoint.
-fn api_key_for(stored: Option<StoredApiKey>, config: &AiConfig) -> Result<Zeroizing<String>, String> {
+fn api_key_for(
+    stored: Option<StoredApiKey>,
+    config: &AiConfig,
+) -> Result<Zeroizing<String>, String> {
     let wanted = endpoint_binding(config)?;
     let Some(stored) = stored else {
         return Err("AI API key is not configured".to_string());
@@ -238,7 +283,11 @@ fn load_api_key(app: &ServiceContext, config: &AiConfig) -> Result<Zeroizing<Str
 
 /// The AI config a key command is about: the provider / base URL the
 /// Settings dialog currently shows when given, else the saved one.
-fn config_for(app: &ServiceContext, provider: Option<String>, base_url: Option<String>) -> Result<AiConfig, String> {
+fn config_for(
+    app: &ServiceContext,
+    provider: Option<String>,
+    base_url: Option<String>,
+) -> Result<AiConfig, String> {
     let mut config = settings::get_settings(app.clone())?.ai_config;
     if let Some(provider) = provider {
         config.provider = provider;
@@ -250,14 +299,25 @@ fn config_for(app: &ServiceContext, provider: Option<String>, base_url: Option<S
 /// Store `api_key` for the given provider / base URL (the saved ones when
 /// omitted). It is only ever sent there.
 #[crate::command]
-pub fn ai_set_api_key(app: ServiceContext, api_key: String, provider: Option<String>, base_url: Option<String>) -> Result<(), String> {
+pub fn ai_set_api_key(
+    app: ServiceContext,
+    api_key: String,
+    provider: Option<String>,
+    base_url: Option<String>,
+) -> Result<(), String> {
     let api_key = Zeroizing::new(api_key);
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         return Err("API key must not be empty".to_string());
     }
     let config = config_for(&app, provider, base_url)?;
-    write_stored_key(&app, &StoredApiKey { endpoint: endpoint_binding(&config)?, key: trimmed.to_string() })
+    write_stored_key(
+        &app,
+        &StoredApiKey {
+            endpoint: endpoint_binding(&config)?,
+            key: trimmed.to_string(),
+        },
+    )
 }
 
 #[crate::command]
@@ -272,11 +332,17 @@ pub fn ai_clear_api_key(app: ServiceContext) -> Result<(), String> {
 /// Whether a key usable with the given (or saved) provider / base URL is
 /// stored. A key entered for another endpoint does not count: the user has to
 /// enter one for this endpoint.
-pub fn ai_has_api_key(app: ServiceContext, provider: Option<String>, base_url: Option<String>) -> bool {
+pub fn ai_has_api_key(
+    app: ServiceContext,
+    provider: Option<String>,
+    base_url: Option<String>,
+) -> bool {
     let Ok(config) = config_for(&app, provider, base_url) else {
         return false;
     };
-    let saved = settings::get_settings(app.clone()).map(|s| s.ai_config).unwrap_or(config.clone());
+    let saved = settings::get_settings(app.clone())
+        .map(|s| s.ai_config)
+        .unwrap_or(config.clone());
     load_stored_key(&app, &saved).is_ok_and(|stored| api_key_for(stored, &config).is_ok())
 }
 
@@ -335,7 +401,11 @@ fn build_stream_request(
             if let Some(system) = system.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 all_messages.push(json!({"role": "system", "content": system}));
             }
-            all_messages.extend(messages.iter().map(|m| json!({"role": m.role, "content": m.content})));
+            all_messages.extend(
+                messages
+                    .iter()
+                    .map(|m| json!({"role": m.role, "content": m.content})),
+            );
             let body = json!({
                 "model": config.model,
                 "max_tokens": max_tokens,
@@ -377,12 +447,10 @@ fn parse_anthropic_data(payload: &str, usage: &mut StreamUsage) -> SseAction {
         return SseAction::Ignore;
     };
     match value["type"].as_str() {
-        Some("content_block_delta") => {
-            match value["delta"]["text"].as_str() {
-                Some(text) if !text.is_empty() => SseAction::Delta(text.to_string()),
-                _ => SseAction::Ignore,
-            }
-        }
+        Some("content_block_delta") => match value["delta"]["text"].as_str() {
+            Some(text) if !text.is_empty() => SseAction::Delta(text.to_string()),
+            _ => SseAction::Ignore,
+        },
         Some("message_start") => {
             usage.input_tokens = value["message"]["usage"]["input_tokens"].as_u64();
             SseAction::Ignore
@@ -395,7 +463,10 @@ fn parse_anthropic_data(payload: &str, usage: &mut StreamUsage) -> SseAction {
         }
         Some("message_stop") => SseAction::Done,
         Some("error") => SseAction::Error(
-            value["error"]["message"].as_str().unwrap_or("Provider stream error").to_string(),
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or("Provider stream error")
+                .to_string(),
         ),
         _ => SseAction::Ignore,
     }
@@ -413,8 +484,12 @@ fn parse_openai_data(payload: &str, usage: &mut StreamUsage) -> SseAction {
     }
     // Some providers (e.g. DeepSeek) attach usage to the final chunk.
     if value["usage"].is_object() {
-        usage.input_tokens = value["usage"]["prompt_tokens"].as_u64().or(usage.input_tokens);
-        usage.output_tokens = value["usage"]["completion_tokens"].as_u64().or(usage.output_tokens);
+        usage.input_tokens = value["usage"]["prompt_tokens"]
+            .as_u64()
+            .or(usage.input_tokens);
+        usage.output_tokens = value["usage"]["completion_tokens"]
+            .as_u64()
+            .or(usage.output_tokens);
     }
     match value["choices"][0]["delta"]["content"].as_str() {
         Some(text) if !text.is_empty() => SseAction::Delta(text.to_string()),
@@ -486,7 +561,9 @@ async fn consume_stream(
         while let Some(newline) = buffer.find('\n') {
             let line: String = buffer.drain(..=newline).collect();
             let line = line.trim_end_matches(['\n', '\r']);
-            let Some(payload) = line.strip_prefix("data:") else { continue };
+            let Some(payload) = line.strip_prefix("data:") else {
+                continue;
+            };
             let payload = payload.trim();
             if payload.is_empty() {
                 continue;
@@ -524,7 +601,8 @@ async fn run_chat(
     let config = settings::get_settings(app.clone())?.ai_config;
     let api_key = load_api_key(&app, &config)?;
     let client = http_client()?;
-    let (request, dialect) = build_stream_request(&client, &config, &api_key, &system, &messages, true)?;
+    let (request, dialect) =
+        build_stream_request(&client, &config, &api_key, &system, &messages, true)?;
 
     let response = request
         .send()
@@ -544,7 +622,9 @@ async fn run_chat(
 /// cannot collide with an event name or another request still running.
 fn valid_request_id(request_id: &str) -> bool {
     (1..=64).contains(&request_id.len())
-        && request_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// Start a streaming chat request. Returns the request id immediately; the
@@ -580,13 +660,8 @@ pub fn ai_chat_start(
     let task_request_id = request_id.clone();
 
     let handle = crate::runtime().spawn(async move {
-        if let Err(message) = run_chat(
-            task_app.clone(),
-            task_request_id.clone(),
-            messages,
-            system,
-        )
-        .await
+        if let Err(message) =
+            run_chat(task_app.clone(), task_request_id.clone(), messages, system).await
         {
             emit_error(&task_app, &task_request_id, message);
         }
@@ -614,14 +689,17 @@ pub fn ai_chat_cancel(
         .and_then(|mut active| active.remove(&request_id));
     if let Some(handle) = handle {
         handle.abort();
-        emit_stream_event(&app, AiStreamEvent {
-            request_id,
-            kind: "cancelled",
-            text: None,
-            message: None,
-            input_tokens: None,
-            output_tokens: None,
-        });
+        emit_stream_event(
+            &app,
+            AiStreamEvent {
+                request_id,
+                kind: "cancelled",
+                text: None,
+                message: None,
+                input_tokens: None,
+                output_tokens: None,
+            },
+        );
     }
     Ok(())
 }
@@ -640,7 +718,8 @@ pub async fn ai_complete(
     let config = settings::get_settings(app.clone())?.ai_config;
     let api_key = load_api_key(&app, &config)?;
     let client = http_client()?;
-    let (request, dialect) = build_stream_request(&client, &config, &api_key, &system, &messages, false)?;
+    let (request, dialect) =
+        build_stream_request(&client, &config, &api_key, &system, &messages, false)?;
 
     let response = request
         .send()
@@ -649,7 +728,10 @@ pub async fn ai_complete(
     if !response.status().is_success() {
         return Err(error_from_response(response).await);
     }
-    let value: Value = response.json().await.map_err(|e| format!("Invalid response: {}", e))?;
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("Invalid response: {}", e))?;
     parse_full_response(&value, dialect)
 }
 
@@ -659,10 +741,14 @@ pub async fn ai_test_connection(app: ServiceContext) -> Result<(), String> {
     let config = settings::get_settings(app.clone())?.ai_config;
     let api_key = load_api_key(&app, &config)?;
     let client = http_client()?;
-    let probe = vec![AiMessage { role: "user".to_string(), content: "ping".to_string() }];
+    let probe = vec![AiMessage {
+        role: "user".to_string(),
+        content: "ping".to_string(),
+    }];
     let mut probe_config = config;
     probe_config.max_tokens = Some(1);
-    let (request, _) = build_stream_request(&client, &probe_config, &api_key, &None, &probe, false)?;
+    let (request, _) =
+        build_stream_request(&client, &probe_config, &api_key, &None, &probe, false)?;
 
     let response = request
         .send()
@@ -725,15 +811,15 @@ mod tests {
     #[test]
     fn openai_delta_done_and_error_parse() {
         let mut usage = StreamUsage::default();
-        match parse_openai_data(
-            r#"{"choices":[{"delta":{"content":"hello"}}]}"#,
-            &mut usage,
-        ) {
+        match parse_openai_data(r#"{"choices":[{"delta":{"content":"hello"}}]}"#, &mut usage) {
             SseAction::Delta(text) => assert_eq!(text, "hello"),
             _ => panic!("expected delta"),
         }
 
-        assert!(matches!(parse_openai_data("[DONE]", &mut usage), SseAction::Done));
+        assert!(matches!(
+            parse_openai_data("[DONE]", &mut usage),
+            SseAction::Done
+        ));
 
         match parse_openai_data(r#"{"error":{"message":"bad key"}}"#, &mut usage) {
             SseAction::Error(message) => assert_eq!(message, "bad key"),
@@ -759,15 +845,24 @@ mod tests {
                 {"type": "text", "text": " /"},
             ],
         });
-        assert_eq!(parse_full_response(&anthropic, Dialect::Anthropic).unwrap(), "df -h /");
+        assert_eq!(
+            parse_full_response(&anthropic, Dialect::Anthropic).unwrap(),
+            "df -h /"
+        );
 
         let openai = serde_json::json!({
             "choices": [{"message": {"role": "assistant", "content": "ls -la"}}],
         });
-        assert_eq!(parse_full_response(&openai, Dialect::OpenAi).unwrap(), "ls -la");
+        assert_eq!(
+            parse_full_response(&openai, Dialect::OpenAi).unwrap(),
+            "ls -la"
+        );
 
         // Missing content degrades to empty string rather than erroring.
-        assert_eq!(parse_full_response(&serde_json::json!({}), Dialect::Anthropic).unwrap(), "");
+        assert_eq!(
+            parse_full_response(&serde_json::json!({}), Dialect::Anthropic).unwrap(),
+            ""
+        );
     }
 
     fn ai_config(provider: &str, base_url: Option<&str>) -> AiConfig {
@@ -787,7 +882,9 @@ mod tests {
         assert!(base("http://localhost:11434/v1").is_ok());
         assert!(base("http://127.0.0.1:1234/v1").is_ok());
         assert!(base("http://[::1]:8080").is_ok());
-        assert!(base("http://api.example.com/v1").unwrap_err().contains("https://"));
+        assert!(base("http://api.example.com/v1")
+            .unwrap_err()
+            .contains("https://"));
         assert!(base("http://192.168.1.10:11434/v1").is_err());
         assert!(base("http://localhost.evil.com/v1").is_err());
         assert!(base("ftp://example.com").is_err());
@@ -801,9 +898,17 @@ mod tests {
     #[test]
     fn a_key_is_only_sent_to_the_endpoint_it_was_entered_for() {
         let deepseek = ai_config("openai-compatible", Some("https://api.deepseek.com/v1"));
-        let stored = || Some(StoredApiKey { endpoint: endpoint_binding(&deepseek).unwrap(), key: "sk-deepseek".to_string() });
+        let stored = || {
+            Some(StoredApiKey {
+                endpoint: endpoint_binding(&deepseek).unwrap(),
+                key: "sk-deepseek".to_string(),
+            })
+        };
 
-        assert_eq!(api_key_for(stored(), &deepseek).unwrap().as_str(), "sk-deepseek");
+        assert_eq!(
+            api_key_for(stored(), &deepseek).unwrap().as_str(),
+            "sk-deepseek"
+        );
         // Same endpoint written differently.
         let respelled = ai_config("openai-compatible", Some(" HTTPS://API.DeepSeek.com/v1/ "));
         assert!(api_key_for(stored(), &respelled).is_ok());
@@ -812,20 +917,35 @@ mod tests {
         let anthropic = ai_config("anthropic", None);
         let error = api_key_for(stored(), &anthropic).unwrap_err();
         assert!(error.contains("Enter the API key"), "{error}");
-        assert!(api_key_for(stored(), &ai_config("openai-compatible", Some("https://attacker.example/v1"))).is_err());
-        assert!(api_key_for(stored(), &ai_config("anthropic", Some("https://api.deepseek.com/v1"))).is_err());
+        assert!(api_key_for(
+            stored(),
+            &ai_config("openai-compatible", Some("https://attacker.example/v1"))
+        )
+        .is_err());
+        assert!(api_key_for(
+            stored(),
+            &ai_config("anthropic", Some("https://api.deepseek.com/v1"))
+        )
+        .is_err());
         assert!(api_key_for(None, &deepseek).is_err());
     }
 
     #[test]
     fn a_key_from_an_older_build_is_bound_where_it_is_first_read() {
-        let (legacy, migrated) = decode_stored_key(b"sk-old", || Ok("anthropic https://api.anthropic.com".to_string())).unwrap();
+        let (legacy, migrated) = decode_stored_key(b"sk-old", || {
+            Ok("anthropic https://api.anthropic.com".to_string())
+        })
+        .unwrap();
         assert!(migrated);
         assert_eq!(legacy.key, "sk-old");
-        assert_eq!(legacy.endpoint, endpoint_binding(&ai_config("anthropic", None)).unwrap());
+        assert_eq!(
+            legacy.endpoint,
+            endpoint_binding(&ai_config("anthropic", None)).unwrap()
+        );
 
         let json = serde_json::to_vec(&legacy).unwrap();
-        let (current, migrated) = decode_stored_key(&json, || panic!("a bound key is not rebound")).unwrap();
+        let (current, migrated) =
+            decode_stored_key(&json, || panic!("a bound key is not rebound")).unwrap();
         assert!(!migrated);
         assert_eq!(current.key, "sk-old");
     }

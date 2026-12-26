@@ -1,6 +1,7 @@
+use russh::keys::decode_secret_key;
 use russh::{
     client,
-    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, decode_secret_key},
+    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey},
 };
 use std::sync::Arc;
 

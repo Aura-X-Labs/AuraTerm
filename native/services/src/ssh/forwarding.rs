@@ -26,8 +26,8 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use serde::{Deserialize, Serialize};
 use crate::{ServiceContext, State};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, RwLock};
@@ -181,7 +181,15 @@ pub async fn ssh_start_tunnel(
     };
     fwd_state.tunnels.write().await.insert(key.clone(), runtime);
 
-    emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "starting", None);
+    emit_status(
+        &app,
+        &status,
+        &session_id,
+        &spec.id,
+        spec.tunnel_type,
+        "starting",
+        None,
+    );
 
     match spec.tunnel_type {
         TunnelType::Local | TunnelType::Dynamic => {
@@ -191,7 +199,15 @@ pub async fn ssh_start_tunnel(
             {
                 fwd_state.tunnels.write().await.remove(&key);
                 let message = "Local forward requires a destination host and port".to_string();
-                emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "error", Some(message.clone()));
+                emit_status(
+                    &app,
+                    &status,
+                    &session_id,
+                    &spec.id,
+                    spec.tunnel_type,
+                    "error",
+                    Some(message.clone()),
+                );
                 return Err(message);
             }
 
@@ -199,13 +215,30 @@ pub async fn ssh_start_tunnel(
                 Ok(listener) => listener,
                 Err(error) => {
                     fwd_state.tunnels.write().await.remove(&key);
-                    let message = format!("Failed to bind {bind_address}:{}: {error}", spec.bind_port);
-                    emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "error", Some(message.clone()));
+                    let message =
+                        format!("Failed to bind {bind_address}:{}: {error}", spec.bind_port);
+                    emit_status(
+                        &app,
+                        &status,
+                        &session_id,
+                        &spec.id,
+                        spec.tunnel_type,
+                        "error",
+                        Some(message.clone()),
+                    );
                     return Err(message);
                 }
             };
 
-            emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "active", None);
+            emit_status(
+                &app,
+                &status,
+                &session_id,
+                &spec.id,
+                spec.tunnel_type,
+                "active",
+                None,
+            );
 
             let app_task = app.clone();
             let ssh_task = ssh_state.inner().clone();
@@ -245,7 +278,15 @@ pub async fn ssh_start_tunnel(
                 _ => {
                     fwd_state.tunnels.write().await.remove(&key);
                     let message = "Remote forward requires a destination host and port".to_string();
-                    emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "error", Some(message.clone()));
+                    emit_status(
+                        &app,
+                        &status,
+                        &session_id,
+                        &spec.id,
+                        spec.tunnel_type,
+                        "error",
+                        Some(message.clone()),
+                    );
                     return Err(message);
                 }
             };
@@ -255,7 +296,15 @@ pub async fn ssh_start_tunnel(
                 None => {
                     fwd_state.tunnels.write().await.remove(&key);
                     let message = "SSH session is not connected".to_string();
-                    emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "error", Some(message.clone()));
+                    emit_status(
+                        &app,
+                        &status,
+                        &session_id,
+                        &spec.id,
+                        spec.tunnel_type,
+                        "error",
+                        Some(message.clone()),
+                    );
                     return Err(message);
                 }
             };
@@ -278,7 +327,15 @@ pub async fn ssh_start_tunnel(
 
             match forward_result {
                 Ok(_) => {
-                    emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "active", None);
+                    emit_status(
+                        &app,
+                        &status,
+                        &session_id,
+                        &spec.id,
+                        spec.tunnel_type,
+                        "active",
+                        None,
+                    );
                     Ok(())
                 }
                 Err(error) => {
@@ -287,7 +344,15 @@ pub async fn ssh_start_tunnel(
                     }
                     fwd_state.tunnels.write().await.remove(&key);
                     let message = format!("Server refused remote forward: {error}");
-                    emit_status(&app, &status, &session_id, &spec.id, spec.tunnel_type, "error", Some(message.clone()));
+                    emit_status(
+                        &app,
+                        &status,
+                        &session_id,
+                        &spec.id,
+                        spec.tunnel_type,
+                        "error",
+                        Some(message.clone()),
+                    );
                     Err(message)
                 }
             }
@@ -325,7 +390,15 @@ pub async fn ssh_stop_tunnel(
         }
     }
 
-    emit_status(&app, &runtime.status, &session_id, &tunnel_id, runtime.tunnel_type, "stopped", None);
+    emit_status(
+        &app,
+        &runtime.status,
+        &session_id,
+        &tunnel_id,
+        runtime.tunnel_type,
+        "stopped",
+        None,
+    );
     Ok(())
 }
 
@@ -542,7 +615,10 @@ where
     let mut header = [0u8; 2];
     stream.read_exact(&mut header).await?;
     if header[0] != 0x05 {
-        return Err(Error::new(ErrorKind::InvalidData, "unsupported SOCKS version"));
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "unsupported SOCKS version",
+        ));
     }
     let mut methods = vec![0u8; header[1] as usize];
     stream.read_exact(&mut methods).await?;
@@ -553,12 +629,18 @@ where
     let mut request = [0u8; 4];
     stream.read_exact(&mut request).await?;
     if request[0] != 0x05 {
-        return Err(Error::new(ErrorKind::InvalidData, "unsupported SOCKS version"));
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "unsupported SOCKS version",
+        ));
     }
     if request[1] != 0x01 {
         // Only CONNECT is supported.
         let _ = socks5_reply(stream, 0x07).await; // command not supported
-        return Err(Error::new(ErrorKind::Unsupported, "only CONNECT is supported"));
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "only CONNECT is supported",
+        ));
     }
 
     let host = match request[3] {
@@ -582,7 +664,10 @@ where
         }
         _ => {
             let _ = socks5_reply(stream, 0x08).await; // address type not supported
-            return Err(Error::new(ErrorKind::InvalidData, "unsupported address type"));
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "unsupported address type",
+            ));
         }
     };
 
@@ -608,9 +693,18 @@ mod tests {
 
     #[test]
     fn tunnel_type_serializes_lowercase() {
-        assert_eq!(serde_json::to_string(&TunnelType::Local).unwrap(), "\"local\"");
-        assert_eq!(serde_json::to_string(&TunnelType::Remote).unwrap(), "\"remote\"");
-        assert_eq!(serde_json::to_string(&TunnelType::Dynamic).unwrap(), "\"dynamic\"");
+        assert_eq!(
+            serde_json::to_string(&TunnelType::Local).unwrap(),
+            "\"local\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TunnelType::Remote).unwrap(),
+            "\"remote\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TunnelType::Dynamic).unwrap(),
+            "\"dynamic\""
+        );
     }
 
     #[test]
