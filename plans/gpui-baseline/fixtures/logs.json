@@ -1,0 +1,15 @@
+{
+  "bytes_per_line": 64,
+  "sha256_by_lines": {
+    "12000": "0cedcb6752f82d1b8e4e9598987cc7b677a2ccdd77a08c6193aa9bc677cea6ac",
+    "600000": "74a882fd51cabd0a9b031c4dd0522bcfc5a85e43ce47136257ec56f88536ae23"
+  },
+  "records": {
+    "1": "\u001b[38;2;001;128;200m000000001 AuraTerm 中文 e\u0301 status=ok\u001b[0m\r\n",
+    "255": "\u001b[38;2;255;128;200m000000255 AuraTerm 中文 e\u0301 status=ok\u001b[0m\r\n",
+    "256": "\u001b[38;2;000;128;200m000000256 AuraTerm 中文 e\u0301 status=ok\u001b[0m\r\n",
+    "257": "\u001b[38;2;001;128;200m000000257 AuraTerm 中文 e\u0301 status=ok\u001b[0m\r\n",
+    "12000": "\u001b[38;2;224;128;200m000012000 AuraTerm 中文 e\u0301 status=ok\u001b[0m\r\n",
+    "600000": "\u001b[38;2;192;128;200m000600000 AuraTerm 中文 e\u0301 status=ok\u001b[0m\r\n"
+  }
+}

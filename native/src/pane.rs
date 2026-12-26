@@ -34,6 +34,7 @@ pub struct Pane {
     pub session: Session,
     pub smoke_marker: Option<String>,
     pub painted: bool,
+    pub focused_at_draw: bool,
     metrics: Metrics,
     last_motion: Option<Position>,
     bounds: Bounds<Pixels>,
@@ -84,6 +85,7 @@ impl Pane {
             session: Session::start(broker, request, tx),
             smoke_marker: None,
             painted: false,
+            focused_at_draw: false,
             metrics: Metrics(15.),
             last_motion: None,
             bounds: Bounds::default(),
@@ -208,17 +210,25 @@ impl Pane {
             size(px(self.metrics.width()), px(self.metrics.height())),
         );
         let cursor_visible = snap.cursor.is_some();
-        if let Some(marker) = &self.smoke_marker {
-            self.painted = snap.lines.iter().any(|row| {
-                row.iter()
-                    .map(|cell| cell.text.as_str())
-                    .collect::<String>()
-                    .contains(marker)
+        self.focused_at_draw = self.focus.is_focused(window);
+        let matched = self.focused_at_draw
+            && self.smoke_marker.as_ref().is_some_and(|marker| {
+                snap.lines.iter().any(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                        .contains(marker)
+                })
             });
-        }
         self.metrics
             .paint_grid(snap, self.selection, bounds, window, cx);
-        if self.focus.is_focused(window) {
+        if matched {
+            // Wait for GPUI to finish this frame before switching focus or
+            // closing the window. This is not a measurement of display latency.
+            self.smoke_marker = None;
+            cx.on_next_frame(window, |pane, _, _| pane.painted = true);
+        }
+        if self.focused_at_draw {
             if !self.marked.is_empty() {
                 self.metrics.paint_text(
                     String::from_utf16_lossy(&self.marked),

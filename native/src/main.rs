@@ -2,7 +2,8 @@ mod pane;
 use auraterm_native::workspace::Workspace;
 use auraterm_session_core::{
     pty_broker::{
-        LocalTerminalPort, OpenTerminalRequest, PortablePtyAdapter, PtyBroker, TerminalSize,
+        LocalTerminalPort, OpenTerminalRequest, PortablePtyAdapter, PtyBroker, SmokePtyAdapter,
+        TerminalSize,
     },
     terminal_event_hub::TerminalEventHub,
 };
@@ -98,6 +99,7 @@ impl Desktop {
         cx.spawn_in(window, async move |view, cx| {
             let start = Instant::now();
             let mut sent = false;
+            let mut expected = 0;
             loop {
                 Timer::after(Duration::from_millis(100)).await;
                 let mut command = None;
@@ -105,17 +107,24 @@ impl Desktop {
                     .update_in(cx, |this, window, cx| {
                         let panes = &this.tabs.current().panes;
                         let current = this.tabs.current().focus;
+                        if panes.len() != 4 || current != expected || this.tabs.tabs.len() != 1 {
+                            eprintln!("Window smoke interrupted by a focus or layout change");
+                            window.remove_window();
+                            return true;
+                        }
                         let pane = &panes[current];
-                        let ready = pane.read(cx).session.screen.lock().unwrap().bytes > 0;
+                        let ready = pane.read(cx).focused_at_draw
+                            && pane.read(cx).focus.is_focused(window)
+                            && pane.read(cx).session.screen.lock().unwrap().bytes > 0;
                         if start.elapsed() > Duration::from_secs(20) {
                             eprintln!(
-                                "Timed out on pane {} (output received={ready})",
+                                "Timed out on pane {} (ready={ready}, sent={sent})",
                                 current + 1
                             );
                             window.remove_window();
                             return true;
                         }
-                        if !sent && ready && pane.read(cx).focus.is_focused(window) {
+                        if !sent && ready {
                             sent = true;
                             command = Some(if cfg!(windows) {
                                 format!("echo AURA^_OK_{current} 中文")
@@ -126,12 +135,24 @@ impl Desktop {
                                 pane.smoke_marker = Some(format!("AURA_OK_{current} 中文"));
                             });
                         } else if sent && pane.read(cx).painted {
-                            if current + 1 == panes.len() {
+                            expected += 1;
+                            if expected == panes.len() {
+                                // AppKit may terminate the process in cx.quit() instead
+                                // of returning from Application::run. Report here.
+                                let size = window.viewport_size();
+                                let report = serde_json::json!({
+                                    "panes": expected,
+                                    "width": f32::from(size.width),
+                                    "height": f32::from(size.height),
+                                    "scale_factor": window.scale_factor(),
+                                    "gpu": window.gpu_specs(),
+                                });
+                                println!("AURATERM_WINDOW_SMOKE {report}");
                                 passed.store(true, Ordering::Release);
                                 window.remove_window();
                                 return true;
                             }
-                            this.act(Action::Focus(current + 1), window, cx);
+                            this.act(Action::Focus(expected), window, cx);
                             sent = false;
                         }
                         false
@@ -263,7 +284,8 @@ fn main() -> Result<(), String> {
             let ssh = auraterm_native::ssh::SshPort::new(host, port, user, fingerprint, key)?;
             (Box::new(ssh), "SSH")
         }
-        _ if args.is_empty() || smoke => (Box::new(PortablePtyAdapter), "Local"),
+        _ if smoke => (Box::new(SmokePtyAdapter), "Smoke"),
+        [] => (Box::new(PortablePtyAdapter), "Local"),
         _ => {
             return Err(concat!(
                 "Use no arguments, --window-smoke, or with the ssh feature use ",
@@ -275,6 +297,22 @@ fn main() -> Result<(), String> {
     let passed = Arc::new(AtomicBool::new(false));
     let success = passed.clone();
     Application::new().run(move |cx: &mut App| {
+        // AppKit terminates the process rather than returning from run().
+        // GPUI drops the windows and sessions before polling quit futures.
+        #[cfg(target_os = "macos")]
+        if smoke {
+            let done = success.clone();
+            cx.on_app_quit(move |_| {
+                let failed = !done.load(Ordering::Acquire);
+                async move {
+                    if failed {
+                        eprintln!("window smoke failed");
+                        std::process::exit(1);
+                    }
+                }
+            })
+            .detach();
+        }
         cx.on_window_closed(|cx| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
