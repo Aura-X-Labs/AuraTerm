@@ -1,6 +1,8 @@
 #[path = "../../src-tauri/src/zmodem/detector.rs"]
 mod detector;
 pub mod layout;
+#[cfg(feature = "workflows")]
+pub mod migration;
 pub mod profile;
 pub mod session;
 #[cfg(feature = "ssh")]

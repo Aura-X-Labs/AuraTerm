@@ -5,8 +5,7 @@ mod workspace_ui;
 use auraterm_native::workspace::Workspace;
 use auraterm_session_core::{
     pty_broker::{
-        LocalTerminalPort, OpenTerminalRequest, PortablePtyAdapter, PtyBroker, SmokePtyAdapter,
-        TerminalSize,
+        LocalTerminalPort, OpenTerminalRequest, PtyBroker, SmokePtyAdapter, TerminalSize,
     },
     terminal_event_hub::TerminalEventHub,
 };
@@ -226,6 +225,43 @@ impl Desktop {
 
 fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--version"] {
+        println!(
+            "AuraTerm Native Preview {} {} {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        return Ok(());
+    }
+    #[cfg(feature = "workflows")]
+    if let [op, rest @ ..] = args.as_slice()
+        && op == "--preview-data"
+    {
+        return auraterm_native::migration::run(rest);
+    }
+    use auraterm_native::transport::{Endpoint, MAC_SANDBOX, SHELL_DISABLED};
+    if MAC_SANDBOX {
+        if args == ["--store-policy-check"] {
+            let request = OpenTerminalRequest {
+                session_id: "policy-test".into(),
+                size: TerminalSize { cols: 80, rows: 24 },
+                shell_path: String::new(),
+                cwd: None,
+            };
+            if Endpoint::Local.open(&request).err().as_deref() != Some(SHELL_DISABLED) {
+                return Err("Local shell policy failed".into());
+            }
+            println!("AURATERM_STORE_POLICY local=blocked");
+            return Ok(());
+        }
+        if matches!(
+            args.first().map(String::as_str),
+            Some("--p1" | "--window-smoke" | "--p2-smoke" | "--p3-smoke")
+        ) {
+            return Err(SHELL_DISABLED.into());
+        }
+    }
     let p3 = cfg!(feature = "workflows") && args == ["--p3-smoke"];
     let p2 = args == ["--p2-smoke"];
     let smoke = args == ["--window-smoke"];
@@ -244,7 +280,7 @@ fn main() -> Result<(), String> {
         }
         _ if p2 || p3 => (Box::new(SmokePtyAdapter), "Local"),
         _ if smoke => (Box::new(SmokePtyAdapter), "Smoke"),
-        _ if ui.path.is_some() || args.is_empty() => (Box::new(PortablePtyAdapter), "Local"),
+        _ if ui.path.is_some() || args.is_empty() => (Box::new(Endpoint::Local), "Local"),
         _ => {
             return Err(concat!(
                 "Use --profile FILE, --import SETTINGS CONNECTIONS, --window-smoke, or with the ssh feature use ",

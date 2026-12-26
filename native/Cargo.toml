@@ -1,6 +1,6 @@
 [package]
 name = "auraterm-native"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -12,12 +12,15 @@ path = "src/main.rs"
 required-features = ["ui"]
 
 [features]
+mac-app-store = ["workflows"]
 default = ["ui"]
-workflows = ["ssh", "dep:auraterm-services", "dep:regex"]
+workflows = ["ssh", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
 ui = ["dep:gpui"]
 ssh = ["dep:russh"]
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
+tempfile = { version = "3", optional = true }
 auraterm-services = { path = "services", optional = true }
 regex = { version = "1", optional = true }
 async-channel = "2"

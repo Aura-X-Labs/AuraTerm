@@ -62,6 +62,13 @@ fn clean(v: &mut Value) {
                         "assistconfig",
                         "relayconfig",
                         "encryptionkey",
+                        "accesskey",
+                        "signingkey",
+                        "bearer",
+                        "invitecode",
+                        "authorization",
+                        "sessioncookie",
+                        "localkey",
                     ]
                     .iter()
                     .any(|frag| k.contains(frag))
@@ -209,7 +216,27 @@ impl Profile {
                 ids.push(id);
                 all.push(r.clone());
             }
-            groups.push(json!({"paneLayout":t.tree.encode(&ids,"root"),"focusedPaneId":format!("pane-{}",ids[t.focus])}))
+            let mut tree = t.tree.encode(&ids, "root");
+            let state = &self.settings["workspaceState"];
+            let prior = state["nativeGroups"].as_array().and_then(|groups| {
+                groups
+                    .iter()
+                    .find(|g| find_leaf(&g["paneLayout"], &ids[t.focus]).is_some())
+            });
+            let old = prior.map(|g| &g["paneLayout"]).unwrap_or_else(|| {
+                if state["paneLayout"].is_object() {
+                    &state["paneLayout"]
+                } else {
+                    &self.settings["paneLayout"]["root"]
+                }
+            });
+            preserve_layout(&mut tree, old, old);
+            let focused =
+                find_leaf(&tree, &ids[t.focus]).ok_or("Missing focused pane")?["paneId"].clone();
+            let mut group = prior.cloned().unwrap_or(json!({}));
+            group["paneLayout"] = tree;
+            group["focusedPaneId"] = focused;
+            groups.push(group)
         }
         if all.len() > 100 {
             return Err("At most 100 sessions".into());
@@ -224,8 +251,11 @@ impl Profile {
         state["activeTabId"] = tabs.focused()["id"].clone();
         state["paneLayout"] = current["paneLayout"].clone();
         state["focusedPaneId"] = current["focusedPaneId"].clone();
-        settings["paneLayout"] =
-            json!({"root":state["paneLayout"],"focusedPaneId":state["focusedPaneId"]});
+        if !settings["paneLayout"].is_object() {
+            settings["paneLayout"] = json!({});
+        }
+        settings["paneLayout"]["root"] = state["paneLayout"].clone();
+        settings["paneLayout"]["focusedPaneId"] = state["focusedPaneId"].clone();
         state["nativeGroups"] = Value::Array(groups);
         settings["workspaceState"] = state;
         let mut doc = json!({"nativePreview":1,"settings":settings,"connections":self.bookmarks});
@@ -312,6 +342,35 @@ pub fn unique_id() -> String {
             .as_nanos(),
         ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )
+}
+
+fn find_leaf<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
+    match tree["kind"].as_str() {
+        Some("leaf") if tree["tabId"] == id => Some(tree),
+        Some("split") => find_leaf(&tree["first"], id).or_else(|| find_leaf(&tree["second"], id)),
+        _ => None,
+    }
+}
+
+// Stable layout extensions belong to the pane, even when it is moved.
+// Split metadata follows the same structural path on edits.
+fn preserve_layout(tree: &mut Value, prior: &Value, root: &Value) {
+    let old = if tree["kind"] == "leaf" {
+        find_leaf(root, tree["tabId"].as_str().unwrap_or_default())
+    } else {
+        preserve_layout(&mut tree["first"], &prior["first"], root);
+        preserve_layout(&mut tree["second"], &prior["second"], root);
+        (prior["kind"] == "split").then_some(prior)
+    };
+    if let Some(fields) = old.and_then(Value::as_object) {
+        for (k, v) in fields {
+            if tree.get(k).is_none()
+                || (matches!(k.as_str(), "paneId" | "splitId") && v.is_string())
+            {
+                tree[k] = v.clone();
+            }
+        }
+    }
 }
 
 fn decode(

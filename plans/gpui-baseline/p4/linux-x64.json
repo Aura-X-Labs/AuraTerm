@@ -1,0 +1,49 @@
+{
+  "platform": "linux-x64",
+  "sequence": [
+    "0.1.0",
+    "0.2.0",
+    "0.1.0"
+  ],
+  "internal": true,
+  "install": true,
+  "upgrade": true,
+  "rollback": true,
+  "migration": true,
+  "signedManifest": true,
+  "tamperRejected": true,
+  "smoke": true,
+  "switchDefault": false,
+  "verifiedOn": "2026-12-26",
+  "publicKeySha256": "05e379e2cc2127bb37f33dee427e49daf593961b96a2645163b3757e9b63da6e",
+  "versions": {
+    "0.1.0": {
+      "binarySha256": "8a2052a62b78fce15f80b558a0d81429d5551e0264ae8b0eeb2f1ca21cba84d8",
+      "channel": "auraterm-native-preview",
+      "files": {
+        "AuraTerm-NativePreview-0.1.0-linux-x64-internal.deb": "fe96bea1fe3b326a7b95b2a9623a9893638fb4e6abc283ebc659b3f528759e56"
+      },
+      "installer": "AuraTerm-NativePreview-0.1.0-linux-x64-internal.deb",
+      "internal": true,
+      "platform": "linux-x64",
+      "schema": 1,
+      "version": "0.1.0"
+    },
+    "0.2.0": {
+      "binarySha256": "7d4f98be91756338a022e6f8489a22854996f4025018a7d93cd35ea7dff61fb1",
+      "channel": "auraterm-native-preview",
+      "files": {
+        "AuraTerm-NativePreview-0.2.0-linux-x64-internal.deb": "8d371daf6d123ea48d7fe838acd5d5dad964347a28693a1380e0f253f1a0e674"
+      },
+      "installer": "AuraTerm-NativePreview-0.2.0-linux-x64-internal.deb",
+      "internal": true,
+      "platform": "linux-x64",
+      "schema": 1,
+      "version": "0.2.0"
+    }
+  },
+  "writeErrorRecovery": [
+    "EFBIG",
+    "SIGXFSZ"
+  ]
+}

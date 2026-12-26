@@ -1,6 +1,10 @@
 # AuraTerm 原生验证程序
 
-这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序只在显式指定 `--import` 时读取设置和书签副本，不访问稳定版主机信任库和凭据，默认关闭云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序只在显式指定 `--import` 或 `--preview-data` 时读取旧版设置和书签副本，不访问稳定版主机信任库和凭据，默认关闭云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+
+## P4 独立预览
+
+当前原生预览版本为 0.2.0。在仓库根目录运行 `cargo build --locked --release --features workflows --manifest-path native/Cargo.toml`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--preview-data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](../plans/gpui-baseline/p4/README.md)。
 
 ## P3 原生工作流
 
