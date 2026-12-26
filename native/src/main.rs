@@ -117,10 +117,26 @@ impl Desktop {
                             && pane.read(cx).focus.is_focused(window)
                             && pane.read(cx).session.screen.lock().unwrap().bytes > 0;
                         if start.elapsed() > Duration::from_secs(20) {
+                            let view = pane.read(cx);
+                            let screen = view.session.screen.lock().unwrap();
+                            let marker = format!("AURA_OK_{current} 中文");
+                            let grid = screen.model.snapshot().lines.iter().any(|row| {
+                                row.iter()
+                                    .map(|cell| cell.text.as_str())
+                                    .collect::<String>()
+                                    .contains(&marker)
+                            });
                             eprintln!(
-                                "Timed out on pane {} (ready={ready}, sent={sent})",
-                                current + 1
+                                "Timed out on pane {} (ready={ready}, sent={sent}, active={}, \
+                                 grid={grid}, waiting_for_draw={}, painted={}, size={}x{})",
+                                current + 1,
+                                window.is_window_active(),
+                                view.smoke_marker.is_some(),
+                                view.painted,
+                                screen.size.cols,
+                                screen.size.rows
                             );
+                            drop(screen);
                             window.remove_window();
                             return true;
                         }

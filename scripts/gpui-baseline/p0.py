@@ -125,7 +125,7 @@ def check(report):
                         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
     if sys.platform == "linux" and not info["display"]:
         raise ValueError("missing display, run under X11, Wayland or xvfb-run")
-    if os.getenv("ZED_HEADLESS"):
+    if "ZED_HEADLESS" in os.environ:
         raise ValueError("unset ZED_HEADLESS for window tests")
     with tempfile.TemporaryDirectory(prefix="auraterm-smoke-") as tmp:
         start = time.monotonic()
@@ -145,11 +145,12 @@ def main():
     args = parser.parse_args()
     if args.output and args.output.exists():
         parser.error("refusing to overwrite an existing report")
+    changes = probe("git", "status", "--porcelain", "--", "native", "crates",
+                    "src-tauri/src/zmodem/detector.rs", "scripts/gpui-baseline/p0.py")
     report = {
         "schema": 1, "passed": False, "utc": datetime.now(timezone.utc).isoformat(),
         "commit": probe("git", "rev-parse", "HEAD"),
-        "native_dirty": bool(probe("git", "status", "--porcelain", "--", "native",
-                                   "crates", "src-tauri/src/zmodem/detector.rs")),
+        "native_dirty": bool(changes) if changes is not None else None,
         "lock_sha256": hashlib.sha256(MANIFEST.with_suffix(".lock").read_bytes().replace(
             b"\r\n", b"\n")).hexdigest(),
         "environment": environment(),

@@ -1,6 +1,6 @@
 # AuraTerm 原生验证程序
 
-这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序不读取稳定版的设置、书签、主机信任库和凭据，不启动云同步。它使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序不读取稳定版的设置、书签、主机信任库和凭据，不启动云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
 
 ## 启动和验证
 
@@ -9,12 +9,15 @@
 ```sh
 cargo run --locked --manifest-path native/Cargo.toml
 cargo run --locked --manifest-path native/Cargo.toml -- --window-smoke
+python scripts/gpui-baseline/p0.py --output window.json
 cargo test --locked --manifest-path native/Cargo.toml --all-features
 cargo test --locked --manifest-path crates/session-core/Cargo.toml
 cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 ```
 
-`--window-smoke` 在真实窗口打开四个本地会话，逐一聚焦并通过 GPUI 模拟输入包含中文和分屏编号的 echo 命令。只有当每个分屏的绘制回调都读到对应结果时才成功。20 秒后超时退出。此检查覆盖输入事件、ConPTY 或 Unix PTY、VT 解析和绘制入口。它无法验证物理按键、系统输入法候选窗、字体缺字或屏幕实际呈现时刻。
+`--window-smoke` 在真实窗口打开四个本地会话。测试进程清空 Shell 继承的环境，指定 Windows 的 `cmd.exe /D` 或 Unix 的 `/bin/sh -i`，避免加载个人启动脚本。它逐一聚焦并通过 GPUI 模拟输入包含中文和分屏编号的 echo 命令。每屏必须在聚焦绘制时读到对应结果，再进入下一帧。窗口内等待上限为 20 秒。
+
+推荐用 [P0 脚本](../scripts/gpui-baseline/p0.py) 构建并执行该检查。脚本在独立临时目录运行程序，给开窗进程 60 秒，核对成功标记、四个会话关闭记录和退出码。报告使用新文件名，记录 GPU、缩放、工具链和二进制摘要。物理按键、系统输入法候选窗、字体缺字和屏幕实际呈现时刻仍需另测。见[各平台说明](../plans/gpui-baseline/platforms.md)。
 
 | 操作 | 默认按键 |
 |---|---|
