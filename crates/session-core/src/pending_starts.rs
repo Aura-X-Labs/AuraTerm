@@ -50,6 +50,14 @@ impl PendingStarts {
 }
 
 impl StartTicket {
+    pub(crate) fn generation(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancelled.clone()
+    }
+
+    pub(crate) fn matches(&self, id: &str) -> bool {
+        self.id == id
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
     }

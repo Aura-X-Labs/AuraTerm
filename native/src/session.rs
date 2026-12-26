@@ -2,8 +2,8 @@
 //! while its tab is hidden, even if GPUI never drains the repaint notification.
 use async_channel::{Receiver, Sender};
 use auraterm_session_core::{
-    pty_broker::{CloseReason, LOCAL_OWNER, OpenTerminalRequest, PtyBroker, TerminalSize},
-    terminal_event_hub::{SubscriptionToken, TerminalEvent},
+    pty_broker::{OpenTerminalRequest, PtyBroker, PtyLease, TerminalSize},
+    terminal_event_hub::TerminalEvent,
 };
 use auraterm_terminal_model::TerminalModel;
 use std::{
@@ -22,12 +22,21 @@ pub struct Screen {
     pub bytes: u64,
     pub peak: usize,
     pub lag_us: u128,
+    /// Enabled only for the deterministic P1 source, one complete record per event.
+    pub checked_lines: Option<u64>,
+}
+
+pub fn log_record(line: u64) -> String {
+    format!(
+        "\x1b[38;2;{:03};128;200m{line:09} AuraTerm 中文 e\u{301} status=ok\x1b[0m\r\n",
+        line % 256
+    )
 }
 
 pub struct Session {
     broker: Arc<PtyBroker>,
     id: String,
-    token: SubscriptionToken,
+    lease: Arc<PtyLease>,
     pub screen: Arc<Mutex<Screen>>,
     queue: Receiver<Packet>,
     worker: Option<JoinHandle<()>>,
@@ -42,10 +51,7 @@ impl Session {
         let id = request.session_id.clone();
         let ticket = broker.begin_open(&id);
         let (tx, queue) = async_channel::bounded(CAPACITY);
-        let token = broker.hub().subscribe(&id, move |event| {
-            // Closing the receiver unblocks a publisher even at full capacity.
-            let _ = tx.send_blocking((Instant::now(), event.clone()));
-        });
+        let lease = Arc::new(PtyLease::from_ticket(&id, &ticket));
         let screen = Arc::new(Mutex::new(Screen {
             model: TerminalModel::new(request.size.cols, request.size.rows),
             size: request.size,
@@ -53,22 +59,26 @@ impl Session {
             bytes: 0,
             peak: 0,
             lag_us: 0,
+            checked_lines: None,
         }));
         let worker = {
             let broker = broker.clone();
-            let id = id.clone();
+            let lease = lease.clone();
             let rx = queue.clone();
             let screen = screen.clone();
             thread::spawn(move || {
+                let mut token = None;
                 let run = || -> Result<String, String> {
                     if ticket.is_cancelled() {
                         return Ok("Cancelled".into());
                     }
-                    broker.open_started(&ticket, request)?;
+                    token = Some(broker.open_subscribed(&ticket, request, move |event| {
+                        let _ = tx.send_blocking((Instant::now(), event.clone()));
+                    })?);
                     drop(ticket);
                     {
                         let mut state = screen.lock().unwrap();
-                        broker.resize(&id, state.size, LOCAL_OWNER)?;
+                        lease.resize(&broker, state.size)?;
                         state.status.clear();
                     }
                     let _ = repaint.try_send(());
@@ -82,11 +92,24 @@ impl Session {
                                 state.bytes += data.len() as u64;
                                 let (text, transfer) = detector.push(&data);
                                 state.model.feed(&text);
+                                if let Some(previous) = state.checked_lines {
+                                    let n = previous + 1;
+                                    let expected =
+                                        format!("{n:09} AuraTerm 中文 e\u{301} status=ok");
+                                    if data != log_record(n).as_bytes()
+                                        || state
+                                            .model
+                                            .preceding_row()
+                                            .is_none_or(|s| s.trim_end() != expected)
+                                    {
+                                        return Err(format!("P1 output mismatch at {n}"));
+                                    }
+                                    state.checked_lines = Some(n);
+                                }
                                 let replies = state.model.take_replies();
                                 drop(state);
                                 if !replies.is_empty()
-                                    && let Err(error) =
-                                        broker.input(&id, LOCAL_OWNER, &replies, LOCAL_OWNER)
+                                    && let Err(error) = lease.write(&broker, &replies)
                                 {
                                     // A natural exit may already have retired the PTY.
                                     // Always drain its queued tail before reporting exit.
@@ -113,7 +136,10 @@ impl Session {
                 };
                 let status = run().unwrap_or_else(|error| error);
                 rx.close();
-                let _ = broker.close(&id, CloseReason::LocalRequest);
+                if let Some(token) = token {
+                    broker.hub().unsubscribe(&token)
+                }
+                let _ = lease.close(&broker);
                 screen.lock().unwrap().status = status;
                 let _ = repaint.try_send(());
             })
@@ -121,7 +147,7 @@ impl Session {
         Self {
             broker,
             id,
-            token,
+            lease,
             screen,
             queue,
             worker: Some(worker),
@@ -132,7 +158,7 @@ impl Session {
         if data.is_empty() {
             return;
         }
-        if let Err(error) = self.broker.input(&self.id, LOCAL_OWNER, data, LOCAL_OWNER) {
+        if let Err(error) = self.lease.write(&self.broker, data) {
             self.screen.lock().unwrap().status = error;
         }
     }
@@ -142,7 +168,7 @@ impl Session {
         if screen.size == size {
             return;
         }
-        if let Err(error) = self.broker.resize(&self.id, size, LOCAL_OWNER) {
+        if let Err(error) = self.lease.resize(&self.broker, size) {
             screen.status = error;
             return;
         }
@@ -155,8 +181,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let start = Instant::now();
         self.queue.close();
-        self.broker.hub().unsubscribe(&self.token);
-        let _ = self.broker.close(&self.id, CloseReason::LocalRequest);
+        let _ = self.lease.close(&self.broker);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

@@ -35,6 +35,8 @@ pub struct Pane {
     pub smoke_marker: Option<String>,
     pub painted: bool,
     pub focused_at_draw: bool,
+    pub frames: Option<Vec<std::time::Instant>>,
+    pub painted_at: Option<std::time::Instant>,
     metrics: Metrics,
     last_motion: Option<Position>,
     bounds: Bounds<Pixels>,
@@ -86,6 +88,8 @@ impl Pane {
             smoke_marker: None,
             painted: false,
             focused_at_draw: false,
+            frames: None,
+            painted_at: None,
             metrics: Metrics(15.),
             last_motion: None,
             bounds: Bounds::default(),
@@ -222,11 +226,17 @@ impl Pane {
             });
         self.metrics
             .paint_grid(snap, self.selection, bounds, window, cx);
+        if let Some(frames) = &mut self.frames {
+            frames.push(std::time::Instant::now());
+        }
         if matched {
             // Wait for GPUI to finish this frame before switching focus or
             // closing the window. This is not a measurement of display latency.
             self.smoke_marker = None;
-            cx.on_next_frame(window, |pane, _, _| pane.painted = true);
+            cx.on_next_frame(window, |pane, _, _| {
+                pane.painted = true;
+                pane.painted_at = Some(std::time::Instant::now());
+            });
         }
         if self.focused_at_draw {
             if !self.marked.is_empty() {

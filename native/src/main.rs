@@ -1,4 +1,5 @@
 mod pane;
+mod probe;
 use auraterm_native::workspace::Workspace;
 use auraterm_session_core::{
     pty_broker::{
@@ -294,7 +295,13 @@ impl Render for Desktop {
 fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let smoke = args == ["--window-smoke"];
+    let mut probe = None;
     let (port, label): (Box<dyn LocalTerminalPort>, _) = match args.as_slice() {
+        [flag, rest @ ..] if flag == "--p1" => {
+            let (p, port) = probe::Probe::parse(rest)?;
+            probe = Some(p);
+            (port, "P1")
+        }
         #[cfg(feature = "ssh")]
         [flag, host, port, user, fingerprint, key] if flag == "--ssh" => {
             let ssh = auraterm_native::ssh::SshPort::new(host, port, user, fingerprint, key)?;
@@ -310,13 +317,14 @@ fn main() -> Result<(), String> {
             .into());
         }
     };
+    let monitor = smoke || probe.is_some();
     let passed = Arc::new(AtomicBool::new(false));
     let success = passed.clone();
     Application::new().run(move |cx: &mut App| {
         // AppKit terminates the process rather than returning from run().
         // GPUI drops the windows and sessions before polling quit futures.
         #[cfg(target_os = "macos")]
-        if smoke {
+        if monitor {
             let done = success.clone();
             cx.on_app_quit(move |_| {
                 let failed = !done.load(Ordering::Acquire);
@@ -353,6 +361,8 @@ fn main() -> Result<(), String> {
                     };
                     if smoke {
                         desktop.smoke(success, window, cx);
+                    } else if let Some(probe) = probe {
+                        probe.run(&mut desktop, success, window, cx);
                     }
                     desktop
                 })
@@ -361,7 +371,7 @@ fn main() -> Result<(), String> {
         .expect("failed to open GPUI window");
         cx.activate(true);
     });
-    if smoke && !passed.load(Ordering::Acquire) {
+    if monitor && !passed.load(Ordering::Acquire) {
         return Err("window smoke failed".into());
     }
     Ok(())

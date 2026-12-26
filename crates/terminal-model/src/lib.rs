@@ -245,6 +245,18 @@ impl TerminalModel {
         self.term.bounds_to_string(a.min(b), a.max(b))
     }
 
+    /// Inspect the last CRLF-terminated row without scrolling or copying the grid.
+    pub fn preceding_row(&self) -> Option<String> {
+        let row = self.term.grid().cursor.point.line - 1usize;
+        if row.0 < -(self.term.history_size() as i32) {
+            return None;
+        }
+        Some(self.term.bounds_to_string(
+            Point::new(row, Column(0)),
+            Point::new(row, Column(self.term.columns() - 1)),
+        ))
+    }
+
     /// Copies the viewport only. Background sessions can keep feeding without
     /// allocating render snapshots or visiting any scrollback cells.
     pub fn snapshot(&self) -> Snapshot {
