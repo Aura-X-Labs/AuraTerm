@@ -134,9 +134,11 @@ cd AuraTerm
 make run
 ```
 
-已安装 Make 时，推荐用 `make run` 启动支持热重载的开发版。它会自动检查前端依赖，仅在缺包、版本与锁文件不符或 `package-lock.json` 发生变化时运行 `npm ci`。
+`make run` 启动 [GPUI 原生预览版](native/README.md)，需要 Rust 1.93 或更高版本，无需安装 Node.js 依赖。用 `make build-native` 构建原生发行版二进制文件，用 `make test-native` 运行原生测试。Windows 上使用 MinGW 时可将 `make` 换成 `mingw32-make`。
 
-没有 Make 时，在仓库根目录运行以下命令。
+用 `make run-tauri` 启动支持热重载的 Tauri 开发版。它会自动检查前端依赖，仅在缺包、版本与锁文件不符或 `package-lock.json` 发生变化时运行 `npm ci`。
+
+没有 Make 时，可在仓库根目录运行以下命令启动 Tauri。
 
 ```bash
 npm ci
@@ -179,7 +181,7 @@ make build               # 同上，附带计时并按平台选择打包目标
 
 在 **Actions → CI → Run workflow** 中可手动运行完整的 Linux 构建。勾选 **Include Windows and macOS** 可增加 Windows 和 macOS arm64 的原生验证与 Tauri 构建。发布标签仍会触发三平台打包。
 
-使用 `make run` 或 `npm run tauri -- dev` 手工验证真实 PTY、真实 SSH 主机和物理串口。仓库内附带一个用于本地测试的迷你 RFC 2217 服务器：`scripts/rfc2217_test_server.py`。
+使用 `make run-tauri` 或 `npm run tauri -- dev` 手工验证真实 PTY、真实 SSH 主机和物理串口。仓库内附带一个用于本地测试的迷你 RFC 2217 服务器：`scripts/rfc2217_test_server.py`。
 
 ---
 

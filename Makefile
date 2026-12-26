@@ -1,4 +1,4 @@
-.PHONY: all build run install diag clean help release test-scripts update
+.PHONY: all build run run-tauri build-native test-native install diag clean help release test-scripts update
 
 all: help
 
@@ -28,7 +28,18 @@ run_timed = @$(subst $$(1),$(1),$(TIME_CMD))
 build: clean
 	$(call run_timed,npm run tauri -- build --bundles $(BUNDLE))
 
+NATIVE_CARGO_FLAGS := --locked --manifest-path native/Cargo.toml
+
 run:
+	cargo run $(NATIVE_CARGO_FLAGS) --features workflows -- $(NATIVE_ARGS)
+
+build-native:
+	cargo build $(NATIVE_CARGO_FLAGS) --release --features workflows
+
+test-native:
+	cargo test $(NATIVE_CARGO_FLAGS) --all-features
+
+run-tauri:
 	@python scripts/frontend_deps.py ensure
 	npm run tauri -- dev
 
@@ -43,16 +54,19 @@ clean:
 
 help:
 	@echo "Makefile targets:"
-	@echo "  all       - Show this help message (default)"
-	@echo "  build     - Build the application"
-	@echo "  run       - Check frontend dependencies, repair if needed, then start AuraTerm"
-	@echo "  install   - Reinstall locked frontend dependencies with npm ci"
-	@echo "  diag      - Check development tools and frontend dependencies without installing"
-	@echo "  clean     - Remove build artifacts"
-	@echo "  update    - Update npm and cargo dependencies to the latest compatible versions"
-	@echo "  release   - Sync the changelog + current version into the AuraXLabs site checkout"
+	@echo "  all          - Show this help message (default)"
+	@echo "  run          - Start the native GPUI preview with optional NATIVE_ARGS"
+	@echo "  run-tauri    - Check frontend dependencies and start Tauri in development mode"
+	@echo "  build-native - Build the native GPUI preview in release mode"
+	@echo "  test-native  - Run the native tests with all features"
+	@echo "  build        - Build the Tauri application"
+	@echo "  install      - Reinstall locked frontend dependencies with npm ci"
+	@echo "  diag         - Check development tools and frontend dependencies without installing"
+	@echo "  clean        - Remove Tauri and frontend build artifacts"
+	@echo "  update       - Update npm and cargo dependencies to the latest compatible versions"
+	@echo "  release      - Sync the changelog + current version into the AuraXLabs site checkout"
 	@echo "  test-scripts - Run the Python script tests"
-	@echo "  help      - Show this help message"
+	@echo "  help         - Show this help message"
 
 release:
 	@echo "Syncing changelog + version pin to the AuraXLabs site checkout..."
