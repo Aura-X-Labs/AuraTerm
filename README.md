@@ -134,9 +134,11 @@ cd AuraTerm
 make run
 ```
 
-If you have Make, use `make run` to start the app with hot reload. It runs `npm ci` only when a frontend package is missing, a version differs from the lockfile or `package-lock.json` has changed.
+`make run` starts the [native GPUI preview](native/README.md) with Rust 1.93 or newer. It needs no Node.js dependencies. Use `make build-native` for a release build and `make test-native` for the native tests. Windows users with MinGW can substitute `mingw32-make` for `make`.
 
-Without Make, run these commands from the repository root.
+Use `make run-tauri` for the Tauri app with hot reload. It runs `npm ci` only when a frontend package is missing, a version differs from the lockfile or `package-lock.json` has changed.
+
+To start Tauri without Make, run these commands from the repository root.
 
 ```bash
 npm ci
@@ -179,7 +181,7 @@ make build               # same, with timing and platform-appropriate bundle tar
 
 For a full Linux build, use **Actions → CI → Run workflow**. Select **Include Windows and macOS** to add native validation and Tauri builds on Windows and macOS arm64. Release tags still build all three platforms.
 
-Use `make run` or `npm run tauri -- dev` to check live PTYs, real SSH hosts and physical serial ports by hand. A tiny RFC 2217 server for local testing is included at `scripts/rfc2217_test_server.py`.
+Use `make run-tauri` or `npm run tauri -- dev` to check live PTYs, real SSH hosts and physical serial ports by hand. A tiny RFC 2217 server for local testing is included at `scripts/rfc2217_test_server.py`.
 
 ---
 
