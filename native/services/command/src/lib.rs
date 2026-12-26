@@ -1,5 +1,4 @@
-//! Generate typed, in-process invokers for the shared desktop command signatures.
-//! No network listener, shell evaluation, or webview IPC.
+//! Generate in-process invokers for the native service allowlist.
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, FnArg, ItemFn, Pat, Type};
@@ -102,8 +101,8 @@ pub fn command(_: TokenStream, input: TokenStream) -> TokenStream {
             _ => String::new(),
         };
         args.push(match kind.as_str() {
-            "AppHandle" => quote!(handle.clone()),
-            "State" => quote!(crate::Manager::state(&handle)),
+            "ServiceContext" => quote!(handle.clone()),
+            "State" => quote!(handle.state()),
             _ => {
                 keys.push(key.clone());
                 quote!(serde_json::from_value::<#ty>(values[#key].clone())

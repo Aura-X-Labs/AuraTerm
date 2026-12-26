@@ -1,6 +1,6 @@
 # AuraTerm 原生验证程序
 
-在仓库根目录运行 `make run` 启动 GPUI 原生预览版，包含 SSH 和 P3 工作流。使用 `make run NATIVE_ARGS=--p3-smoke` 运行自动关闭的窗口测试。使用 `make build-native` 构建优化版，使用 `make test-native` 运行原生测试。Tauri 开发入口为 `make run-tauri`，稳定版仍通过 Tauri 分发。
+在仓库根目录运行 `make run` 启动 GPUI 原生预览版，包含 SSH 和 P3 工作流。使用 `make run NATIVE_ARGS=--p3-smoke` 运行自动关闭的窗口测试。使用 `make build-native` 构建优化版，使用 `make test-native` 运行原生测试。
 
 原生程序只在显式指定 `--import` 或 `--preview-data` 时读取旧版设置和书签副本，不访问稳定版主机信任库和凭据，默认关闭云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
 
@@ -26,7 +26,7 @@ P1 本地测试见 [P1 验收记录](../plans/gpui-baseline/p1/README.md)。测�
 cargo run --locked --manifest-path native/Cargo.toml
 cargo run --locked --manifest-path native/Cargo.toml -- --window-smoke
 python scripts/gpui-baseline/p0.py --output window.json
-cargo test --locked --manifest-path native/Cargo.toml --all-features
+cargo test --locked --manifest-path native/Cargo.toml --workspace --all-features
 cargo test --locked --manifest-path crates/session-core/Cargo.toml
 cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 ```
@@ -60,5 +60,5 @@ cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --ssh HOS
 
 - [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
 - [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
-- 两端共用 [SSH 认证](../src-tauri/src/ssh/auth.rs) 和 [Zmodem 检测](../src-tauri/src/zmodem/detector.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
+- 原生模块共用 [SSH 认证](services/src/ssh/auth.rs) 和 [Zmodem 检测](services/src/zmodem/detector.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
 - [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写稳定版配置，开发命令的调整不影响稳定版安装和更新。

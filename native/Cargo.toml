@@ -12,7 +12,7 @@ path = "src/main.rs"
 required-features = ["ui"]
 
 [features]
-mac-app-store = ["workflows"]
+mac-app-store = ["workflows", "auraterm-services/app-store"]
 default = ["ui"]
 workflows = ["ssh", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
 ui = ["dep:gpui"]
@@ -46,3 +46,7 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[workspace]
+members = ["services", "services/command"]
+resolver = "2"

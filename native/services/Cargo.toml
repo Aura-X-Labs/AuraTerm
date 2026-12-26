@@ -5,10 +5,6 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
 
-[lib]
-test = false
-doctest = false
-
 [features]
 app-store = []
 
@@ -43,3 +39,6 @@ rand = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+tiny_http = "0.12"

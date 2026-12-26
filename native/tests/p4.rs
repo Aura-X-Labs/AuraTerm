@@ -1,7 +1,7 @@
 #![cfg(feature = "workflows")]
 use auraterm_native::{migration, profile::Profile, workflows::Workflows};
 use auraterm_services::{
-    self as svc, Manager,
+    self as svc,
     encryption::{self, MasterPasswordState},
 };
 use serde_json::{Value, json};

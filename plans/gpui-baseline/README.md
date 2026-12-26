@@ -1,5 +1,7 @@
 # AuraTerm 0.4.2 迁移基线
 
+> 以下是迁移时的历史记录。旧版源码和对照脚本可在 [905285e](https://github.com/Aura-X-Labs/AuraTerm/tree/905285e) 查阅。当前版本的构建和测试命令见[开发说明](../../README_CN.md)。配对性能样本的旧版数据列现为 `baseline`。
+
 P0 记录稳定版构建、功能范围、环境、固定负载和 GPUI 窗口验证。先查[各平台结果](results/README.md)，再按下列步骤复测。完整行为见 [30 个 Vue 组件与渠道清单](components.md)，工具链、显卡和打包要求见[平台说明](platforms.md)。[迁移路线第 4 节](../GPUI-MIGRATION.md)的同机发行版性能和真实交互仍属 P1，默认入口保留 Tauri。
 
 ## 复测 P0

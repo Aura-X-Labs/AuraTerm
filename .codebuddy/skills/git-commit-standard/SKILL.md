@@ -109,8 +109,7 @@ After committing:
 ### Step 6: Run Relevant Checks When Feasible
 
 For this repository:
-- Run `npm run build` for Vue and TypeScript changes when feasible
-- Run `cd src-tauri && cargo check` for Rust and Tauri changes when feasible
+- Run `make test` for native changes when feasible
 - If checks are skipped, say so explicitly in the response
 
 ## Examples

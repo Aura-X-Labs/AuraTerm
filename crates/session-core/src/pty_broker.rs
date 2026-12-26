@@ -7,11 +7,8 @@
 //! tests use `ScriptedTerminalAdapter` so session behaviour can be verified
 //! without spawning real shells.
 //!
-//! Output never touches `tauri::AppHandle` here: every chunk read from the
-//! backend is published to the [`TerminalEventHub`] as **raw bytes** (before
-//! Zmodem and UTF-8 decoding). The Tauri UI adapter in `main.rs` subscribes
-//! and keeps the existing decode/emit behaviour; a cloud adapter can subscribe
-//! to the same session and forward the untouched byte stream.
+//! The broker publishes raw bytes to the terminal event hub before Zmodem
+//! routing or UTF-8 decoding. Local and remote consumers subscribe separately.
 //!
 //! The broker is also where the device-side write-authority checks live:
 //! `input`/`resize` carry an `input_seq` and `fence` so a remote controller's
@@ -32,7 +29,7 @@ use crate::terminal_event_hub::{PtyAudience, SubscriptionToken, TerminalEvent, T
 
 pub type TerminalError = String;
 
-/// `input_seq`/`fence` value used by trusted local callers (the Tauri UI):
+/// `input_seq`/`fence` value used by trusted local callers:
 /// unsequenced input that bypasses fencing.
 pub const LOCAL_OWNER: u64 = 0;
 
@@ -1197,7 +1194,7 @@ mod tests {
     }
 
     /// A paste larger than the PTY input buffer, sent while the foreground
-    /// program is not reading, must not block the caller: the Tauri command
+    /// program is not reading, must not block the caller: the input handler
     /// used to run on the main thread and froze every window.
     #[cfg(unix)]
     #[test]

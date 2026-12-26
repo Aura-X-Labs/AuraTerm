@@ -41,12 +41,12 @@ class CompareTest(unittest.TestCase):
         for pair in self.data["rounds"]:
             pair["webgl"] = True
             for key, n in SAMPLES.items():
-                pair["tauri"][key] = [1.0] * n
+                pair["baseline"][key] = [1.0] * n
                 pair["gpui"][key] = [0.8 if key == "quad_ms" else 1.1] * n
 
     def test_exact_thresholds_and_nearest_rank(self):
         self.assertEqual(compare(self.data)["performance_only"], "pass")
-        group = self.data["rounds"][0]["tauri"]
+        group = self.data["rounds"][0]["baseline"]
         group["idle_ms"] = list(range(500, 0, -1))
         self.assertEqual(summarize(group)["idle_ms"],
                          {"p50": 250.5, "p95": 475, "min": 1, "max": 500, "count": 500})

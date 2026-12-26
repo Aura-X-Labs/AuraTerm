@@ -1,7 +1,7 @@
 //! Native services are enabled only for interactive preview windows. A pane
 //! owns a lease, never credentials, and disappears from the router on exit.
 use auraterm_services::{
-    self as services, AppHandle, Manager,
+    self as services, ServiceContext,
     shared_session::{SessionProtocol, SharedSessionPort},
     zmodem::ZmodemState,
 };
@@ -109,7 +109,7 @@ impl SharedSessionPort for Router {
 }
 
 pub struct Workflows {
-    pub app: AppHandle,
+    pub app: ServiceContext,
     router: Arc<Router>,
     pub root: PathBuf,
     pub sync: tokio::sync::Mutex<()>,
@@ -119,7 +119,7 @@ impl Workflows {
     pub fn new(root: PathBuf) -> Self {
         let router = Arc::new(Router::default());
         let sink = Arc::downgrade(&router);
-        let app = AppHandle::new(root.clone(), router.clone(), move |name, v| {
+        let app = ServiceContext::new(root.clone(), router.clone(), move |name, v| {
             if let Some(r) = sink.upgrade() {
                 r.notify(name, v)
             }
@@ -276,7 +276,7 @@ pub struct Stream {
     lease: Arc<PtyLease>,
     broker: Weak<PtyBroker>,
     router: Weak<Router>,
-    app: AppHandle,
+    app: ServiceContext,
     protocol: Mutex<Option<SessionProtocol>>,
     control: Mutex<Option<Instant>>,
     output: Mutex<Output>,

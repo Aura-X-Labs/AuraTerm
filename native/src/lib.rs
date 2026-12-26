@@ -1,4 +1,4 @@
-#[path = "../../src-tauri/src/zmodem/detector.rs"]
+#[path = "../services/src/zmodem/detector.rs"]
 mod detector;
 pub mod layout;
 #[cfg(feature = "workflows")]
@@ -11,26 +11,24 @@ pub mod transport;
 pub mod workspace;
 
 #[rustfmt::skip]
-#[path = "../../src-tauri/src/connection_test.rs"]
+#[path = "../services/src/connection_test.rs"]
 pub mod connection_test;
 
 #[rustfmt::skip]
-#[path = "../../src-tauri/src/serial_link.rs"]
-// Shared with the edition 2021 client, which cannot use let chains.
 #[allow(dead_code, clippy::collapsible_if)]
 pub mod serial_link;
 
 #[rustfmt::skip]
-#[path = "../../src-tauri/src/serial_params.rs"]
+#[path = "../services/src/serial_params.rs"]
 pub mod serial_params;
 
 #[rustfmt::skip]
-#[path = "../../src-tauri/src/rfc2217.rs"]
+#[path = "../services/src/rfc2217.rs"]
 #[allow(clippy::collapsible_if)]
 pub mod rfc2217;
 
 #[rustfmt::skip]
-#[path = "../../src-tauri/src/telnet_codec.rs"]
+#[path = "../services/src/telnet_codec.rs"]
 #[allow(clippy::collapsible_if)]
 pub mod util;
 
