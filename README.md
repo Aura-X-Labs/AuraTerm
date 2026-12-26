@@ -117,8 +117,8 @@ Platform notes:
 | Tool | Version | Notes |
 | --- | --- | --- |
 | Rust | stable | via [rustup](https://rustup.rs/) |
-| Node.js | 20 (18+ works) | matches CI |
-| Python 3 | any recent | used by the version-sync and release scripts |
+| Node.js | 24 recommended | CI uses 24. Also supports 20.x from 20.19 and 22.x from 22.13 |
+| Python 3 | any recent | used for dependency checks, version sync and release scripts |
 
 On Ubuntu/Debian also install the Tauri system libraries:
 
@@ -131,8 +131,16 @@ sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev 
 ```bash
 git clone https://github.com/Aura-X-Labs/AuraTerm.git
 cd AuraTerm
-npm install
-npm run tauri dev        # hot-reloading dev build (or: make run)
+make run
+```
+
+If you have Make, use `make run` to start the app with hot reload. It runs `npm ci` only when a frontend package is missing, a version differs from the lockfile or `package-lock.json` has changed.
+
+Without Make, run these commands from the repository root.
+
+```bash
+npm ci
+npm run tauri -- dev
 ```
 
 The Vite dev server binds **port 1420** and fails if it is taken.
@@ -148,12 +156,14 @@ make build               # same, with timing and platform-appropriate bundle tar
 
 ### Everyday checks
 
-```bash
-npm run build                          # vue-tsc type-check + Vite build
-cd src-tauri && cargo check            # Rust compile check
-make update                            # bump npm + cargo deps within current ranges
-make clean                             # remove src-tauri/target and dist
-```
+| Command | Purpose |
+| --- | --- |
+| `make diag` | Check the toolchain and frontend dependencies without changing files |
+| `make install` | Reinstall locked frontend dependencies with `npm ci` |
+| `npm run build` | Run vue-tsc and build with Vite |
+| `cargo check --manifest-path src-tauri/Cargo.toml` | Check the Rust backend |
+| `make update` | Use only to intentionally upgrade npm and Rust dependencies |
+| `make clean` | Remove `src-tauri/target` and `dist` |
 
 ---
 
@@ -163,11 +173,11 @@ make clean                             # remove src-tauri/target and dist
 | --- | --- | --- |
 | Frontend (Vitest) | `npm test` | composables, bookmarks, cloud sync, Live Sync status, terminal behaviour (`src/__tests__/`) |
 | Rust | `cd src-tauri && cargo test --bin auraterm` | settings round-trips, SSH reconnect state machine, known_hosts parsing, RFC 2217, E2EE, relay admission — in `mod tests` next to the code |
-| Release scripts | `make test-scripts` | the Python scripts that write into the website checkout |
+| Python scripts | `make test-scripts` | frontend dependency checks and website release sync |
 
 CI (`.github/workflows/ci.yml`) runs all three plus `cargo check` and full Tauri builds on Ubuntu, macOS arm64 and Windows for every push to `main`/`dev` and every PR.
 
-Anything that touches a live PTY, real SSH host or physical serial port is still verified by hand with `npm run tauri dev`. A tiny RFC 2217 server for local testing is included at `scripts/rfc2217_test_server.py`.
+Use `make run` or `npm run tauri -- dev` to check live PTYs, real SSH hosts and physical serial ports by hand. A tiny RFC 2217 server for local testing is included at `scripts/rfc2217_test_server.py`.
 
 ---
 
