@@ -1,4 +1,4 @@
-.PHONY: all build run clean help release test-scripts update
+.PHONY: all build run install diag clean help release test-scripts update
 
 all: help
 
@@ -29,20 +29,29 @@ build: clean
 	$(call run_timed,npm run tauri -- build --bundles $(BUNDLE))
 
 run:
+	@python scripts/frontend_deps.py ensure
 	npm run tauri -- dev
+
+install:
+	@python scripts/frontend_deps.py install
+
+diag:
+	@python scripts/frontend_deps.py diag
 
 clean:
 	@python -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ('src-tauri/target', 'dist')]"
 
 help:
 	@echo "Makefile targets:"
-	@echo "  all       - Build the application (default)"
+	@echo "  all       - Show this help message (default)"
 	@echo "  build     - Build the application"
-	@echo "  run       - Run AuraTerm in development mode"
+	@echo "  run       - Check frontend dependencies, repair if needed, then start AuraTerm"
+	@echo "  install   - Reinstall locked frontend dependencies with npm ci"
+	@echo "  diag      - Check development tools and frontend dependencies without installing"
 	@echo "  clean     - Remove build artifacts"
 	@echo "  update    - Update npm and cargo dependencies to the latest compatible versions"
 	@echo "  release   - Sync the changelog + current version into the AuraXLabs site checkout"
-	@echo "  test-scripts - Run the unit tests for the Python release scripts"
+	@echo "  test-scripts - Run the Python script tests"
 	@echo "  help      - Show this help message"
 
 release:
@@ -53,7 +62,7 @@ release:
 # a silent failure there leaves the site on the previous version with nothing
 # in AuraTerm going red, so they carry their own tests.
 test-scripts:
-	@python -m unittest discover -s scripts -p 'test_*.py'
+	@python -m unittest discover -s scripts -p "test_*.py"
 
 # Bring dependencies up to the newest versions the manifests already allow.
 # `npm install` comes first on purpose: it re-syncs node_modules with
