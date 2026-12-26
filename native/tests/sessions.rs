@@ -119,6 +119,43 @@ fn natural_exit_drains_the_last_bytes_and_partial_signature() {
 }
 
 #[test]
+fn stale_pane_and_failed_duplicate_cannot_touch_a_reopened_id() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let open = || Session::start(broker.clone(), request("shared"), tx.clone());
+    let old = open();
+    eventually(|| broker.contains("shared"));
+    adapter.emit_exit("shared", "done");
+    eventually(|| old.screen.lock().unwrap().status == "done");
+    let current = open();
+    eventually(|| current.screen.lock().unwrap().status.is_empty());
+    let duplicate = open();
+    eventually(|| {
+        duplicate
+            .screen
+            .lock()
+            .unwrap()
+            .status
+            .contains("already exists")
+    });
+    old.send(b"wrong");
+    duplicate.send(b"wrong");
+    old.resize(TerminalSize {
+        cols: 130,
+        rows: 45,
+    });
+    drop(old);
+    drop(duplicate);
+    assert!(broker.contains("shared"));
+    current.send(b"right");
+    adapter.emit_output("shared", b"current");
+    eventually(|| current.screen.lock().unwrap().bytes == 7);
+    let state = adapter.state.lock().unwrap();
+    assert_eq!(state.writes, [("shared".into(), b"right".to_vec())]);
+    assert!(!state.resizes.iter().any(|(_, s)| s.cols == 130));
+}
+
+#[test]
 fn split_transfer_header_never_reaches_vt() {
     let (adapter, broker) = setup();
     let (tx, _) = async_channel::bounded(1);
@@ -132,4 +169,35 @@ fn split_transfer_header_never_reaches_vt() {
         pane.screen.lock().unwrap().model.selection((0, 0), (20, 0)),
         "plain"
     );
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn paced_records_match_the_independent_p0_fixtures_and_scrolled_grid() {
+    use auraterm_native::session::log_record;
+    use auraterm_terminal_model::TerminalModel;
+
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../plans/gpui-baseline/fixtures/logs.json")).unwrap();
+    let mut model = TerminalModel::new(80, 3);
+    assert_eq!(model.preceding_row(), None);
+    for (number, expected) in fixture["records"].as_object().unwrap() {
+        let record = log_record(number.parse().unwrap());
+        assert_eq!(record.len(), 64);
+        assert_eq!(record, expected.as_str().unwrap());
+        for byte in record.as_bytes() {
+            model.feed(std::slice::from_ref(byte));
+        }
+        let row = model.preceding_row().unwrap();
+        assert_eq!(
+            row.trim_end(),
+            record
+                .split_once('m')
+                .unwrap()
+                .1
+                .split('\x1b')
+                .next()
+                .unwrap()
+        );
+    }
 }

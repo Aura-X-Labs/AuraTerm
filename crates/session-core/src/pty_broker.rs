@@ -28,7 +28,7 @@ use std::thread;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 use crate::pending_starts::{PendingStarts, StartTicket, CLOSED_WHILE_CONNECTING};
-use crate::terminal_event_hub::{PtyAudience, TerminalEvent, TerminalEventHub};
+use crate::terminal_event_hub::{PtyAudience, SubscriptionToken, TerminalEvent, TerminalEventHub};
 
 pub type TerminalError = String;
 
@@ -97,10 +97,74 @@ pub trait TerminalHandle: Send {
 }
 
 struct SessionEntry {
+    generation: Arc<std::sync::atomic::AtomicBool>,
     handle: Box<dyn TerminalHandle>,
     last_input_seq: u64,
     last_fence: u64,
     audience: Arc<PtyAudience>,
+}
+
+/// An asynchronous pane may outlive the PTY it opened. Never resolve a late
+/// reply, resize or close by logical id alone.
+pub struct PtyLease {
+    id: String,
+    generation: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PtyLease {
+    pub fn from_ticket(id: &str, ticket: &StartTicket) -> Self {
+        assert!(ticket.matches(id));
+        Self {
+            id: id.to_owned(),
+            generation: ticket.generation(),
+        }
+    }
+
+    fn owns(&self, entry: &SessionEntry) -> bool {
+        Arc::ptr_eq(&self.generation, &entry.generation)
+    }
+
+    pub fn write(&self, broker: &PtyBroker, bytes: &[u8]) -> Result<(), TerminalError> {
+        let sessions = broker.sessions.lock().map_err(|e| e.to_string())?;
+        let entry = sessions
+            .get(&self.id)
+            .filter(|e| self.owns(e))
+            .ok_or("PTY session no longer active")?;
+        entry.handle.write(bytes)
+    }
+
+    pub fn resize(&self, broker: &PtyBroker, size: TerminalSize) -> Result<(), TerminalError> {
+        let sessions = broker.sessions.lock().map_err(|e| e.to_string())?;
+        if let Some(entry) = sessions.get(&self.id).filter(|e| self.owns(e)) {
+            entry.handle.resize(size.bounded())?;
+        }
+        Ok(())
+    }
+
+    pub fn close(&self, broker: &PtyBroker) -> Result<(), TerminalError> {
+        let entry = {
+            let mut sessions = broker.sessions.lock().map_err(|e| e.to_string())?;
+            self.generation
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if !sessions.get(&self.id).is_some_and(|e| self.owns(e)) {
+                return Ok(());
+            }
+            let entry = sessions.remove(&self.id).unwrap();
+            broker.hub.retire_pty(&self.id, &entry.audience);
+            entry
+        };
+        let mut handle = entry.handle;
+        handle.close(CloseReason::LocalRequest)
+    }
+}
+
+impl TerminalSize {
+    fn bounded(self) -> Self {
+        Self {
+            cols: self.cols.clamp(1, MAX_COLS),
+            rows: self.rows.clamp(1, MAX_ROWS),
+        }
+    }
 }
 
 pub struct PtyBroker {
@@ -148,7 +212,30 @@ impl PtyBroker {
         ticket: &StartTicket,
         request: OpenTerminalRequest,
     ) -> Result<(), TerminalError> {
+        self.open_with(ticket, request, |_, _| ())
+    }
+
+    /// Subscribe after a successful open, before starting the event pump.
+    /// A failed duplicate must not see the live session's output.
+    pub fn open_subscribed(
+        &self,
+        ticket: &StartTicket,
+        request: OpenTerminalRequest,
+        callback: impl FnMut(&TerminalEvent) + Send + 'static,
+    ) -> Result<SubscriptionToken, TerminalError> {
+        self.open_with(ticket, request, |hub, id| hub.subscribe(id, callback))
+    }
+
+    fn open_with<T>(
+        &self,
+        ticket: &StartTicket,
+        request: OpenTerminalRequest,
+        register: impl FnOnce(&TerminalEventHub, &str) -> T,
+    ) -> Result<T, TerminalError> {
         let session_id = request.session_id.clone();
+        if !ticket.matches(&session_id) {
+            return Err("PTY ticket belongs to another session".into());
+        }
         {
             let sessions = self.sessions.lock().map_err(|e| e.to_string())?;
             if ticket.is_cancelled() {
@@ -165,6 +252,7 @@ impl PtyBroker {
             .ok_or_else(|| "terminal backend produced no event stream".to_string())?;
 
         let audience = Arc::new(PtyAudience::default());
+        let registration;
         {
             let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
             // Checked under the session lock, which `close` cancels under: a
@@ -174,9 +262,16 @@ impl PtyBroker {
                 let _ = handle.close(CloseReason::LocalRequest);
                 return Err(CLOSED_WHILE_CONNECTING.to_string());
             }
+            if sessions.contains_key(&session_id) {
+                drop(sessions);
+                let _ = handle.close(CloseReason::LocalRequest);
+                return Err(format!("PTY session already exists: {session_id}"));
+            }
+            registration = register(&self.hub, &session_id);
             sessions.insert(
                 session_id.clone(),
                 SessionEntry {
+                    generation: ticket.generation(),
                     handle,
                     last_input_seq: 0,
                     last_fence: 0,
@@ -216,7 +311,7 @@ impl PtyBroker {
             hub.drop_pty(&session_id, &audience);
         });
 
-        Ok(())
+        Ok(registration)
     }
 
     /// Write `bytes` to the session. Sequenced input (`input_seq > 0`) must
@@ -276,11 +371,7 @@ impl PtyBroker {
             return Ok(());
         };
         Self::check_fence(entry, fence)?;
-        let bounded = TerminalSize {
-            cols: size.cols.clamp(1, MAX_COLS),
-            rows: size.rows.clamp(1, MAX_ROWS),
-        };
-        entry.handle.resize(bounded)
+        entry.handle.resize(size.bounded())
     }
 
     /// Close and forget the session, or cancel its open if the shell is still
@@ -409,6 +500,32 @@ impl LocalTerminalPort for SmokePtyAdapter {
             cmd
         };
         PortablePtyAdapter::spawn(request.size, command)
+    }
+}
+
+/// Launch a fixed, unbuffered echo workload directly in a PTY. No login shell.
+pub struct EchoProbe {
+    pub python: std::path::PathBuf,
+    pub workload: std::path::PathBuf,
+}
+
+impl LocalTerminalPort for EchoProbe {
+    fn open(
+        &self,
+        request: &OpenTerminalRequest,
+    ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+        let mut cmd = CommandBuilder::new(&self.python);
+        cmd.env_clear();
+        #[cfg(windows)]
+        cmd.env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?,
+        );
+        cmd.arg("-I");
+        cmd.arg("-u");
+        cmd.arg(&self.workload);
+        cmd.arg("echo");
+        PortablePtyAdapter::spawn(request.size, cmd)
     }
 }
 

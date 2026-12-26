@@ -2,6 +2,8 @@
 //! database. A pinned host key is mandatory before offering the test key.
 #[path = "../../src-tauri/src/ssh/auth.rs"]
 mod auth;
+mod loopback;
+pub use loopback::numbered_echo;
 #[cfg(test)]
 mod tests;
 use auraterm_session_core::{
