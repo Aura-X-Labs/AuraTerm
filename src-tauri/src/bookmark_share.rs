@@ -573,12 +573,30 @@ mod tests {
         const { assert!(SECRET_LEN > crate::assist::SECRET_LEN) };
     }
 
-    /// `tauri::test::mock_app()` resolves to **one shared config directory**,
-    /// so every test that touches the subscription store works on the same
-    /// file. The store is read-modify-write, so two of them running in
-    /// parallel silently drop each other's rows: hold this while touching it,
-    /// own a distinct bundle id, and clean up afterwards.
-    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The default mock's empty identifier resolves to the user's config
+    /// root. Keep each test's subscription file and local key in a private
+    /// temporary directory, even when suites run in parallel.
+    struct TestStore(std::path::PathBuf);
+
+    impl Drop for TestStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn isolated_app() -> (TestStore, tauri::App<tauri::test::MockRuntime>) {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let dir = std::env::temp_dir().join(format!("auraterm-share-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let store = TestStore(dir);
+        let mut context = mock_context(noop_assets());
+        // Tauri joins its config root with this identifier. An absolute
+        // path replaces the root on desktop platforms.
+        context.config_mut().identifier = store.0.to_str().unwrap().to_owned();
+        let app = mock_builder().build(context).unwrap();
+        assert_eq!(app.path().app_config_dir().unwrap(), store.0);
+        (store, app)
+    }
 
     fn rows_for<'a>(views: &'a [SubscriptionView], bundle: &str) -> Vec<&'a SubscriptionView> {
         views.iter().filter(|view| view.bundle_id == bundle).collect()
@@ -586,8 +604,7 @@ mod tests {
 
     #[test]
     fn subscriptions_round_trip_and_keep_one_row_per_bundle() {
-        let _guard = STORE.lock().unwrap_or_else(|error| error.into_inner());
-        let app = tauri::test::mock_app();
+        let (_store, app) = isolated_app();
         let handle = app.handle().clone();
         let bundle = "bundle-round-trip";
 
@@ -616,8 +633,7 @@ mod tests {
 
     #[test]
     fn the_frontend_never_receives_a_stored_share_code() {
-        let _guard = STORE.lock().unwrap_or_else(|error| error.into_inner());
-        let app = tauri::test::mock_app();
+        let (_store, app) = isolated_app();
         let handle = app.handle().clone();
         let bundle = "bundle-no-code-leak";
         let code = format_code("BCDF", &generate_secret());

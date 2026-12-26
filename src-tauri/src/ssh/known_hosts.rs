@@ -12,7 +12,7 @@
 //! - [`prompt_for_host_key_override`] which asks the user whether to trust a
 //!   newly-observed fingerprint when a mismatch is detected.
 
-use russh::{client, keys::HashAlg, ChannelOpenFailure};
+use russh::{client, ChannelOpenFailure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -75,19 +75,16 @@ impl client::Handler for ClientHandler {
         server_public_key: &russh::keys::PublicKey,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
         let observed = self.observed_fingerprint.clone();
-        let expected = self.expected_fingerprint.clone();
-        let fingerprint = server_public_key.fingerprint(HashAlg::Sha256).to_string();
+        let (fingerprint, accepted) = super::auth::check_fingerprint(
+            server_public_key, self.expected_fingerprint.as_deref(),
+        );
 
         async move {
             if let Ok(mut guard) = observed.lock() {
-                *guard = Some(fingerprint.clone());
+                *guard = Some(fingerprint);
             }
 
-            if let Some(expected_fingerprint) = expected {
-                return Ok(expected_fingerprint == fingerprint);
-            }
-
-            Ok(true)
+            Ok(accepted)
         }
     }
 

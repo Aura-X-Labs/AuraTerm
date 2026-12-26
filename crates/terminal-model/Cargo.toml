@@ -1,0 +1,13 @@
+[package]
+name = "auraterm-terminal-model"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

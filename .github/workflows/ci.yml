@@ -34,6 +34,57 @@ jobs:
       - name: Run release script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
+      - name: Check migration fixtures against the locked frontend
+        run: |
+          python3 -m unittest discover -s scripts/gpui-baseline -p 'test_*.py'
+          node crates/terminal-model/tests/xterm.mjs
+          python3 scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
+          node scripts/gpui-baseline/xterm.cjs fixture.bin
+
+  native:
+    name: Native validation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/session-core -> target
+            crates/terminal-model -> target
+            native -> target
+      - name: Install GPUI libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig1-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev
+      - name: Test shared sessions and replay
+        shell: bash
+        run: |
+          for lib in crates/session-core crates/terminal-model; do
+            cargo fmt --manifest-path "$lib/Cargo.toml" --check
+            cargo test --locked --manifest-path "$lib/Cargo.toml"
+            cargo clippy --locked --manifest-path "$lib/Cargo.toml" --all-targets -- -D warnings
+          done
+          python scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
+          cargo run --locked --manifest-path crates/terminal-model/Cargo.toml --example replay -- fixture.bin
+      - name: Build native application and test adapters
+        working-directory: native
+        run: |
+          cargo fmt --check
+          cargo build --locked
+          cargo test --locked --all-features
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+
   rust-check:
     name: Rust Check & Tests
     runs-on: ubuntu-latest

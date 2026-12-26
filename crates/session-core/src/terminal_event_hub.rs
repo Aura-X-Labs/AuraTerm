@@ -8,10 +8,8 @@
 //! UTF-8 decoding on its side of the seam.
 //!
 //! Dispatch is synchronous on the publisher's (reader) thread, which preserves
-//! the natural backpressure the inline pump had before this seam existed: the
-//! PTY read loop does not read the next chunk until every subscriber has
-//! consumed the current one. Subscribers that need buffering (cloud adapters)
-//! must manage their own bounded queues.
+//! backpressure from slow consumers. The PTY reader can only run ahead by
+//! its bounded queue. Subscribers that need buffering must bound it too.
 //!
 //! Locking: the subscriber map lock is never held while a callback runs, so a
 //! callback may freely subscribe/unsubscribe other sessions. A callback must
@@ -19,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One event on a terminal session's output path.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,8 +36,14 @@ type Callback = Box<dyn FnMut(&TerminalEvent) + Send>;
 
 struct Subscriber {
     token: u64,
+    retired: Option<SubscriptionMark>,
     callback: Arc<Mutex<Callback>>,
 }
+
+/// While a PTY is live it publishes to current subscribers. On close they
+/// move to a private audience so even a delayed Exit reaches only them.
+#[derive(Default)]
+pub(crate) struct PtyAudience(OnceLock<SubscriptionMark>);
 
 /// Handle returned by [`TerminalEventHub::subscribe`]; pass it back to
 /// [`TerminalEventHub::unsubscribe`] to stop receiving events.
@@ -77,13 +81,14 @@ impl TerminalEventHub {
         session_id: &str,
         callback: impl FnMut(&TerminalEvent) + Send + 'static,
     ) -> SubscriptionToken {
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         guard
             .entry(session_id.to_string())
             .or_default()
             .push(Subscriber {
                 token,
+                retired: None,
                 callback: Arc::new(Mutex::new(Box::new(callback))),
             });
         SubscriptionToken {
@@ -92,7 +97,6 @@ impl TerminalEventHub {
         }
     }
 
-    #[allow(dead_code)] // used by tests and the Cloud Console agent (next phase)
     pub fn unsubscribe(&self, subscription: &SubscriptionToken) {
         let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(list) = guard.get_mut(&subscription.session_id) {
@@ -107,7 +111,35 @@ impl TerminalEventHub {
     /// order, on the calling thread. Publishing to a session nobody follows is
     /// a no-op.
     pub fn publish(&self, session_id: &str, event: &TerminalEvent) {
-        self.publish_before(session_id, event, SubscriptionMark::ALL);
+        self.publish_matching(session_id, event, |s| s.retired.is_none());
+    }
+
+    /// Change the audience and tag the subscribers under the same lock as
+    /// dispatch snapshots. No callback runs under this lock.
+    pub(crate) fn retire_pty(&self, session_id: &str, audience: &PtyAudience) {
+        let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        let mark = SubscriptionMark(self.next_token.fetch_add(1, Ordering::Relaxed));
+        let _ = audience.0.set(mark);
+        if let Some(list) = guard.get_mut(session_id) {
+            for subscriber in list {
+                subscriber.retired.get_or_insert(mark);
+            }
+        }
+    }
+
+    pub(crate) fn publish_pty(
+        &self,
+        session_id: &str,
+        event: &TerminalEvent,
+        audience: &PtyAudience,
+    ) {
+        self.publish_matching(session_id, event, |s| {
+            s.retired.as_ref() == audience.0.get()
+        });
+    }
+
+    pub(crate) fn drop_pty(&self, session_id: &str, audience: &PtyAudience) {
+        self.drop_matching(session_id, |s| s.retired.as_ref() == audience.0.get());
     }
 
     /// The point in subscription order reached so far: every subscription
@@ -122,12 +154,21 @@ impl TerminalEventHub {
 
     /// [`publish`](Self::publish), limited to subscriptions made before `mark`.
     pub fn publish_before(&self, session_id: &str, event: &TerminalEvent, mark: SubscriptionMark) {
+        self.publish_matching(session_id, event, |s| s.token < mark.0);
+    }
+
+    fn publish_matching(
+        &self,
+        session_id: &str,
+        event: &TerminalEvent,
+        matches: impl Fn(&Subscriber) -> bool,
+    ) {
         let callbacks: Vec<Arc<Mutex<Callback>>> = {
             let guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
             match guard.get(session_id) {
                 Some(list) => list
                     .iter()
-                    .filter(|s| s.token < mark.0)
+                    .filter(|s| matches(s))
                     .map(|s| Arc::clone(&s.callback))
                     .collect(),
                 None => return,
@@ -142,7 +183,6 @@ impl TerminalEventHub {
 
     /// Remove every subscriber of `session_id` (used once a session's event
     /// stream has ended for good).
-    #[allow(dead_code)] // sessions now drop up to a mark; see `drop_session_before`
     pub fn drop_session(&self, session_id: &str) {
         self.drop_session_before(session_id, SubscriptionMark::ALL);
     }
@@ -150,9 +190,13 @@ impl TerminalEventHub {
     /// [`drop_session`](Self::drop_session), limited to subscriptions made
     /// before `mark`; later ones belong to a newer session with the same id.
     pub fn drop_session_before(&self, session_id: &str, mark: SubscriptionMark) {
+        self.drop_matching(session_id, |s| s.token < mark.0);
+    }
+
+    fn drop_matching(&self, session_id: &str, matches: impl Fn(&Subscriber) -> bool) {
         let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(list) = guard.get_mut(session_id) {
-            list.retain(|s| s.token >= mark.0);
+            list.retain(|s| !matches(s));
             if list.is_empty() {
                 guard.remove(session_id);
             }

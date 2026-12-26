@@ -1,7 +1,7 @@
 use russh::{
     client,
     keys::{
-        agent::{client::AgentClient, AgentIdentity}, decode_secret_key, PrivateKeyWithHashAlg,
+        agent::{client::AgentClient, AgentIdentity},
     },
     ChannelMsg, MethodKind,
 };
@@ -52,6 +52,8 @@ pub(super) async fn connect_local_agent_stream() -> Result<LocalAgentStream, Str
         .map_err(|error| format!("OpenSSH agent and Pageant are unavailable: {error}"))
 }
 
+mod auth;
+use auth::{authenticate_with_decoded_key, decode_private_key};
 mod types;
 mod known_hosts;
 mod transfer;
@@ -1239,28 +1241,6 @@ fn effective_auth_method(
         else if password.is_some() { "password".to_string() }
         else { "none".to_string() }
     })
-}
-
-/// Decode an OpenSSH/PEM private key. An empty passphrase means none.
-fn decode_private_key(key: &str, passphrase: Option<&str>) -> Result<russh::keys::PrivateKey, String> {
-    decode_secret_key(key, passphrase.filter(|value| !value.is_empty()))
-        .map_err(|error| format!("Private key parse error: {error}"))
-}
-
-/// Offer one already-decoded key. The server's verdict comes back as-is so the
-/// caller decides what a rejection means.
-async fn authenticate_with_decoded_key(
-    session: &mut client::Handle<known_hosts::ClientHandler>,
-    user: String,
-    key: Arc<russh::keys::PrivateKey>,
-) -> Result<client::AuthResult, String> {
-    let rsa_hash = session.best_supported_rsa_hash().await
-        .map_err(|error| format!("Failed to determine RSA hash algorithm: {error}"))?
-        .flatten();
-    session
-        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, rsa_hash))
-        .await
-        .map_err(|error| format!("Private key auth error: {error}"))
 }
 
 /// Why agent authentication never got a verdict from the server.

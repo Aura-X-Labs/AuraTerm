@@ -2018,10 +2018,13 @@ mod import_tests {
         let locked = crate::ssh::ssh_generate_key_pair(Some("pw".to_string()), None).unwrap().private_key;
         let home = Path::new("/home/alice");
         let reader = |path: &Path| -> Option<String> {
-            match path.to_str()? {
-                "/home/alice/.ssh/id_plain" => Some(plain.clone()),
-                "/home/alice/.ssh/id_locked" => Some(locked.clone()),
-                _ => None,
+            // Home expansion uses the platform's path separator.
+            if path == home.join(".ssh/id_plain") {
+                Some(plain.clone())
+            } else if path == home.join(".ssh/id_locked") {
+                Some(locked.clone())
+            } else {
+                None
             }
         };
         let config = r#"

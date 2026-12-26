@@ -1,0 +1,592 @@
+use auraterm_native::session::Session;
+use auraterm_session_core::pty_broker::{OpenTerminalRequest, PtyBroker, TerminalSize};
+use auraterm_terminal_model::{BACKGROUND, MouseAction, Snapshot};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollWheelEvent, TextRun, UTF16Selection, Window, canvas, div, fill, font,
+    point, prelude::*, px, rgb, size,
+};
+use std::{ops::Range, sync::Arc};
+
+#[derive(Clone, Copy)]
+struct Metrics(f32);
+
+impl Metrics {
+    fn width(self) -> f32 {
+        (self.0 * 0.6).round()
+    }
+    fn height(self) -> f32 {
+        (self.0 * 1.33).round()
+    }
+}
+const FONT: &str = if cfg!(windows) {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};
+type Position = (usize, usize);
+
+pub struct Pane {
+    pub focus: FocusHandle,
+    pub session: Session,
+    pub smoke_marker: Option<String>,
+    pub painted: bool,
+    metrics: Metrics,
+    last_motion: Option<Position>,
+    bounds: Bounds<Pixels>,
+    caret: Bounds<Pixels>,
+    selection: Option<(Position, Position)>,
+    scroll: f32,
+    marked: Vec<u16>,
+    ime_selection: Range<usize>,
+}
+
+impl Pane {
+    pub fn new(
+        broker: Arc<PtyBroker>,
+        request: OpenTerminalRequest,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, rx) = async_channel::bounded(1);
+        cx.spawn(async move |view, cx| {
+            while rx.recv().await.is_ok() {
+                if view.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            loop {
+                gpui::Timer::after(std::time::Duration::from_millis(100)).await;
+                if view
+                    .update(cx, |pane, cx| {
+                        let mut screen = pane.session.screen.lock().unwrap();
+                        if screen.model.flush_expired() {
+                            let replies = screen.model.take_replies();
+                            drop(screen);
+                            pane.session.send(&replies);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            focus: cx.focus_handle(),
+            session: Session::start(broker, request, tx),
+            smoke_marker: None,
+            painted: false,
+            metrics: Metrics(15.),
+            last_motion: None,
+            bounds: Bounds::default(),
+            caret: Bounds::default(),
+            selection: None,
+            scroll: 0.,
+            marked: Vec::new(),
+            ime_selection: 0..0,
+        }
+    }
+
+    fn cell(&self, p: Point<Pixels>) -> Position {
+        let col = ((p.x - self.bounds.left()) / px(self.metrics.width())) as usize;
+        let row = ((p.y - self.bounds.top()) / px(self.metrics.height())) as usize;
+        let size = self.session.screen.lock().unwrap().size;
+        (
+            col.min(size.cols as usize - 1),
+            row.min(size.rows as usize - 1),
+        )
+    }
+
+    fn mouse(
+        &mut self,
+        action: MouseAction,
+        at: Position,
+        modifiers: Modifiers,
+        count: usize,
+    ) -> bool {
+        if modifiers.shift {
+            return false;
+        }
+        let report = self.session.screen.lock().unwrap().model.mouse_report(
+            action,
+            at,
+            modifiers.control,
+            modifiers.alt,
+        );
+        if let Some(bytes) = report {
+            if !bytes.is_empty() {
+                self.session.send(&bytes.repeat(count));
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.selection = None;
+        self.session.screen.lock().unwrap().model.scroll_to_bottom();
+        self.session.send(bytes);
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.marked.is_empty() {
+            return;
+        }
+        let key = &event.keystroke;
+        let m = key.modifiers;
+        let shortcut = (m.control && m.shift) || (cfg!(target_os = "macos") && m.platform);
+        if (m.control || (cfg!(target_os = "macos") && m.platform))
+            && matches!(key.key.as_str(), "=" | "+" | "-" | "0")
+        {
+            self.metrics.0 = match key.key.as_str() {
+                "-" => (self.metrics.0 - 1.).max(9.),
+                "0" => 15.,
+                _ => (self.metrics.0 + 1.).min(32.),
+            };
+            self.selection = None;
+            cx.notify();
+        } else if shortcut && key.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let bytes = self.session.screen.lock().unwrap().model.paste(&text);
+                self.send(&bytes, cx);
+            }
+        } else if shortcut && key.key == "c" {
+            if let Some((a, b)) = self.selection {
+                let text = self.session.screen.lock().unwrap().model.selection(a, b);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        } else {
+            let app = self
+                .session
+                .screen
+                .lock()
+                .unwrap()
+                .model
+                .application_cursor();
+            let Some(bytes) = encode_key(key, app) else {
+                return;
+            };
+            self.send(&bytes, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn draw(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.bounds = bounds;
+        self.session.resize(TerminalSize {
+            cols: (bounds.size.width / px(self.metrics.width())).clamp(2., 4000.) as u16,
+            rows: (bounds.size.height / px(self.metrics.height())).clamp(1., 4000.) as u16,
+        });
+        let (snap, status) = {
+            let state = self.session.screen.lock().unwrap();
+            (state.model.snapshot(), state.status.clone())
+        };
+        window.handle_input(
+            &self.focus,
+            ElementInputHandler::new(bounds, cx.entity()),
+            cx,
+        );
+        let origin = |col: usize, row: usize| {
+            point(
+                bounds.left() + px(self.metrics.width() * col as f32),
+                bounds.top() + px(self.metrics.height() * row as f32),
+            )
+        };
+        let cursor = snap.cursor.unwrap_or_default();
+        self.caret = Bounds::new(
+            origin(cursor.0, cursor.1),
+            size(px(self.metrics.width()), px(self.metrics.height())),
+        );
+        let cursor_visible = snap.cursor.is_some();
+        if let Some(marker) = &self.smoke_marker {
+            self.painted = snap.lines.iter().any(|row| {
+                row.iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .contains(marker)
+            });
+        }
+        self.metrics
+            .paint_grid(snap, self.selection, bounds, window, cx);
+        if self.focus.is_focused(window) {
+            if !self.marked.is_empty() {
+                self.metrics.paint_text(
+                    String::from_utf16_lossy(&self.marked),
+                    (0x101820, Some(0x9de7dc)),
+                    self.caret.origin,
+                    false,
+                    window,
+                    cx,
+                );
+            } else if cursor_visible {
+                window.paint_quad(fill(
+                    Bounds::new(self.caret.origin, size(px(2.), px(self.metrics.height()))),
+                    rgb(0x89e2ca),
+                ));
+            }
+        }
+        if !status.is_empty() {
+            let text = status.replace(['\n', '\r'], " ");
+            self.metrics.paint_text(
+                text,
+                (0xffdfb0, Some(0x482e1f)),
+                point(bounds.left(), bounds.bottom() - px(self.metrics.height())),
+                false,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+fn encode_key(key: &Keystroke, app: bool) -> Option<Vec<u8>> {
+    let m = key.modifiers;
+    if m.platform || (m.control && m.alt) {
+        return None;
+    }
+    let code = match key.key.as_str() {
+        "enter" => "\r",
+        "backspace" => "\x7f",
+        "escape" => "\x1b",
+        "tab" if m.control => return None,
+        "tab" if m.shift => "\x1b[Z",
+        "tab" => "\t",
+        "insert" => "\x1b[2~",
+        "delete" => "\x1b[3~",
+        "pageup" => "\x1b[5~",
+        "pagedown" => "\x1b[6~",
+        "up" | "down" | "right" | "left" | "home" | "end" => {
+            let final_byte = match key.key.as_str() {
+                "up" => 'A',
+                "down" => 'B',
+                "right" => 'C',
+                "left" => 'D',
+                "home" => 'H',
+                _ => 'F',
+            };
+            let modifiers = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
+            let prefix = if modifiers > 1 {
+                format!("[1;{modifiers}")
+            } else if app {
+                "O".into()
+            } else {
+                "[".into()
+            };
+            return Some(format!("\x1b{prefix}{final_byte}").into_bytes());
+        }
+        "f1" => "\x1bOP",
+        "f2" => "\x1bOQ",
+        "f3" => "\x1bOR",
+        "f4" => "\x1bOS",
+        "f5" => "\x1b[15~",
+        "f6" => "\x1b[17~",
+        "f7" => "\x1b[18~",
+        "f8" => "\x1b[19~",
+        "f9" => "\x1b[20~",
+        "f10" => "\x1b[21~",
+        "f11" => "\x1b[23~",
+        "f12" => "\x1b[24~",
+        "space" if m.control => return Some(vec![0]),
+        s if m.control && !m.shift && s.len() == 1 => {
+            let ch = s.as_bytes()[0].to_ascii_uppercase();
+            return (b'@'..=b'_').contains(&ch).then(|| vec![ch & 31]);
+        }
+        s if m.alt && !cfg!(target_os = "macos") && s.len() == 1 => {
+            return Some(vec![27, s.as_bytes()[0]]);
+        }
+        // Printable text arrives through EntityInputHandler, including IME commits.
+        _ => return None,
+    };
+    Some(code.as_bytes().to_vec())
+}
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(BACKGROUND))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window);
+                    let pos = this.cell(e.position);
+                    this.selection = if this.mouse(MouseAction::Press, pos, e.modifiers, 1) {
+                        None
+                    } else {
+                        Some((pos, pos))
+                    };
+                    this.last_motion = Some(pos);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, window, _| {
+                    if this.focus.is_focused(window) && this.selection.is_none() {
+                        this.mouse(MouseAction::Release, this.cell(e.position), e.modifiers, 1);
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if e.dragging() && !this.focus.is_focused(window) {
+                    return;
+                }
+                let pos = this.cell(e.position);
+                if this.last_motion == Some(pos) {
+                    return;
+                }
+                this.last_motion = Some(pos);
+                if e.dragging()
+                    && let Some((start, _)) = this.selection
+                {
+                    this.selection = Some((start, pos));
+                    cx.notify();
+                } else {
+                    let action = if e.dragging() {
+                        MouseAction::Drag
+                    } else {
+                        MouseAction::Motion
+                    };
+                    this.mouse(action, pos, e.modifiers, 1);
+                }
+            }))
+            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                this.scroll +=
+                    e.delta.pixel_delta(px(this.metrics.height())).y / px(this.metrics.height());
+                let lines = this.scroll.trunc() as i32;
+                if lines != 0 {
+                    this.scroll -= lines as f32;
+                    this.selection = None;
+                    let action = if lines > 0 {
+                        MouseAction::WheelUp
+                    } else {
+                        MouseAction::WheelDown
+                    };
+                    if !this.mouse(
+                        action,
+                        this.cell(e.position),
+                        e.modifiers,
+                        lines.unsigned_abs().min(100) as usize,
+                    ) {
+                        this.session.screen.lock().unwrap().model.scroll(lines);
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        view.update(cx, |pane, cx| pane.draw(bounds, window, cx));
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+impl Metrics {
+    fn paint_grid(
+        self,
+        snap: Snapshot,
+        selection: Option<(Position, Position)>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let range = selection.map(|((x, y), (u, v))| (y, x).min((v, u))..=(y, x).max((v, u)));
+        for (row, cells) in snap.lines.iter().enumerate() {
+            let y = bounds.top() + px(self.height() * row as f32);
+            let pos = |col: usize| point(bounds.left() + px(self.width() * col as f32), y);
+            let bg = |col: usize| {
+                if range.as_ref().is_some_and(|r| r.contains(&(row, col))) {
+                    0x324f76
+                } else {
+                    cells[col].bg
+                }
+            };
+            let mut col = 0;
+            while col < cells.len() {
+                let color = bg(col);
+                let start = col;
+                while col < cells.len() && bg(col) == color {
+                    col += 1;
+                }
+                if color != BACKGROUND {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            pos(start),
+                            size(px(self.width() * (col - start) as f32), px(self.height())),
+                        ),
+                        rgb(color),
+                    ));
+                }
+            }
+            // Batch ASCII runs. Shape wide and combining cells separately, keeping
+            // their following glyphs anchored to the terminal's column positions.
+            col = 0;
+            while col < cells.len() {
+                let cell = &cells[col];
+                let start = col;
+                col += 1;
+                if cell.text.is_empty() || cell.text == " " {
+                    continue;
+                }
+                let mut text = cell.text.clone();
+                let ascii = text.len() == 1;
+                while ascii
+                    && col < cells.len()
+                    && cells[col].fg == cell.fg
+                    && cells[col].text.len() == 1
+                {
+                    text.push_str(&cells[col].text);
+                    col += 1;
+                }
+                text.truncate(text.trim_end().len());
+                self.paint_text(text, (cell.fg, None), pos(start), ascii, window, cx);
+            }
+        }
+    }
+
+    fn paint_text(
+        self,
+        text: String,
+        (fg, bg): (u32, Option<u32>),
+        pos: Point<Pixels>,
+        fixed: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let run = TextRun {
+            len: text.len(),
+            font: font(FONT),
+            color: rgb(fg).into(),
+            background_color: bg.map(|v| rgb(v).into()),
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window.text_system().shape_line(
+            text.into(),
+            px(self.0),
+            &[run],
+            fixed.then(|| px(self.width())),
+        );
+        let _ = line.paint(pos, px(self.height()), window, cx);
+    }
+}
+impl EntityInputHandler for Pane {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = String::from_utf16(self.marked.get(range.clone())?).ok()?;
+        *actual = Some(range);
+        Some(text)
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.ime_selection.clone(),
+            reversed: false,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.marked.is_empty()).then_some(0..self.marked.len())
+    }
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked.clear();
+        self.ime_selection = 0..0;
+        cx.notify();
+    }
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unmark_text(window, cx);
+        if !text.is_empty() {
+            self.send(text.as_bytes(), cx);
+        }
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selection: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range
+            .filter(|r| self.marked.get(r.clone()).is_some())
+            .unwrap_or(0..self.marked.len());
+        let offset = range.start;
+        self.marked.splice(range, text.encode_utf16());
+        let len = self.marked.len();
+        self.ime_selection = selection
+            .map(|r| (offset + r.start).min(len)..(offset + r.end).min(len))
+            .unwrap_or(len..len);
+        cx.notify();
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(self.caret)
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.ime_selection.end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_left_to_ime_and_shortcuts_to_workspace() {
+        for key in ["a", "space", "ctrl-shift-t", "ctrl-tab"] {
+            assert_eq!(encode_key(&Keystroke::parse(key).unwrap(), false), None);
+        }
+    }
+
+    #[test]
+    fn control_bytes_and_cursor_modes() {
+        let bytes = |key: &str, app| encode_key(&Keystroke::parse(key).unwrap(), app).unwrap();
+        assert_eq!(bytes("ctrl-c", false), b"\x03");
+        assert_eq!(bytes("enter", false), b"\r");
+        assert_eq!(bytes("up", false), b"\x1b[A");
+        assert_eq!(bytes("up", true), b"\x1bOA");
+        assert_eq!(bytes("ctrl-left", true), b"\x1b[1;5D");
+    }
+}

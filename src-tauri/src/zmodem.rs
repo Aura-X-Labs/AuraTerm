@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use zmodem2::{Action, Event, FileInfo, Position, Receiver, Sender};
 
-const RECEIVE_SIGNATURE: &[u8] = b"**\x18B00";
-const SEND_SIGNATURE: &[u8] = b"**\x18B01";
+mod detector;
+use detector::{Detector, Direction};
+#[cfg(test)]
+use detector::{find_signature, longest_signature_prefix_suffix};
 const PROGRESS_STEP: u64 = 64 * 1024;
 const MAX_BROWSER_UPLOAD: usize = 256 * 1024 * 1024;
 /// How long a transfer may go without a byte from the remote before it is
@@ -19,13 +21,6 @@ const MAX_BROWSER_UPLOAD: usize = 256 * 1024 * 1024;
 /// output is fed to the transfer, so the terminal would otherwise stay blank.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Direction {
-    Upload,
-    Download,
-}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,55 +38,6 @@ pub struct ZmodemEvent {
 pub struct ProcessedChunk {
     pub terminal: Vec<u8>,
     pub response: Vec<u8>,
-}
-
-#[derive(Default)]
-struct Detector {
-    pending: Vec<u8>,
-}
-
-impl Detector {
-    fn push(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<(Direction, Vec<u8>)>) {
-        self.pending.extend_from_slice(bytes);
-        if let Some((index, direction)) = find_signature(&self.pending) {
-            let terminal = self.pending[..index].to_vec();
-            let protocol = self.pending[index..].to_vec();
-            self.pending.clear();
-            return (terminal, Some((direction, protocol)));
-        }
-
-        let keep = longest_signature_prefix_suffix(&self.pending);
-        let emit_len = self.pending.len().saturating_sub(keep);
-        let terminal = self.pending.drain(..emit_len).collect();
-        (terminal, None)
-    }
-
-    fn reset(&mut self) {
-        self.pending.clear();
-    }
-}
-
-fn find_signature(bytes: &[u8]) -> Option<(usize, Direction)> {
-    for index in 0..bytes.len() {
-        if bytes[index..].starts_with(RECEIVE_SIGNATURE) {
-            return Some((index, Direction::Download));
-        }
-        if bytes[index..].starts_with(SEND_SIGNATURE) {
-            return Some((index, Direction::Upload));
-        }
-    }
-    None
-}
-
-fn longest_signature_prefix_suffix(bytes: &[u8]) -> usize {
-    let max = bytes.len().min(RECEIVE_SIGNATURE.len().saturating_sub(1));
-    (1..=max)
-        .rev()
-        .find(|length| {
-            let suffix = &bytes[bytes.len() - length..];
-            RECEIVE_SIGNATURE.starts_with(suffix) || SEND_SIGNATURE.starts_with(suffix)
-        })
-        .unwrap_or(0)
 }
 
 enum Transfer {

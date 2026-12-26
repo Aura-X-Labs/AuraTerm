@@ -1,11 +1,10 @@
 //! Local terminal session broker — the seam between "something that owns a
 //! PTY" and everything that talks to one.
 //!
-//! `PtyBroker` owns the session map that used to live inline in `main.rs` and
-//! is shared by the local Tauri UI today and the Cloud Console agent later.
+//! `PtyBroker` owns a process-local session map used by desktop adapters.
 //! The concrete terminal backend hides behind [`LocalTerminalPort`] /
 //! [`TerminalHandle`]: production uses [`PortablePtyAdapter`] (portable-pty),
-//! tests use [`ScriptedTerminalAdapter`] so session behaviour can be verified
+//! tests use `ScriptedTerminalAdapter` so session behaviour can be verified
 //! without spawning real shells.
 //!
 //! Output never touches `tauri::AppHandle` here: every chunk read from the
@@ -28,8 +27,8 @@ use std::thread;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
-use crate::terminal_event_hub::{SubscriptionMark, TerminalEvent, TerminalEventHub};
-use crate::util::{PendingStarts, StartTicket, CLOSED_WHILE_CONNECTING};
+use crate::pending_starts::{PendingStarts, StartTicket, CLOSED_WHILE_CONNECTING};
+use crate::terminal_event_hub::{PtyAudience, TerminalEvent, TerminalEventHub};
 
 pub type TerminalError = String;
 
@@ -53,7 +52,6 @@ pub enum CloseReason {
     /// The local user closed the tab / the frontend tore the session down.
     LocalRequest,
     /// A cloud console session ended (End/Revoke/timeout).
-    #[allow(dead_code)] // constructed by the Cloud Console agent (next phase)
     RemoteEnd,
 }
 
@@ -83,7 +81,8 @@ pub struct InputAck {
 
 /// Backend seam: opens concrete terminal sessions.
 pub trait LocalTerminalPort: Send + Sync {
-    fn open(&self, request: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, TerminalError>;
+    fn open(&self, request: &OpenTerminalRequest)
+        -> Result<Box<dyn TerminalHandle>, TerminalError>;
 }
 
 /// One live terminal session as seen by the broker. Implementations only move
@@ -101,15 +100,13 @@ struct SessionEntry {
     handle: Box<dyn TerminalHandle>,
     last_input_seq: u64,
     last_fence: u64,
-    /// Set when the session is closed: the hub subscriptions it may still
-    /// address while its stream winds down. See [`PtyBroker::close`].
-    closed_at: Arc<Mutex<SubscriptionMark>>,
+    audience: Arc<PtyAudience>,
 }
 
 pub struct PtyBroker {
     port: Box<dyn LocalTerminalPort>,
     hub: Arc<TerminalEventHub>,
-    sessions: Mutex<HashMap<String, SessionEntry>>,
+    sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
     /// Opens still spawning their shell, which `close` cancels.
     starts: PendingStarts,
 }
@@ -119,7 +116,7 @@ impl PtyBroker {
         Self {
             port,
             hub,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::default(),
             starts: PendingStarts::default(),
         }
     }
@@ -130,7 +127,6 @@ impl PtyBroker {
 
     /// Open a new session and start pumping its raw output into the hub.
     /// Subscribe to the hub *before* calling this to observe the first bytes.
-    #[allow(dead_code)] // used by tests and the Cloud Console agent (next phase)
     pub fn open(&self, request: OpenTerminalRequest) -> Result<(), TerminalError> {
         let ticket = self.begin_open(&request.session_id);
         self.open_started(&ticket, request)
@@ -155,6 +151,9 @@ impl PtyBroker {
         let session_id = request.session_id.clone();
         {
             let sessions = self.sessions.lock().map_err(|e| e.to_string())?;
+            if ticket.is_cancelled() {
+                return Err(CLOSED_WHILE_CONNECTING.to_string());
+            }
             if sessions.contains_key(&session_id) {
                 return Err(format!("PTY session already exists: {session_id}"));
             }
@@ -165,7 +164,7 @@ impl PtyBroker {
             .take_events()
             .ok_or_else(|| "terminal backend produced no event stream".to_string())?;
 
-        let closed_at = Arc::new(Mutex::new(SubscriptionMark::ALL));
+        let audience = Arc::new(PtyAudience::default());
         {
             let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
             // Checked under the session lock, which `close` cancels under: a
@@ -181,24 +180,40 @@ impl PtyBroker {
                     handle,
                     last_input_seq: 0,
                     last_fence: 0,
-                    closed_at: Arc::clone(&closed_at),
+                    audience: Arc::clone(&audience),
                 },
             );
         }
 
         let hub = Arc::clone(&self.hub);
+        let sessions = Arc::downgrade(&self.sessions);
         thread::spawn(move || {
-            // Once closed, the id may already belong to a new session: talk
-            // only to the subscribers this one had, and leave the rest alone.
-            let audience = || *closed_at.lock().unwrap_or_else(|e| e.into_inner());
+            // A natural exit must also release the handle and reap its child.
+            // If the id was reused, close() already retired this audience.
+            let mut exit = None;
             while let Ok(event) = events.recv() {
-                let is_exit = matches!(event, TerminalEvent::Exit(_));
-                hub.publish_before(&session_id, &event, audience());
-                if is_exit {
+                if matches!(event, TerminalEvent::Exit(_)) {
+                    exit = Some(event);
                     break;
                 }
+                hub.publish_pty(&session_id, &event, &audience);
             }
-            hub.drop_session_before(&session_id, audience());
+            if let Some(sessions) = sessions.upgrade() {
+                let mut sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if sessions
+                    .get(&session_id)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.audience, &audience))
+                {
+                    hub.retire_pty(&session_id, &audience);
+                    let entry = sessions.remove(&session_id);
+                    drop(sessions);
+                    drop(entry);
+                }
+            }
+            if let Some(event) = exit {
+                hub.publish_pty(&session_id, &event, &audience);
+            }
+            hub.drop_pty(&session_id, &audience);
         });
 
         Ok(())
@@ -250,7 +265,12 @@ impl PtyBroker {
 
     /// Resize the session. Missing sessions are ignored (the tab may already
     /// have exited), matching the historical `resize_pty` behaviour.
-    pub fn resize(&self, session_id: &str, size: TerminalSize, fence: u64) -> Result<(), TerminalError> {
+    pub fn resize(
+        &self,
+        session_id: &str,
+        size: TerminalSize,
+        fence: u64,
+    ) -> Result<(), TerminalError> {
         let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
         let Some(entry) = sessions.get_mut(session_id) else {
             return Ok(());
@@ -271,10 +291,10 @@ impl PtyBroker {
             let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
             self.starts.cancel(session_id);
             let entry = sessions.remove(session_id);
-            // Marked under the session lock, before the id can be reopened:
+            // Retire under the session lock, before the id can be reopened:
             // anything subscribed from here on is for a newer session.
             if let Some(entry) = &entry {
-                *entry.closed_at.lock().unwrap_or_else(|e| e.into_inner()) = self.hub.mark();
+                self.hub.retire_pty(session_id, &entry.audience);
             }
             entry
         };
@@ -284,7 +304,6 @@ impl PtyBroker {
         Ok(())
     }
 
-    #[allow(dead_code)] // used by tests and the Cloud Console agent (next phase)
     pub fn contains(&self, session_id: &str) -> bool {
         self.sessions
             .lock()
@@ -311,6 +330,9 @@ impl PtyBroker {
 
 pub struct PortablePtyAdapter;
 
+// At most 256 KiB waiting between the reader and its synchronous subscribers.
+const OUTPUT_QUEUE_CAPACITY: usize = 64;
+
 struct PortablePtyHandle {
     master: Box<dyn MasterPty + Send>,
     /// Queue to the session's writer thread. A PTY write blocks once the
@@ -318,12 +340,15 @@ struct PortablePtyHandle {
     /// a foreground program that is not reading; it must not block the
     /// caller, which holds the broker lock (and used to be the main thread).
     input: mpsc::Sender<Vec<u8>>,
-    child: Box<dyn Child + Send>,
+    child: Option<Box<dyn Child + Send>>,
     events: Option<mpsc::Receiver<TerminalEvent>>,
 }
 
 impl LocalTerminalPort for PortablePtyAdapter {
-    fn open(&self, request: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+    fn open(
+        &self,
+        request: &OpenTerminalRequest,
+    ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
         let pty_system = native_pty_system();
         let pty_pair = pty_system
             .openpty(PtySize {
@@ -355,32 +380,37 @@ impl LocalTerminalPort for PortablePtyAdapter {
             }
         }
 
+        // Obtain both streams before spawning so setup failures cannot orphan
+        // a child that has no handle registered with the broker.
+        let mut writer = pty_pair
+            .master
+            .take_writer()
+            .map_err(|error| error.to_string())?;
+        let mut reader = pty_pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| error.to_string())?;
         let child = pty_pair
             .slave
             .spawn_command(command)
             .map_err(|error| error.to_string())?;
         drop(pty_pair.slave);
 
-        let mut writer = pty_pair
-            .master
-            .take_writer()
-            .map_err(|error| error.to_string())?;
         let (input, input_queue) = mpsc::channel::<Vec<u8>>();
         // Ends when the handle (the only sender) is dropped, or when a write
         // fails because the child is gone; later writes then report an error.
         thread::spawn(move || {
             while let Ok(chunk) = input_queue.recv() {
-                if writer.write_all(&chunk).and_then(|()| writer.flush()).is_err() {
+                if writer
+                    .write_all(&chunk)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
                     break;
                 }
             }
         });
-        let mut reader = pty_pair
-            .master
-            .try_clone_reader()
-            .map_err(|error| error.to_string())?;
-
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
         thread::spawn(move || {
             let mut buffer = [0_u8; 4096];
             loop {
@@ -408,7 +438,7 @@ impl LocalTerminalPort for PortablePtyAdapter {
         Ok(Box::new(PortablePtyHandle {
             master: pty_pair.master,
             input,
-            child,
+            child: Some(child),
             events: Some(receiver),
         }))
     }
@@ -437,8 +467,22 @@ impl TerminalHandle for PortablePtyHandle {
     }
 
     fn close(&mut self, _reason: CloseReason) -> Result<(), TerminalError> {
-        let _ = self.child.kill();
+        if let Some(mut child) = self.child.take() {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                // Do not make a UI caller wait for the child's final cleanup.
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+        }
         Ok(())
+    }
+}
+
+impl Drop for PortablePtyHandle {
+    fn drop(&mut self) {
+        let _ = self.close(CloseReason::LocalRequest);
     }
 }
 
@@ -447,13 +491,13 @@ impl TerminalHandle for PortablePtyHandle {
 /// Test double for [`LocalTerminalPort`]: records every call and lets a test
 /// feed arbitrary raw bytes (including invalid UTF-8) into a session's event
 /// stream.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct ScriptedTerminalAdapter {
     pub state: Arc<Mutex<ScriptedState>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct ScriptedState {
     pub opens: Vec<OpenTerminalRequest>,
@@ -461,10 +505,10 @@ pub struct ScriptedState {
     pub resizes: Vec<(String, TerminalSize)>,
     pub closes: Vec<(String, CloseReason)>,
     pub fail_next_open: bool,
-    senders: HashMap<String, mpsc::Sender<TerminalEvent>>,
+    senders: HashMap<String, mpsc::SyncSender<TerminalEvent>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ScriptedTerminalAdapter {
     pub fn new() -> Self {
         Self::default()
@@ -472,44 +516,47 @@ impl ScriptedTerminalAdapter {
 
     /// Push a raw output chunk into an open session, as if the shell wrote it.
     pub fn emit_output(&self, session_id: &str, bytes: &[u8]) {
-        let state = self.state.lock().unwrap();
-        if let Some(sender) = state.senders.get(session_id) {
+        let sender = self.state.lock().unwrap().senders.get(session_id).cloned();
+        if let Some(sender) = sender {
             let _ = sender.send(TerminalEvent::Output(bytes.to_vec()));
         }
     }
 
     /// A second handle on a session's stream, which keeps it open after the
     /// session is closed: a killed shell's reader takes a moment to see EOF.
-    pub fn hold_stream(&self, session_id: &str) -> mpsc::Sender<TerminalEvent> {
+    pub fn hold_stream(&self, session_id: &str) -> mpsc::SyncSender<TerminalEvent> {
         self.state.lock().unwrap().senders[session_id].clone()
     }
 
     /// End a session's stream, as if the shell exited on its own.
     pub fn emit_exit(&self, session_id: &str, message: &str) {
-        let state = self.state.lock().unwrap();
-        if let Some(sender) = state.senders.get(session_id) {
+        let sender = self.state.lock().unwrap().senders.get(session_id).cloned();
+        if let Some(sender) = sender {
             let _ = sender.send(TerminalEvent::Exit(message.to_string()));
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct ScriptedHandle {
     session_id: String,
     state: Arc<Mutex<ScriptedState>>,
     events: Option<mpsc::Receiver<TerminalEvent>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl LocalTerminalPort for ScriptedTerminalAdapter {
-    fn open(&self, request: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+    fn open(
+        &self,
+        request: &OpenTerminalRequest,
+    ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
         let mut state = self.state.lock().unwrap();
         if state.fail_next_open {
             state.fail_next_open = false;
             return Err("scripted spawn failure".to_string());
         }
         state.opens.push(request.clone());
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
         state.senders.insert(request.session_id.clone(), sender);
         Ok(Box::new(ScriptedHandle {
             session_id: request.session_id.clone(),
@@ -519,7 +566,7 @@ impl LocalTerminalPort for ScriptedTerminalAdapter {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TerminalHandle for ScriptedHandle {
     fn take_events(&mut self) -> Option<mpsc::Receiver<TerminalEvent>> {
         self.events.take()
@@ -551,7 +598,11 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn scripted_broker() -> (Arc<ScriptedTerminalAdapter>, PtyBroker, Arc<TerminalEventHub>) {
+    fn scripted_broker() -> (
+        Arc<ScriptedTerminalAdapter>,
+        PtyBroker,
+        Arc<TerminalEventHub>,
+    ) {
         let adapter = Arc::new(ScriptedTerminalAdapter::new());
         let hub = Arc::new(TerminalEventHub::new());
         let port = ScriptedTerminalAdapter {
@@ -613,7 +664,9 @@ mod tests {
     fn local_owner_input_writes_through() {
         let (adapter, broker, _hub) = scripted_broker();
         broker.open(open_request("s1")).unwrap();
-        let ack = broker.input("s1", LOCAL_OWNER, b"ls\n", LOCAL_OWNER).unwrap();
+        let ack = broker
+            .input("s1", LOCAL_OWNER, b"ls\n", LOCAL_OWNER)
+            .unwrap();
         assert!(ack.applied);
         assert_eq!(
             adapter.state.lock().unwrap().writes,
@@ -665,7 +718,12 @@ mod tests {
         let stale = broker.input("s1", 2, b"old", 4).unwrap_err();
         assert!(stale.starts_with("STALE_FENCE"), "{stale}");
         // Local owner (fence 0) still writes: the machine's user always wins.
-        assert!(broker.input("s1", LOCAL_OWNER, b"local", LOCAL_OWNER).unwrap().applied);
+        assert!(
+            broker
+                .input("s1", LOCAL_OWNER, b"local", LOCAL_OWNER)
+                .unwrap()
+                .applied
+        );
         assert_eq!(adapter.state.lock().unwrap().writes.len(), 2);
     }
 
@@ -675,11 +733,24 @@ mod tests {
         broker.open(open_request("s1")).unwrap();
 
         broker
-            .resize("s1", TerminalSize { cols: 0, rows: 9999 }, 3)
+            .resize(
+                "s1",
+                TerminalSize {
+                    cols: 0,
+                    rows: 9999,
+                },
+                3,
+            )
             .unwrap();
         assert_eq!(
             adapter.state.lock().unwrap().resizes,
-            vec![("s1".to_string(), TerminalSize { cols: 1, rows: 4000 })]
+            vec![(
+                "s1".to_string(),
+                TerminalSize {
+                    cols: 1,
+                    rows: 4000
+                }
+            )]
         );
 
         let stale = broker
@@ -722,11 +793,14 @@ mod tests {
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
             TerminalEvent::Exit("shell exited".to_string())
         );
+        assert!(!broker.contains("s1"));
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
-    /// Real end-to-end smoke test over portable-pty: spawn `cat` as the
-    /// "shell", verify raw echo output, then kill it via close.
-    #[cfg(unix)]
+    /// Real end-to-end smoke test over portable-pty on Unix and ConPTY.
     #[test]
     fn portable_pty_adapter_round_trips_real_bytes() {
         let hub = Arc::new(TerminalEventHub::new());
@@ -737,12 +811,21 @@ mod tests {
             .open(OpenTerminalRequest {
                 session_id: "real".to_string(),
                 size: TerminalSize { cols: 80, rows: 24 },
+                #[cfg(unix)]
                 shell_path: "/bin/cat".to_string(),
+                #[cfg(windows)]
+                shell_path: std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
                 cwd: None,
             })
             .unwrap();
 
-        broker.input("real", LOCAL_OWNER, b"hello\n", LOCAL_OWNER).unwrap();
+        #[cfg(unix)]
+        let input = b"hello\n";
+        #[cfg(windows)]
+        let input = b"echo hello\r";
+        broker
+            .input("real", LOCAL_OWNER, input, LOCAL_OWNER)
+            .unwrap();
 
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut collected = Vec::new();
@@ -779,6 +862,63 @@ mod tests {
             }
         }
         assert!(saw_exit, "expected Exit after close");
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn slow_subscriber_backpressures_only_its_session_and_preserves_order() {
+        let (adapter, broker, hub) = scripted_broker();
+        let (started, waiting) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        hub.subscribe("slow", move |event| {
+            if matches!(event, TerminalEvent::Output(bytes) if bytes == &[0]) {
+                started.send(()).unwrap();
+                paused.recv_timeout(timeout).unwrap();
+            }
+        });
+        let events = subscribe_events(&hub, "slow");
+        broker.open(open_request("slow")).unwrap();
+        let sender = adapter.hold_stream("slow");
+        adapter.emit_output("slow", &[0]);
+        waiting.recv_timeout(timeout).unwrap();
+        for n in 1..=OUTPUT_QUEUE_CAPACITY {
+            sender
+                .try_send(TerminalEvent::Output(vec![n as u8]))
+                .unwrap();
+        }
+        let exit = TerminalEvent::Exit("done".into());
+        assert_eq!(
+            sender.try_send(exit.clone()),
+            Err(mpsc::TrySendError::Full(exit.clone()))
+        );
+
+        broker.close("slow", CloseReason::LocalRequest).unwrap();
+        let fresh = subscribe_events(&hub, "slow");
+        broker.open(open_request("slow")).unwrap();
+        adapter.emit_output("slow", b"fresh session");
+        assert_eq!(
+            fresh.recv_timeout(timeout).unwrap(),
+            TerminalEvent::Output(b"fresh session".to_vec())
+        );
+        resume.send(()).unwrap();
+        sender.send(exit.clone()).unwrap();
+        for n in 0..=OUTPUT_QUEUE_CAPACITY {
+            assert_eq!(
+                events.recv_timeout(timeout).unwrap(),
+                TerminalEvent::Output(vec![n as u8])
+            );
+        }
+        assert_eq!(events.recv_timeout(timeout).unwrap(), exit);
+        assert_eq!(
+            events.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert!(broker.contains("slow"));
+        assert_eq!(fresh.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
     #[test]
@@ -793,7 +933,9 @@ mod tests {
         // has noticed it was killed.
         let new_events = subscribe_events(&hub, "s1");
         broker.open(open_request("s1")).unwrap();
-        old_stream.send(TerminalEvent::Exit("old shell killed".into())).unwrap();
+        old_stream
+            .send(TerminalEvent::Exit("old shell killed".into()))
+            .unwrap();
         drop(old_stream);
 
         // The old session's subscribers still hear how it ended...
@@ -803,17 +945,19 @@ mod tests {
         );
         // ...but the new session neither sees that exit nor loses its
         // subscription when the old stream is torn down.
-        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            old_events.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
         adapter.emit_output("s1", b"new prompt");
         assert_eq!(
             new_events.recv_timeout(Duration::from_secs(5)).unwrap(),
             TerminalEvent::Output(b"new prompt".to_vec())
         );
-        assert!(old_events.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
     #[test]
-    fn a_close_while_the_shell_spawns_cancels_the_open() {
+    fn a_close_before_spawn_avoids_opening_the_shell() {
         let (adapter, broker, _hub) = scripted_broker();
         // start_pty takes its ticket, then the tab closes before the open
         // (fork/exec) finishes: close finds no session to close yet.
@@ -824,10 +968,57 @@ mod tests {
 
         assert_eq!(result, Err(CLOSED_WHILE_CONNECTING.to_string()));
         assert!(!broker.contains("s1"));
-        // The shell it did spawn is killed, not left running tab-less.
-        let state = adapter.state.lock().unwrap();
+        assert!(adapter.state.lock().unwrap().opens.is_empty());
+    }
+
+    #[test]
+    fn a_close_while_the_shell_spawns_cancels_the_open() {
+        struct SlowOpen {
+            adapter: ScriptedTerminalAdapter,
+            spawned: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+        impl LocalTerminalPort for SlowOpen {
+            fn open(
+                &self,
+                request: &OpenTerminalRequest,
+            ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+                let handle = self.adapter.open(request)?;
+                self.spawned.send(()).unwrap();
+                self.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                Ok(handle)
+            }
+        }
+        let (spawned, ready) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let adapter = ScriptedTerminalAdapter::new();
+        let state = adapter.state.clone();
+        let port = SlowOpen {
+            adapter,
+            spawned,
+            resume: Mutex::new(paused),
+        };
+        let broker = Arc::new(PtyBroker::new(Box::new(port), Arc::default()));
+        let opener = broker.clone();
+        let opening = thread::spawn(move || opener.open(open_request("s1")));
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        broker.close("s1", CloseReason::LocalRequest).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(
+            opening.join().unwrap(),
+            Err(CLOSED_WHILE_CONNECTING.to_string())
+        );
+        assert!(!broker.contains("s1"));
+        let state = state.lock().unwrap();
         assert_eq!(state.opens.len(), 1);
-        assert_eq!(state.closes, vec![("s1".to_string(), CloseReason::LocalRequest)]);
+        assert_eq!(
+            state.closes,
+            vec![("s1".to_string(), CloseReason::LocalRequest)]
+        );
     }
 
     #[test]
@@ -856,7 +1047,10 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let hub = Arc::new(TerminalEventHub::new());
-        let broker = Arc::new(PtyBroker::new(Box::new(PortablePtyAdapter), Arc::clone(&hub)));
+        let broker = Arc::new(PtyBroker::new(
+            Box::new(PortablePtyAdapter),
+            Arc::clone(&hub),
+        ));
         broker
             .open(OpenTerminalRequest {
                 session_id: "stuck".to_string(),
@@ -885,7 +1079,10 @@ mod tests {
         thread::spawn(move || {
             let _ = closed_tx.send(closer.close("stuck", CloseReason::LocalRequest));
         });
-        assert!(matches!(closed_rx.recv_timeout(Duration::from_secs(3)), Ok(Ok(()))));
+        assert!(matches!(
+            closed_rx.recv_timeout(Duration::from_secs(3)),
+            Ok(Ok(()))
+        ));
         assert!(!broker.contains("stuck"));
     }
 }
