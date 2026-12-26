@@ -1,6 +1,8 @@
 use auraterm_native::session::Session;
 use auraterm_session_core::{
-    pty_broker::{OpenTerminalRequest, PtyBroker, ScriptedTerminalAdapter, TerminalSize},
+    pty_broker::{
+        OpenTerminalRequest, PtyBroker, ScriptedTerminalAdapter, SmokePtyAdapter, TerminalSize,
+    },
     terminal_event_hub::TerminalEventHub,
 };
 use std::{
@@ -36,6 +38,35 @@ fn setup() -> (ScriptedTerminalAdapter, Arc<PtyBroker>) {
         Arc::new(TerminalEventHub::new()),
     ));
     (adapter, broker)
+}
+
+#[test]
+fn window_probe_uses_a_fixed_shell_and_receives_its_unicode_output() {
+    let broker = Arc::new(PtyBroker::new(
+        Box::new(SmokePtyAdapter),
+        Arc::new(TerminalEventHub::new()),
+    ));
+    let (tx, _) = async_channel::bounded(1);
+    let mut req = request("probe");
+    req.shell_path = "never-run-this-personal-shell".into();
+    let pane = Session::start(broker.clone(), req, tx);
+    eventually(|| pane.screen.lock().unwrap().bytes > 0);
+    // The terminal echo of the input alone cannot satisfy the assertion.
+    let command = if cfg!(windows) {
+        "echo AURA^_OK_0 中文\r"
+    } else {
+        "echo AURA''_OK_0 中文\r"
+    };
+    pane.send(command.as_bytes());
+    eventually(|| {
+        let screen = pane.screen.lock().unwrap();
+        screen
+            .model
+            .selection((0, 0), (79, 23))
+            .contains("AURA_OK_0 中文")
+    });
+    drop(pane);
+    assert!(!broker.contains("probe"));
 }
 
 #[test]

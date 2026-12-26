@@ -487,6 +487,7 @@ dependencies = [
  "gpui",
  "russh",
  "serde",
+ "serde_json",
  "tokio",
 ]
 

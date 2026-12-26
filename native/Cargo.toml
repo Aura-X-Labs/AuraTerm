@@ -13,7 +13,7 @@ required-features = ["ui"]
 
 [features]
 default = ["ui"]
-ui = ["dep:gpui"]
+ui = ["dep:gpui", "dep:serde_json"]
 ssh = ["dep:russh", "dep:tokio"]
 
 [dependencies]
@@ -21,6 +21,7 @@ async-channel = "2"
 auraterm-session-core = { path = "../crates/session-core" }
 auraterm-terminal-model = { path = "../crates/terminal-model" }
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
 gpui = { version = "=0.2.2", optional = true }
 russh = { version = "=0.62.7", optional = true }
 tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"], optional = true }

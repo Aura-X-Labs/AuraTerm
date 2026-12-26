@@ -349,36 +349,83 @@ impl LocalTerminalPort for PortablePtyAdapter {
         &self,
         request: &OpenTerminalRequest,
     ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
-        let pty_system = native_pty_system();
-        let pty_pair = pty_system
-            .openpty(PtySize {
-                rows: request.size.rows,
-                cols: request.size.cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|error| error.to_string())?;
-
         #[cfg(unix)]
         let mut command = {
             let mut command = CommandBuilder::new_default_prog();
             command.env("SHELL", &request.shell_path);
-            command.env("TERM", "xterm-256color");
             command
         };
 
         #[cfg(windows)]
-        let mut command = {
-            let mut command = CommandBuilder::new(&request.shell_path);
-            command.env("TERM", "xterm-256color");
-            command
-        };
+        let mut command = CommandBuilder::new(&request.shell_path);
 
         if let Some(dir) = &request.cwd {
             if std::path::Path::new(dir).is_dir() {
                 command.cwd(dir);
             }
         }
+        Self::spawn(request.size, command)
+    }
+}
+
+/// Real PTY for the automated window probe. Never use the user's shell,
+/// login scripts, history, prompt or requested working directory.
+pub struct SmokePtyAdapter;
+
+impl LocalTerminalPort for SmokePtyAdapter {
+    fn open(
+        &self,
+        request: &OpenTerminalRequest,
+    ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+        #[cfg(unix)]
+        let command = {
+            // An explicit program avoids portable-pty's login-shell argv[0].
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.arg("-i");
+            cmd.env_clear();
+            cmd.env("HOME", "/");
+            cmd.env("SHELL", "/bin/sh");
+            cmd.env("PATH", "/usr/bin:/bin");
+            cmd.env("PS1", "> ");
+            cmd.env("HISTFILE", "/dev/null");
+            cmd.env("INPUTRC", "/dev/null");
+            #[cfg(target_os = "macos")]
+            cmd.env("LC_ALL", "en_US.UTF-8");
+            #[cfg(not(target_os = "macos"))]
+            cmd.env("LC_ALL", "C.UTF-8");
+            cmd
+        };
+        #[cfg(windows)]
+        let command = {
+            let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+            let shell = std::path::Path::new(&root).join("System32").join("cmd.exe");
+            let mut cmd = CommandBuilder::new(&shell);
+            cmd.arg("/D"); // Disable Command Processor AutoRun.
+            cmd.env_clear();
+            cmd.env("SystemRoot", &root);
+            cmd.env("COMSPEC", shell);
+            cmd.env("PROMPT", "$G ");
+            cmd.cwd(root);
+            cmd
+        };
+        PortablePtyAdapter::spawn(request.size, command)
+    }
+}
+
+impl PortablePtyAdapter {
+    fn spawn(
+        size: TerminalSize,
+        mut command: CommandBuilder,
+    ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+        command.env("TERM", "xterm-256color");
+        let pty_pair = native_pty_system()
+            .openpty(PtySize {
+                rows: size.rows,
+                cols: size.cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| error.to_string())?;
 
         // Obtain both streams before spawning so setup failures cannot orphan
         // a child that has no handle registered with the broker.
