@@ -154,8 +154,13 @@ impl Session {
         }
     }
 
+    pub fn disconnect(&self) {
+        self.queue.close();
+        let _ = self.lease.close(&self.broker);
+    }
+
     pub fn send(&self, data: &[u8]) {
-        if data.is_empty() {
+        if data.is_empty() || self.queue.is_closed() {
             return;
         }
         if let Err(error) = self.lease.write(&self.broker, data) {
@@ -168,7 +173,12 @@ impl Session {
         if screen.size == size {
             return;
         }
-        if let Err(error) = self.lease.resize(&self.broker, size) {
+        // Preserve the final disconnect/error message while reflowing offline
+        // scrollback. A pending open applies the latest grid size on attach.
+        if !self.queue.is_closed()
+            && screen.status != "Starting"
+            && let Err(error) = self.lease.resize(&self.broker, size)
+        {
             screen.status = error;
             return;
         }

@@ -427,6 +427,7 @@ impl Probe {
                     d.tabs.active = 0;
                     d.tabs.tabs.truncate(1);
                     d.tabs.tabs[0].panes.truncate(1);
+                    d.tabs.tabs[0].tree = auraterm_native::layout::Tree::Leaf(0);
                     d.act(Action::Focus(0), w, cx);
                 })
                 .is_err()

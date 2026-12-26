@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{point_to_viewport, viewport_to_point, Config, Osc52, TermMode};
@@ -34,6 +34,14 @@ pub struct Snapshot {
     pub lines: Vec<Vec<Cell>>,
     /// Zero-based column and row in the visible grid.
     pub cursor: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Match {
+    pub line: i32,
+    pub start: usize,
+    pub end: usize,
+    pub row: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +138,78 @@ impl TerminalModel {
 
     pub fn scroll_to_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// Search logical cell contents, retaining the physical column occupied
+    /// by each UTF-8 byte. Wide spacers are not additional characters.
+    pub fn find(&mut self, text: &str, previous: Option<Match>, reverse: bool) -> Option<Match> {
+        let needle = text.to_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        let oldest = -(self.term.history_size() as i32);
+        let newest = self.term.screen_lines() as i32 - 1;
+        let first = previous
+            .map(|m| m.line.clamp(oldest, newest))
+            .unwrap_or(if reverse { newest } else { oldest });
+        let span = newest - oldest + 1;
+        for step in 0..=span {
+            let line =
+                oldest + (first - oldest + if reverse { -step } else { step }).rem_euclid(span);
+            let mut row = String::new();
+            let mut columns = Vec::new();
+            for col in 0..self.term.columns() {
+                let cell = &self.term.grid()[Line(line)][Column(col)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                if cell.flags.contains(Flags::HIDDEN) {
+                    row.push(' ')
+                } else {
+                    row.extend(cell.c.to_lowercase());
+                    if let Some(marks) = cell.zerowidth() {
+                        for c in marks {
+                            row.extend(c.to_lowercase())
+                        }
+                    }
+                }
+                columns.resize(row.len(), col);
+            }
+            let mut hits = row.trim_end().match_indices(&needle).filter(|(offset, _)| {
+                step != 0
+                    || previous.is_none_or(|m| {
+                        if reverse {
+                            columns[*offset] < m.start
+                        } else {
+                            columns[*offset] > m.start
+                        }
+                    })
+            });
+            let Some((offset, _)) = (if reverse { hits.last() } else { hits.next() }) else {
+                continue;
+            };
+            let start = columns[offset];
+            let mut end = columns[offset + needle.len() - 1];
+            if self.term.grid()[Line(line)][Column(end)]
+                .flags
+                .contains(Flags::WIDE_CHAR)
+            {
+                end += 1
+            }
+            let old = self.term.grid().display_offset() as i32;
+            let desired = (newest / 2 - line).clamp(0, -oldest);
+            self.term.scroll_display(Scroll::Delta(desired - old));
+            return Some(Match {
+                line,
+                start,
+                end,
+                row: (line + desired) as usize,
+            });
+        }
+        None
     }
 
     pub fn application_cursor(&self) -> bool {

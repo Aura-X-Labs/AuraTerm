@@ -1,5 +1,7 @@
+mod field;
 mod pane;
 mod probe;
+mod workspace_ui;
 use auraterm_native::workspace::Workspace;
 use auraterm_session_core::{
     pty_broker::{
@@ -26,9 +28,18 @@ struct Desktop {
     broker: Arc<PtyBroker>,
     next: usize,
     label: &'static str,
+    ui: workspace_ui::Ui,
 }
 
 fn new_pane(broker: &Arc<PtyBroker>, next: &mut usize, cx: &mut App) -> Entity<Pane> {
+    start_pane(broker, next, None, cx)
+}
+fn start_pane(
+    broker: &Arc<PtyBroker>,
+    next: &mut usize,
+    cwd: Option<String>,
+    cx: &mut App,
+) -> Entity<Pane> {
     *next += 1;
     let request = OpenTerminalRequest {
         session_id: format!("pane-{next}"),
@@ -40,7 +51,7 @@ fn new_pane(broker: &Arc<PtyBroker>, next: &mut usize, cx: &mut App) -> Entity<P
         shell_path: std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
         #[cfg(unix)]
         shell_path: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
-        cwd: None,
+        cwd,
     };
     cx.new(|cx| Pane::new(broker.clone(), request, cx))
 }
@@ -56,11 +67,14 @@ enum Action {
 
 impl Desktop {
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_input(window, cx);
         match action {
-            Action::Add => self.tabs.add(new_pane(&self.broker, &mut self.next, cx)),
+            Action::Add => self
+                .tabs
+                .add(self.ui.local(&self.broker, &mut self.next, cx)),
             Action::Four => self
                 .tabs
-                .four(|| new_pane(&self.broker, &mut self.next, cx)),
+                .four(|| self.ui.local(&self.broker, &mut self.next, cx)),
             Action::Close => {
                 if !self.tabs.close() {
                     window.remove_window();
@@ -75,6 +89,10 @@ impl Desktop {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ui_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let k = &event.keystroke;
         let m = k.modifiers;
         let action = match k.key.as_str() {
@@ -206,96 +224,12 @@ impl Desktop {
     }
 }
 
-impl Render for Desktop {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = |title: String, action: Action, active: bool| {
-            div()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .bg(rgb(if active { 0x28433f } else { 0x222931 }))
-                .text_color(rgb(if active { 0x9ee4d3 } else { 0xc1ccd7 }))
-                .child(title)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| this.act(action, window, cx)),
-                )
-        };
-        let tabs = self
-            .tabs
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                button(
-                    format!("{} {}", self.label, i + 1),
-                    Action::Select(i),
-                    i == self.tabs.active,
-                )
-            })
-            .collect::<Vec<_>>();
-        let tab = self.tabs.current();
-        let cols = if tab.panes.len() == 1 { 1 } else { 2 };
-        let mut root = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(0x161b21))
-            .text_sm()
-            .on_key_down(cx.listener(Self::key))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .p_2()
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .gap_1()
-                            .id("tabs")
-                            .overflow_x_scroll()
-                            .children(tabs),
-                    )
-                    .child(button("+ Tab".into(), Action::Add, false))
-                    .child(button("2 × 2".into(), Action::Four, false))
-                    .child(button("Close".into(), Action::Close, false)),
-            );
-        for (r, row) in tab.panes.chunks(cols).enumerate() {
-            let mut line = div().flex().flex_1().min_h_0();
-            for (c, pane) in row.iter().enumerate() {
-                let i = r * cols + c;
-                line = line.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .p_1()
-                        .bg(rgb(0))
-                        .border_1()
-                        .border_color(rgb(if tab.focus == i { 0x60bda6 } else { 0x333b44 }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.act(Action::Focus(i), window, cx)
-                            }),
-                        )
-                        .child(pane.clone()),
-                );
-            }
-            root = root.child(line);
-        }
-        root
-    }
-}
-
 fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let p2 = args == ["--p2-smoke"];
     let smoke = args == ["--window-smoke"];
     let mut probe = None;
+    let (ui, tabs) = workspace_ui::Ui::load(&args)?;
     let (port, label): (Box<dyn LocalTerminalPort>, _) = match args.as_slice() {
         [flag, rest @ ..] if flag == "--p1" => {
             let (p, port) = probe::Probe::parse(rest)?;
@@ -307,17 +241,18 @@ fn main() -> Result<(), String> {
             let ssh = auraterm_native::ssh::SshPort::new(host, port, user, fingerprint, key)?;
             (Box::new(ssh), "SSH")
         }
+        _ if p2 => (Box::new(SmokePtyAdapter), "Local"),
         _ if smoke => (Box::new(SmokePtyAdapter), "Smoke"),
-        [] => (Box::new(PortablePtyAdapter), "Local"),
+        _ if ui.path.is_some() || args.is_empty() => (Box::new(PortablePtyAdapter), "Local"),
         _ => {
             return Err(concat!(
-                "Use no arguments, --window-smoke, or with the ssh feature use ",
+                "Use --profile FILE, --import SETTINGS CONNECTIONS, --window-smoke, or with the ssh feature use ",
                 "--ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY",
             )
             .into());
         }
     };
-    let monitor = smoke || probe.is_some();
+    let monitor = p2 || smoke || probe.is_some();
     let passed = Arc::new(AtomicBool::new(false));
     let success = passed.clone();
     Application::new().run(move |cx: &mut App| {
@@ -337,7 +272,19 @@ fn main() -> Result<(), String> {
             })
             .detach();
         }
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.on_window_closed(|cx| {
+            // X11 still holds the platform borrow during WM_DELETE_WINDOW.
+            // Return to the event loop before asking the platform to quit.
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
             WindowOptions {
@@ -350,16 +297,19 @@ fn main() -> Result<(), String> {
                 window.set_window_title("AuraTerm · Native Preview");
                 let broker = Arc::new(PtyBroker::new(port, Arc::new(TerminalEventHub::new())));
                 let mut next = 0;
-                let pane = new_pane(&broker, &mut next, cx);
-                pane.read(cx).focus.focus(window);
+                let tabs = ui.launch(tabs, &broker, &mut next, cx);
+                tabs.focused().read(cx).focus.focus(window);
                 cx.new(|cx| {
                     let mut desktop = Desktop {
-                        tabs: Workspace::new(pane),
+                        tabs,
+                        ui,
                         broker,
                         next,
                         label,
                     };
-                    if smoke {
+                    if p2 {
+                        desktop.workspace_smoke(success, window, cx)
+                    } else if smoke {
                         desktop.smoke(success, window, cx);
                     } else if let Some(probe) = probe {
                         probe.run(&mut desktop, success, window, cx);

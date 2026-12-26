@@ -1,0 +1,24 @@
+{
+  "fontSize": 16,
+  "restoreTabsOnStartup": true,
+  "uiThemeMode": "light",
+  "theme": {"background":"#ffffff","foreground":"#111111"},
+  "workspaceState": {
+    "version":1,
+    "tabs":[
+      {"id":"l","title":"Shell","session":{"protocol":"local"},"logPath":"logs/a","extra":42},
+      {"id":"t","title":"Console","session":{"protocol":"telnet","telnetConfig":{"host":"127.0.0.1","port":2323}}},
+      {"id":"s","title":"SSH","session":{"protocol":"ssh","sshConfig":{"user":"demo","host":"localhost","port":22,"authType":"key"}}},
+      {"id":"u","title":"UART","session":{"protocol":"serial","serialConfig":{"portName":"COM100","baudRate":9600,"dataBits":8,"stopBits":1,"parity":"none","flowControl":"none"}}}
+    ],
+    "activeTabId":"t","focusedPaneId":"east",
+    "paneLayout":{
+      "kind":"split","axis":"vertical","ratio":0.37,"splitId":"base",
+      "first":{"kind":"leaf","paneId":"west","tabId":"l"},
+      "second":{"kind":"split","axis":"horizontal","ratio":0.63,"splitId":"right",
+        "first":{"kind":"leaf","paneId":"north","tabId":"s"},
+        "second":{"kind":"leaf","paneId":"east","tabId":"t"}
+      }
+    }
+  }
+}

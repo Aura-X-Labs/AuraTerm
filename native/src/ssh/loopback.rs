@@ -93,6 +93,7 @@ impl server::Handler for Echo {
 pub(super) async fn create(
     valid_pin: bool,
     numbered: bool,
+    connections: usize,
 ) -> Result<(SshPort, tokio::task::JoinHandle<()>), String> {
     let key = PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).map_err(|e| e.to_string())?;
     let host =
@@ -114,17 +115,20 @@ pub(super) async fn create(
             keys: vec![host],
             ..Default::default()
         };
-        let Ok((stream, _)) = listener.accept().await else {
-            return;
-        };
-        if let Ok(session) = server::run_stream(
-            Arc::new(config),
-            stream,
-            Echo(public, numbered.then_some(0)),
-        )
-        .await
-        {
-            let _ = session.await;
+        let config = Arc::new(config);
+        for _ in 0..connections {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            if let Ok(session) = server::run_stream(
+                config.clone(),
+                stream,
+                Echo(public.clone(), numbered.then_some(0)),
+            )
+            .await
+            {
+                let _ = session.await;
+            }
         }
     });
     let client = SshPort {
@@ -143,7 +147,7 @@ pub fn numbered_echo() -> Result<SshPort, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let (port, server) = rt.block_on(create(true, true))?;
+    let (port, server) = rt.block_on(create(true, true, 1))?;
     thread::spawn(move || {
         rt.block_on(async {
             let _ = tokio::time::timeout(Duration::from_secs(190), server).await;

@@ -1,0 +1,284 @@
+use auraterm_native::{
+    layout::Edge,
+    profile::{Profile, unique_id},
+    transport::Endpoint,
+    workspace::Workspace,
+};
+use auraterm_session_core::{
+    pty_broker::{CloseReason, LocalTerminalPort, OpenTerminalRequest, TerminalSize},
+    terminal_event_hub::TerminalEvent,
+};
+use auraterm_terminal_model::TerminalModel;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    time::Duration,
+};
+
+fn sample() -> (Value, Value) {
+    (
+        serde_json::from_str(include_str!("fixtures/settings.json")).unwrap(),
+        serde_json::from_str(include_str!("fixtures/connections.json")).unwrap(),
+    )
+}
+#[test]
+fn legacy_layout_preserves_hidden_tabs_focus_and_metadata() {
+    let (mut settings, mut bookmarks) = sample();
+    settings["workspaceState"]["tabs"][2]["session"]["sshConfig"]["jumpHosts"] =
+        json!([{"password":"REMOVE","privateKey":"REMOVE"}]);
+    bookmarks[0]["autoLoginRules"] = json!([{"response":"REMOVE"}]);
+    let profile = Profile::import(settings, bookmarks).unwrap();
+    let mut ws = profile.restore().unwrap().unwrap();
+    assert_eq!(ws.tabs.len(), 2);
+    assert_eq!(ws.focused()["id"], "t");
+    assert_eq!(ws.tabs[1].panes[0]["id"], "u");
+    assert_eq!(ws.current().tree.geometry().0[0].1.w, 0.37);
+    assert!(profile.light());
+    assert!(matches!(
+        Endpoint::from_session(&profile.bookmarks[0]),
+        Ok(Endpoint::Rfc(_, 2217, _, true))
+    ));
+    ws.tabs[0].tree.resize(&[true], 0.72);
+    ws.active = 1;
+    let path = std::env::temp_dir().join(format!("{}.json", unique_id()));
+    profile.save(&path, &ws).unwrap();
+    profile.save(&path, &ws).unwrap();
+    let data = fs::read_to_string(&path).unwrap();
+    assert!(!data.contains("REMOVE"));
+    let reloaded = Profile::load(&path).unwrap();
+    let restored = reloaded.restore().unwrap().unwrap();
+    assert_eq!(restored.tabs[0].tree, ws.tabs[0].tree);
+    assert_eq!(restored.tabs[0].panes[0]["extra"], 42);
+    assert_eq!(restored.tabs[0].panes[0]["logPath"], "logs/a");
+    assert_eq!(restored.tabs[0].focus, 2);
+    assert_eq!(restored.focused()["id"], "u");
+    assert_eq!(profile.bookmarks, reloaded.bookmarks);
+    fs::write(&path, "{}").unwrap();
+    assert!(profile.save(&path, &ws).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+    fs::remove_file(path).unwrap();
+}
+#[test]
+fn malformed_layout_deduplicates_collapses_and_excludes_transient_sessions() {
+    let (mut settings, b) = sample();
+    let tabs = settings["workspaceState"]["tabs"].as_array_mut().unwrap();
+    tabs[0]["session"] = json!({"protocol":"assist","assistConfig":{"code":"REMOVE"}});
+    tabs[1]["session"] = json!({"protocol":"relay"});
+    tabs[2]["id"] = json!("u");
+    let mut p = Profile::import(settings, b).unwrap();
+    let w = p.restore().unwrap().unwrap();
+    assert_eq!(w.tabs.len(), 1);
+    assert_eq!(w.current().panes.len(), 1);
+    assert!(!p.snapshot(&w).unwrap().to_string().contains("REMOVE"));
+    p.settings["restoreTabsOnStartup"] = json!(false);
+    assert!(p.restore().unwrap().is_none());
+    p.settings["restoreTabsOnStartup"] = json!(true);
+    p.settings["workspaceState"]["version"] = json!(2);
+    assert!(p.restore().is_err());
+}
+#[test]
+fn drag_across_tabs_swap_resize_and_close_keep_indices_valid() {
+    let mut w = Workspace::new(1);
+    w.add(2);
+    w.split(3, Edge::Bottom);
+    w.relocate((0, 0), (1, 1), Edge::Right);
+    assert_eq!(w.tabs.len(), 1);
+    assert_eq!(*w.focused(), 1);
+    w.relocate((0, 0), (0, 2), Edge::Center);
+    assert_eq!(*w.focused(), 2);
+    w.relocate((0, 0), (0, 2), Edge::Top);
+    w.tabs[0].tree.resize(&[], 5.);
+    let (leaves, bars) = w.current().tree.geometry();
+    assert_eq!(bars[0].ratio, 0.85);
+    assert_eq!(leaves.len(), 3);
+    assert_eq!(leaves[0].1.edge(0.5, 0.05), Some(Edge::Top));
+    while w.close() {
+        let mut ids = w
+            .current()
+            .tree
+            .geometry()
+            .0
+            .iter()
+            .map(|(i, _)| *i)
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, (0..w.current().panes.len()).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn search_history_handles_wide_combining_and_wrap() {
+    let mut m = TerminalModel::new(20, 2);
+    m.feed("中e\u{301} A a\r\nrow2\r\nrow3\r\nrow4".as_bytes());
+    let hit = m.find("中E\u{301}", None, false).unwrap();
+    assert_eq!((hit.start, hit.end), (0, 2));
+    assert!(hit.line < 0);
+    assert_eq!(
+        m.selection((hit.start, hit.row), (hit.end, hit.row)),
+        "中e\u{301}"
+    );
+    let first = m.find("a", None, false).unwrap();
+    let second = m.find("A", Some(first), false).unwrap();
+    assert!(first.start < second.start);
+    assert_eq!(m.find("A", Some(second), false), Some(first));
+    assert_eq!(m.find("a", Some(first), true), Some(second));
+    assert!(m.find("absent", None, true).is_none());
+}
+#[test]
+fn connections_roundtrip_as_sessions_and_flat_bookmarks() {
+    let mut p = Profile::default();
+    for line in [
+        "local",
+        "tcp localhost 90",
+        "telnet localhost 23",
+        "serial COM100 115200 7 2 odd hardware",
+        "rfc2217 localhost 2217 57600",
+        "rfc2217 localhost 2217 adopt",
+        "ssh localhost 22 demo SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        let ep = Endpoint::parse(line).unwrap();
+        assert_eq!(Endpoint::from_session(&ep.session()).unwrap(), ep);
+        p.bookmark("A", &ep).unwrap();
+        assert_eq!(
+            Endpoint::from_session(p.bookmarks.last().unwrap()).unwrap(),
+            ep
+        );
+    }
+    for s in [
+        "tcp a 0",
+        "serial COM100 0",
+        "rfc2217 h 0",
+        "ssh host 22 user invalid",
+        "telnet host 65536",
+    ] {
+        assert!(Endpoint::parse(s).is_err(), "{s}")
+    }
+}
+
+const LIMIT: Duration = Duration::from_secs(5);
+fn request() -> OpenTerminalRequest {
+    OpenTerminalRequest {
+        session_id: unique_id(),
+        size: TerminalSize { cols: 80, rows: 24 },
+        shell_path: String::new(),
+        cwd: None,
+    }
+}
+fn has(bytes: &[u8], pattern: &[u8]) -> bool {
+    bytes.windows(pattern.len()).any(|p| p == pattern)
+}
+fn network(protocol: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::parse(&format!(
+        "{protocol} 127.0.0.1 {}",
+        listener.local_addr().unwrap().port()
+    ))
+    .unwrap();
+    for _ in 0..2 {
+        let mut h = endpoint.open(&request()).unwrap();
+        let events = h.take_events().unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(LIMIT)).unwrap();
+        let data = match protocol {
+            "telnet" => b"\xff\xfd\x1fOK".as_slice(),
+            "rfc2217" => b"\xff\xfb\x00\xff\xfd\x00\xff\xfd\x2cOK",
+            _ => b"OK",
+        };
+        peer.write_all(data).unwrap();
+        let mut connected = false;
+        let mut output = vec![];
+        while !connected || output.len() < 2 {
+            match events.recv_timeout(LIMIT).unwrap() {
+                TerminalEvent::Output(b) => output.extend(b),
+                TerminalEvent::Reconnected => connected = true,
+                e => panic!("{protocol} {e:?}"),
+            }
+        }
+        assert_eq!(output, b"OK");
+        h.resize(TerminalSize {
+            cols: 120,
+            rows: 40,
+        })
+        .unwrap();
+        h.write(b"data\xff\r").unwrap();
+        let want = match protocol {
+            "telnet" => b"data\xff\xff\r\0".as_slice(),
+            "rfc2217" => b"data\xff\xff\r",
+            _ => b"data\xff\r",
+        };
+        let mut wire = vec![];
+        let mut buf = [0; 512];
+        while !has(&wire, want) {
+            let n = peer.read(&mut buf).unwrap();
+            assert!(n > 0);
+            wire.extend_from_slice(&buf[..n]);
+        }
+        match protocol {
+            "telnet" => assert!(has(&wire, b"\xff\xfa\x1f\x00\x78\x00\x28\xff\xf0")),
+            "rfc2217" => assert!(has(&wire, b"\xff\xfa\x2c\x01")),
+            _ => assert_eq!(wire, want),
+        }
+        drop(peer);
+        assert!(matches!(
+            events.recv_timeout(LIMIT).unwrap(),
+            TerminalEvent::Exit(_)
+        ));
+        h.close(CloseReason::LocalRequest).unwrap();
+    }
+}
+#[test]
+fn raw_tcp_lifecycle() {
+    network("tcp")
+}
+#[test]
+fn telnet_lifecycle() {
+    network("telnet")
+}
+#[test]
+fn rfc2217_lifecycle() {
+    network("rfc2217")
+}
+
+#[cfg(unix)]
+#[test]
+fn serial_lifecycle_on_virtual_uart() {
+    use serialport::SerialPort;
+    let (mut master, slave) = serialport::TTYPort::pair().unwrap();
+    master.set_timeout(LIMIT).unwrap();
+    let ep = Endpoint::parse(&format!("serial {} 9600", slave.name().unwrap())).unwrap();
+    drop(slave);
+    for _ in 0..2 {
+        let mut h = ep.open(&request()).unwrap();
+        let events = h.take_events().unwrap();
+        assert_eq!(
+            events.recv_timeout(LIMIT).unwrap(),
+            TerminalEvent::Reconnected
+        );
+        h.resize(TerminalSize {
+            cols: 140,
+            rows: 40,
+        })
+        .unwrap();
+        h.write(b"TX").unwrap();
+        let mut bytes = [0; 2];
+        master.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"TX");
+        master.write_all(b"RX").unwrap();
+        assert_eq!(
+            events.recv_timeout(LIMIT).unwrap(),
+            TerminalEvent::Output(b"RX".to_vec())
+        );
+        h.close(CloseReason::LocalRequest).unwrap();
+        assert!(h.write(b"closed").is_err());
+        assert!(matches!(
+            events.recv_timeout(LIMIT).unwrap(),
+            TerminalEvent::Exit(_)
+        ));
+        assert!(matches!(
+            events.recv_timeout(LIMIT),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+}

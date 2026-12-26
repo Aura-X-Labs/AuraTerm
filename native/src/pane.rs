@@ -30,6 +30,11 @@ const FONT: &str = if cfg!(windows) {
 type Position = (usize, usize);
 
 pub struct Pane {
+    pub record: serde_json::Value,
+    pub target: bool,
+    pub recipients: Vec<gpui::WeakEntity<Pane>>,
+    pub hit: Option<auraterm_terminal_model::Match>,
+    light: bool,
     pub focus: FocusHandle,
     pub session: Session,
     pub smoke_marker: Option<String>,
@@ -83,6 +88,11 @@ impl Pane {
         })
         .detach();
         Self {
+            record: serde_json::json!({"id":auraterm_native::profile::unique_id(),"title":"Local","session":{"protocol":"local"}}),
+            target: false,
+            recipients: vec![],
+            hit: None,
+            light: false,
             focus: cx.focus_handle(),
             session: Session::start(broker, request, tx),
             smoke_marker: None,
@@ -99,6 +109,23 @@ impl Pane {
             marked: Vec::new(),
             ime_selection: 0..0,
         }
+    }
+
+    pub fn configure(&mut self, font_size: f32, light: bool) {
+        self.metrics = Metrics(font_size);
+        self.light = light;
+        self.selection = None;
+        self.hit = None;
+    }
+
+    pub fn find(&mut self, query: &str, repeat: bool, reverse: bool) -> bool {
+        self.hit = self.session.screen.lock().unwrap().model.find(
+            query,
+            if repeat { self.hit } else { None },
+            reverse,
+        );
+        self.selection = self.hit.map(|m| ((m.start, m.row), (m.end, m.row)));
+        self.hit.is_some()
     }
 
     fn cell(&self, p: Point<Pixels>) -> Position {
@@ -137,11 +164,30 @@ impl Pane {
         }
     }
 
-    fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    fn send_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.hit = None;
         self.selection = None;
         self.session.screen.lock().unwrap().model.scroll_to_bottom();
         self.session.send(bytes);
         cx.notify();
+    }
+
+    // Only user input fans out. Mouse reports and terminal replies stay local.
+    fn route(
+        &mut self,
+        cx: &mut Context<Self>,
+        encode: impl Fn(&auraterm_terminal_model::TerminalModel) -> Vec<u8>,
+    ) {
+        let deliver = |p: &mut Self, cx: &mut Context<Self>| {
+            let bytes = encode(&p.session.screen.lock().unwrap().model);
+            p.send_local(&bytes, cx);
+        };
+        deliver(self, cx);
+        for recipient in &self.recipients {
+            if let Some(p) = recipient.upgrade() {
+                p.update(cx, deliver);
+            }
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -163,8 +209,7 @@ impl Pane {
             cx.notify();
         } else if shortcut && key.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let bytes = self.session.screen.lock().unwrap().model.paste(&text);
-                self.send(&bytes, cx);
+                self.route(cx, |model| model.paste(&text));
             }
         } else if shortcut && key.key == "c" {
             if let Some((a, b)) = self.selection {
@@ -172,17 +217,15 @@ impl Pane {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         } else {
-            let app = self
-                .session
-                .screen
-                .lock()
-                .unwrap()
-                .model
-                .application_cursor();
-            let Some(bytes) = encode_key(key, app) else {
+            if key.key == "f3" && self.hit.is_some() {
                 return;
-            };
-            self.send(&bytes, cx);
+            }
+            if encode_key(key, false).is_none() {
+                return;
+            }
+            self.route(cx, |model| {
+                encode_key(key, model.application_cursor()).unwrap()
+            });
         }
         cx.stop_propagation();
     }
@@ -193,7 +236,7 @@ impl Pane {
             cols: (bounds.size.width / px(self.metrics.width())).clamp(2., 4000.) as u16,
             rows: (bounds.size.height / px(self.metrics.height())).clamp(1., 4000.) as u16,
         });
-        let (snap, status) = {
+        let (mut snap, status) = {
             let state = self.session.screen.lock().unwrap();
             (state.model.snapshot(), state.status.clone())
         };
@@ -208,6 +251,16 @@ impl Pane {
                 bounds.top() + px(self.metrics.height() * row as f32),
             )
         };
+        if self.light {
+            for cell in snap.lines.iter_mut().flatten() {
+                if cell.bg == BACKGROUND {
+                    cell.bg = 0xf5f7fa;
+                    if cell.fg == auraterm_terminal_model::FOREGROUND || cell.fg == 0xffffff {
+                        cell.fg = 0x172333;
+                    }
+                }
+            }
+        }
         let cursor = snap.cursor.unwrap_or_default();
         self.caret = Bounds::new(
             origin(cursor.0, cursor.1),
@@ -336,7 +389,7 @@ impl Render for Pane {
         div()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BACKGROUND))
+            .bg(rgb(if self.light { 0xf5f7fa } else { BACKGROUND }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
@@ -434,7 +487,11 @@ impl Metrics {
             let pos = |col: usize| point(bounds.left() + px(self.width() * col as f32), y);
             let bg = |col: usize| {
                 if range.as_ref().is_some_and(|r| r.contains(&(row, col))) {
-                    0x324f76
+                    if cells[col].bg == 0xf5f7fa {
+                        0x9ed2ff
+                    } else {
+                        0x324f76
+                    }
                 } else {
                     cells[col].bg
                 }
@@ -548,7 +605,7 @@ impl EntityInputHandler for Pane {
     ) {
         self.unmark_text(window, cx);
         if !text.is_empty() {
-            self.send(text.as_bytes(), cx);
+            self.route(cx, |_| text.as_bytes().to_vec());
         }
     }
     fn replace_and_mark_text_in_range(
