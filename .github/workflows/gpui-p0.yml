@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-15, ubuntu-latest]
     env:
       PYTHONUTF8: '1'
     steps:
@@ -47,7 +47,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig1-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev xvfb xauth mesa-vulkan-drivers vulkan-tools fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig1-dev \
+            libwayland-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev \
+            xvfb xauth openbox x11-utils mesa-vulkan-drivers vulkan-tools \
+            fonts-dejavu-core fonts-noto-cjk
       - name: Build and open a real GPUI window
         shell: bash
         run: |
@@ -55,6 +59,12 @@ jobs:
             unset WAYLAND_DISPLAY ZED_HEADLESS
             export XDG_RUNTIME_DIR="$(mktemp -d)"
             xvfb-run -a -s '-screen 0 1440x900x24' bash -ec '
+              openbox --sm-disable &
+              for i in {1..50}; do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+                sleep .1
+              done
+              xprop -root _NET_SUPPORTING_WM_CHECK | grep "window id"
               vulkaninfo --summary
               python scripts/gpui-baseline/p0.py --output window.json
             '
@@ -73,11 +83,13 @@ jobs:
         shell: bash
         run: |
           python -m unittest discover -s scripts/gpui-baseline -p 'test_*.py'
+          python scripts/gpui-baseline/reference.py reference
           python scripts/gpui-baseline/workload.py logs --file fixture.bin
           python scripts/gpui-baseline/fixture.py fixture.bin | tee fixture.json
           cd reference
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
+          python ../scripts/gpui-baseline/reference.py .
           node ../crates/terminal-model/tests/xterm.mjs
           node ../scripts/gpui-baseline/xterm.cjs ../fixture.bin | tee ../baseline.log
           cd ..
