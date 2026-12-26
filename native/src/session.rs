@@ -35,7 +35,7 @@ pub fn log_record(line: u64) -> String {
 
 pub struct Session {
     broker: Arc<PtyBroker>,
-    id: String,
+    pub id: String,
     lease: Arc<PtyLease>,
     pub screen: Arc<Mutex<Screen>>,
     queue: Receiver<Packet>,
@@ -61,7 +61,12 @@ impl Session {
             lag_us: 0,
             checked_lines: None,
         }));
+        #[cfg(feature = "workflows")]
+        let stream =
+            crate::workflows::current().map(|flow| flow.register(&id, &broker, lease.clone()));
         let worker = {
+            #[cfg(feature = "workflows")]
+            let lease_id = id.clone();
             let broker = broker.clone();
             let lease = lease.clone();
             let rx = queue.clone();
@@ -90,7 +95,22 @@ impl Session {
                         match event {
                             TerminalEvent::Output(data) => {
                                 state.bytes += data.len() as u64;
+                                #[cfg(feature = "workflows")]
+                                let data = if let Some(port) = &stream {
+                                    drop(state);
+                                    let text = port.decode(&data)?;
+                                    state = screen.lock().unwrap();
+                                    text
+                                } else {
+                                    data
+                                };
                                 let (text, transfer) = detector.push(&data);
+                                #[cfg(feature = "workflows")]
+                                if let Some(port) = &stream {
+                                    drop(state);
+                                    port.observe(&text);
+                                    state = screen.lock().unwrap();
+                                }
                                 state.model.feed(&text);
                                 if let Some(previous) = state.checked_lines {
                                     let n = previous + 1;
@@ -118,7 +138,7 @@ impl Session {
                                 if transfer.is_some() {
                                     // No file writes or rendering binary data in the prototype.
                                     return Err(
-                                        "Zmodem requires the stable client. Session stopped."
+                                        "Enable Zmodem in Files before transfer or use the stable client. Session stopped."
                                             .into(),
                                     );
                                 }
@@ -135,6 +155,10 @@ impl Session {
                     Ok("Closed".into())
                 };
                 let status = run().unwrap_or_else(|error| error);
+                #[cfg(feature = "workflows")]
+                if let Some(flow) = crate::workflows::current() {
+                    flow.end(&lease_id);
+                }
                 rx.close();
                 if let Some(token) = token {
                     broker.hub().unsubscribe(&token)
@@ -155,6 +179,10 @@ impl Session {
     }
 
     pub fn disconnect(&self) {
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current() {
+            flow.end(&self.id);
+        }
         self.queue.close();
         let _ = self.lease.close(&self.broker);
     }
@@ -184,12 +212,22 @@ impl Session {
         }
         screen.size = size;
         screen.model.resize(size.cols, size.rows);
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current()
+            && let Ok(stream) = flow.stream(&self.id)
+        {
+            stream.report_size(size);
+        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let start = Instant::now();
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current() {
+            flow.end(&self.id);
+        }
         self.queue.close();
         let _ = self.lease.close(&self.broker);
         if let Some(worker) = self.worker.take() {

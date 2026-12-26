@@ -1,6 +1,10 @@
 # AuraTerm 原生验证程序
 
-这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序只在显式指定 `--import` 时读取设置和书签副本，不访问稳定版主机信任库和凭据，不启动云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序只在显式指定 `--import` 时读取设置和书签副本，不访问稳定版主机信任库和凭据，默认关闭云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+
+## P3 原生工作流
+
+在仓库根目录运行 `cargo run --locked --manifest-path native/Cargo.toml --features workflows`。底部工具栏提供文件、隧道、输出规则与日志、AI、账号、同步、协助和设备共享。此构建包含 SSH。使用独立测试账号，手动同步、分享和删除账号会影响真实服务。详见[操作格式、隔离测试和剩余差异](../plans/gpui-baseline/p3/README.md)。
 
 ## P2 工作区与连接
 
@@ -50,5 +54,5 @@ cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --ssh HOS
 
 - [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
 - [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
-- 两端共用 [SSH 认证](../src-tauri/src/ssh/auth.rs) 和 [Zmodem 检测](../src-tauri/src/zmodem/detector.rs)。原生验证程序识别到传输头会报告并关闭该会话，防止二进制进入网格。文件收发仍需使用稳定版。
+- 两端共用 [SSH 认证](../src-tauri/src/ssh/auth.rs) 和 [Zmodem 检测](../src-tauri/src/zmodem/detector.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
 - [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写稳定版配置，不提供预览安装包或默认入口切换。

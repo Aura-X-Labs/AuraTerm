@@ -59,7 +59,11 @@ mod known_hosts;
 mod transfer;
 mod forwarding;
 mod probe;
+#[cfg(not(native_services))]
 mod key_file;
+#[cfg(native_services)]
+#[path = "../../../native/services/src/ssh_link.rs"]
+pub mod native_link;
 #[cfg(test)]
 mod test_support;
 
@@ -93,6 +97,7 @@ pub use forwarding::*;
 pub use probe::*;
 // The native private key file dialog. Glob re-export for the same
 // `generate_handler!` reason as above.
+#[cfg(not(native_services))]
 pub use key_file::*;
 
 #[tauri::command]

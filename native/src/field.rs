@@ -8,6 +8,7 @@ use std::ops::Range;
 pub struct Field {
     pub focus: FocusHandle,
     pub text: String,
+    pub secret: bool,
     cursor: usize,
     marked: Vec<u16>,
     bounds: Bounds<Pixels>,
@@ -16,6 +17,7 @@ pub struct Field {
 impl Field {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
         Self {
+            secret: false,
             focus: cx.focus_handle(),
             cursor: text.len(),
             text,
@@ -91,12 +93,16 @@ impl Render for Field {
             .text_color(rgb(0xd7fff5))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(format!(
-                "{}{}▏{}",
-                &before[start..],
-                String::from_utf16_lossy(&self.marked),
-                &self.text[self.cursor..]
-            ))
+            .child(if self.secret {
+                "*".repeat(self.text.chars().count().min(visible))
+            } else {
+                format!(
+                    "{}{}▏{}",
+                    &before[start..],
+                    String::from_utf16_lossy(&self.marked),
+                    &self.text[self.cursor..]
+                )
+            })
             .child(
                 canvas(
                     |_, _, _| (),

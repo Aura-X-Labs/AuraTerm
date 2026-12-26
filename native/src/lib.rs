@@ -31,3 +31,6 @@ pub mod rfc2217;
 #[path = "../../src-tauri/src/telnet_codec.rs"]
 #[allow(clippy::collapsible_if)]
 pub mod util;
+
+#[cfg(feature = "workflows")]
+pub mod workflows;

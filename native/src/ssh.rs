@@ -1,5 +1,6 @@
 //! Optional single-hop test transport. Never reads the stable app's trust
 //! database. A pinned host key is mandatory before offering the test key.
+#[cfg_attr(feature = "workflows", allow(dead_code))]
 #[path = "../../src-tauri/src/ssh/auth.rs"]
 mod auth;
 mod loopback;
@@ -12,10 +13,10 @@ use auraterm_session_core::{
     },
     terminal_event_hub::TerminalEvent,
 };
-use russh::{
-    ChannelMsg, client,
-    keys::{PrivateKey, PublicKey},
-};
+#[cfg(not(feature = "workflows"))]
+use russh::client;
+use russh::keys::PublicKey;
+use russh::{ChannelMsg, keys::PrivateKey};
 use std::{
     sync::{Arc, mpsc},
     thread,
@@ -32,7 +33,9 @@ pub struct SshPort {
     key: Arc<PrivateKey>,
 }
 
+#[cfg(not(feature = "workflows"))]
 struct Pinned(String);
+#[cfg(not(feature = "workflows"))]
 impl client::Handler for Pinned {
     type Error = russh::Error;
     async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
@@ -76,23 +79,33 @@ impl SshPort {
     async fn run(
         self,
         size: TerminalSize,
+        _id: &str,
         mut commands: input::Receiver<Input>,
         out: &mpsc::SyncSender<TerminalEvent>,
     ) -> Result<(), String> {
         let connect = async {
-            let mut session = client::connect(
-                Arc::new(client::Config::default()),
-                (self.host.as_str(), self.port),
-                Pinned(self.pin),
+            #[cfg(feature = "workflows")]
+            let session = auraterm_services::ssh::native_link::Link::connect(
+                self.host, self.port, self.user, self.pin, self.key,
             )
-            .await
-            .map_err(|e| format!("SSH handshake or host fingerprint check failed ({e})"))?;
-            if !auth::authenticate_with_decoded_key(&mut session, self.user, self.key)
-                .await?
-                .success()
-            {
-                return Err("SSH public-key authentication failed".to_owned());
-            }
+            .await?;
+            #[cfg(not(feature = "workflows"))]
+            let session = {
+                let mut session = client::connect(
+                    Arc::new(client::Config::default()),
+                    (self.host.as_str(), self.port),
+                    Pinned(self.pin),
+                )
+                .await
+                .map_err(|e| format!("SSH handshake or host fingerprint check failed ({e})"))?;
+                if !auth::authenticate_with_decoded_key(&mut session, self.user, self.key)
+                    .await?
+                    .success()
+                {
+                    return Err("SSH public-key authentication failed".to_owned());
+                }
+                session
+            };
             let channel = session
                 .channel_open_session()
                 .await
@@ -113,11 +126,15 @@ impl SshPort {
                 .request_shell(true)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok((session, channel))
+            Ok::<_, String>((session, channel))
         };
         let (_session, mut channel) = tokio::time::timeout(Duration::from_secs(20), connect)
             .await
             .map_err(|_| "SSH connection timed out")??;
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current() {
+            _session.attach(&flow.app, _id).await;
+        }
         loop {
             tokio::select! {
                 message = channel.wait() => match message {
@@ -149,6 +166,7 @@ impl LocalTerminalPort for SshPort {
         let (out, events) = mpsc::sync_channel(32);
         let port = self.clone();
         let size = request.size;
+        let id = request.session_id.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -157,9 +175,13 @@ impl LocalTerminalPort for SshPort {
             let result = runtime.block_on(async {
                 tokio::select! {
                     _ = cancel => Ok(()),
-                    result = port.run(size, rx, &out) => result,
+                    result = port.run(size, &id,rx, &out) => result,
                 }
             });
+            #[cfg(feature = "workflows")]
+            if let Some(flow) = crate::workflows::current() {
+                runtime.block_on(auraterm_services::ssh::native_link::detach(&flow.app, &id));
+            }
             let _ = out.send(TerminalEvent::Exit(
                 result.err().unwrap_or_else(|| "SSH closed".into()),
             ));
