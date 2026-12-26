@@ -3,11 +3,26 @@ name: CI
 on:
   push:
     branches: [main, dev]
+    paths-ignore: &docs
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches: [main]
+    paths-ignore: *docs
+  workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: Include Windows and macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+# Supersede older commits on the same PR without interrupting main or manual builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -26,12 +41,12 @@ jobs:
         run: npm ci
 
       - name: Type check
-        run: npm run build
+        run: npm exec --offline -- vue-tsc --noEmit
 
       - name: Run frontend tests
         run: npm test
 
-      - name: Run release script tests
+      - name: Run dependency and release script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Check migration fixtures against the locked frontend
@@ -43,10 +58,20 @@ jobs:
 
   native:
     name: Native validation (${{ matrix.os }})
-    strategy:
+    # Both matrices use Linux unless a manual run requests all platforms.
+    strategy: &ci_platforms
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.all_platforms &&
+            '[
+              {"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+              {"os":"macos-latest","target":"aarch64-apple-darwin"},
+              {"os":"windows-latest","target":"x86_64-pc-windows-msvc"}
+            ]' ||
+            '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]'
+          ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -77,13 +102,19 @@ jobs:
           done
           python scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
           cargo run --locked --manifest-path crates/terminal-model/Cargo.toml --example replay -- fixture.bin
-      - name: Build native application and test adapters
+      - name: Check native application and test adapters
         working-directory: native
         run: |
           cargo fmt --check
-          cargo build --locked
           cargo test --locked --all-features
           cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Build native application
+        if: &full_build >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        working-directory: native
+        run: cargo build --locked
 
   rust-check:
     name: Rust Check & Tests
@@ -117,18 +148,9 @@ jobs:
 
   build:
     name: Build (${{ matrix.os }})
+    if: *full_build
     needs: [lint, rust-check]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-
+    strategy: *ci_platforms
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -158,6 +180,9 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Verify the development environment and locked dependencies
+        run: python scripts/frontend_deps.py diag
 
       - name: Build Tauri app
         run: npm run tauri build -- --target ${{ matrix.target }}

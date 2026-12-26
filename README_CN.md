@@ -117,8 +117,8 @@
 | 工具 | 版本 | 说明 |
 | --- | --- | --- |
 | Rust | stable | 通过 [rustup](https://rustup.rs/) 安装 |
-| Node.js | 20（18+ 可用） | 与 CI 一致 |
-| Python 3 | 任意近期版本 | 版本同步与发布脚本使用 |
+| Node.js | 推荐 24 | CI 使用 24。也支持 20.x（从 20.19 起）和 22.x（从 22.13 起） |
+| Python 3 | 任意近期版本 | 用于依赖检查、版本同步和发布脚本 |
 
 Ubuntu / Debian 还需安装 Tauri 依赖的系统库：
 
@@ -131,8 +131,16 @@ sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev 
 ```bash
 git clone https://github.com/Aura-X-Labs/AuraTerm.git
 cd AuraTerm
-npm install
-npm run tauri dev        # 热重载的开发版本（或 make run）
+make run
+```
+
+已安装 Make 时，推荐用 `make run` 启动支持热重载的开发版。它会自动检查前端依赖，仅在缺包、版本与锁文件不符或 `package-lock.json` 发生变化时运行 `npm ci`。
+
+没有 Make 时，在仓库根目录运行以下命令。
+
+```bash
+npm ci
+npm run tauri -- dev
 ```
 
 Vite 开发服务器固定使用 **1420** 端口，被占用时会直接失败。
@@ -148,12 +156,14 @@ make build               # 同上，附带计时并按平台选择打包目标
 
 ### 日常检查
 
-```bash
-npm run build                          # vue-tsc 类型检查 + Vite 构建
-cd src-tauri && cargo check            # Rust 编译检查
-make update                            # 在现有版本范围内更新 npm 与 cargo 依赖
-make clean                             # 删除 src-tauri/target 与 dist
-```
+| 命令 | 用途 |
+| --- | --- |
+| `make diag` | 只读检查工具链及前端依赖 |
+| `make install` | 用 `npm ci` 按锁文件重装前端依赖 |
+| `npm run build` | 运行 vue-tsc 类型检查和 Vite 构建 |
+| `cargo check --manifest-path src-tauri/Cargo.toml` | 检查 Rust 后端编译 |
+| `make update` | 仅在有意升级 npm 和 Rust 依赖时使用 |
+| `make clean` | 删除 `src-tauri/target` 与 `dist` |
 
 ---
 
@@ -163,11 +173,13 @@ make clean                             # 删除 src-tauri/target 与 dist
 | --- | --- | --- |
 | 前端（Vitest） | `npm test` | composables、书签、云同步、Live Sync 状态、终端行为（`src/__tests__/`） |
 | Rust | `cd src-tauri && cargo test --bin auraterm` | 设置往返、SSH 重连状态机、known_hosts 解析、RFC 2217、E2EE、Relay 准入 —— 以 `mod tests` 形式紧邻代码 |
-| 发布脚本 | `make test-scripts` | 写入官网检出的 Python 脚本 |
+| Python 脚本 | `make test-scripts` | 前端依赖检查和官网发布同步 |
 
-CI（`.github/workflows/ci.yml`）在每次推送到 `main` / `dev` 与每个 PR 上运行以上三套测试、`cargo check`，以及 Ubuntu、macOS arm64、Windows 的完整 Tauri 构建。
+向 `main` 提交 PR 或推送到 `dev` 时，[CI](.github/workflows/ci.yml) 在 Linux 上运行测试、类型检查、格式检查和 Clippy。同一 PR 的新一轮检查会取消上一轮。推送到 `main` 时还会构建原生应用并打包 Tauri。仅修改 Markdown 文件或 `docs/` 目录时，自动跳过 CI。
 
-凡涉及真实 PTY、真实 SSH 主机或物理串口的部分仍需用 `npm run tauri dev` 手工验证。仓库内附带一个用于本地测试的迷你 RFC 2217 服务器：`scripts/rfc2217_test_server.py`。
+在 **Actions → CI → Run workflow** 中可手动运行完整的 Linux 构建。勾选 **Include Windows and macOS** 可增加 Windows 和 macOS arm64 的原生验证与 Tauri 构建。发布标签仍会触发三平台打包。
+
+使用 `make run` 或 `npm run tauri -- dev` 手工验证真实 PTY、真实 SSH 主机和物理串口。仓库内附带一个用于本地测试的迷你 RFC 2217 服务器：`scripts/rfc2217_test_server.py`。
 
 ---
 
