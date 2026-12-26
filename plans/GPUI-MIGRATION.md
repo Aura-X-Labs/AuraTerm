@@ -1,6 +1,6 @@
 # AuraTerm 原生界面迁移计划
 
-**P0 已完成，P1 未通过第 4 节，暂停 P2 和全面迁移。** 以 AuraTerm 0.4.2（`d6ed0e9`）为对照。[P0 记录](gpui-baseline/results/README.md) 覆盖三平台编译、开窗和离线回放。[P1 验收记录](gpui-baseline/p1/README.md) 覆盖 Windows 和 Ubuntu 的本地验证、缺失证据和停止原因。默认开发和发行入口保留 Tauri。
+**P0 已完成，P1 未通过第 4 节，全面迁移保持暂停。** 以 AuraTerm 0.4.2（`d6ed0e9`）为对照。[P0 记录](gpui-baseline/results/README.md) 覆盖三平台编译、开窗和离线回放。[P1 验收记录](gpui-baseline/p1/README.md) 保留停止原因。[P2 独立原型](gpui-baseline/p2/README.md) 在 Windows 和 Ubuntu 上验证工作区与连接功能。默认开发和发行入口保留 Tauri。
 
 参见[稳定版基线](gpui-baseline/README.md)、[组件与渠道清单](gpui-baseline/components.md)、[原生验收记录及阶段决策](gpui-baseline/native.md)和[运行说明](../native/README.md)。
 

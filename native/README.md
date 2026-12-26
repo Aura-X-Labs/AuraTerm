@@ -1,6 +1,10 @@
 # AuraTerm 原生验证程序
 
-这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序不读取稳定版的设置、书签、主机信任库和凭据，不启动云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+这是一个独立进程。默认入口和分发继续使用 Tauri。原生程序只在显式指定 `--import` 时读取设置和书签副本，不访问稳定版主机信任库和凭据，不启动云同步。普通本地会话使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
+
+## P2 工作区与连接
+
+[操作、复测和已知限制](../plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run --locked --manifest-path native/Cargo.toml --features ssh` 启动完整预览。点击 Connect 新建连接，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
 
 ## 启动和验证
 
@@ -40,11 +44,11 @@ cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY_PATH
 ```
 
-此模式下新标签和分屏均使用同一测试目标，每个会话单独连接。只支持单跳和无需口令的测试私钥。不会自动记录首次信任或覆盖主机指纹。尚未接入密码、MFA、跳板机和断线重连。
+此模式下新标签和分屏均使用同一测试目标，每个会话单独连接。只支持单跳和无需口令的测试私钥。不会自动记录首次信任或覆盖主机指纹。普通预览窗口支持手动重连，尚未接入密码、MFA、跳板机和自动重连。
 
 ### 模块与局限
 
 - [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
 - [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
 - 两端共用 [SSH 认证](../src-tauri/src/ssh/auth.rs) 和 [Zmodem 检测](../src-tauri/src/zmodem/detector.rs)。原生验证程序识别到传输头会报告并关闭该会话，防止二进制进入网格。文件收发仍需使用稳定版。
-- [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不提供配置迁移、预览安装包或默认入口切换。
+- [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写稳定版配置，不提供预览安装包或默认入口切换。

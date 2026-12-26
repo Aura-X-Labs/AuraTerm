@@ -1,7 +1,9 @@
 //! Switching focus never moves or recreates a session.
+use crate::layout::{Edge, Tree};
 pub struct Tab<T> {
     pub panes: Vec<T>,
     pub focus: usize,
+    pub tree: Tree,
 }
 
 pub struct Workspace<T> {
@@ -15,8 +17,24 @@ impl<T> Workspace<T> {
             tabs: vec![Tab {
                 panes: vec![pane],
                 focus: 0,
+                tree: Tree::Leaf(0),
             }],
             active: 0,
+        }
+    }
+
+    pub fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> Workspace<U> {
+        Workspace {
+            active: self.active,
+            tabs: self
+                .tabs
+                .iter()
+                .map(|tab| Tab {
+                    tree: tab.tree.clone(),
+                    focus: tab.focus,
+                    panes: tab.panes.iter().map(&mut f).collect(),
+                })
+                .collect(),
         }
     }
 
@@ -33,6 +51,7 @@ impl<T> Workspace<T> {
         self.tabs.push(Tab {
             panes: vec![pane],
             focus: 0,
+            tree: Tree::Leaf(0),
         });
     }
 
@@ -41,6 +60,62 @@ impl<T> Workspace<T> {
         while panes.len() < 4 {
             panes.push(create());
         }
+        if panes.len() == 4 {
+            self.tabs[self.active].tree = Tree::quad()
+        }
+    }
+
+    pub fn split(&mut self, pane: T, edge: Edge) {
+        let t = &mut self.tabs[self.active];
+        t.tree.insert(t.focus, t.panes.len(), edge);
+        t.focus = t.panes.len();
+        t.panes.push(pane);
+    }
+
+    /// Move the actual pane, never re-open its PTY. Center swaps, edges split.
+    pub fn relocate(&mut self, from: (usize, usize), to: (usize, usize), edge: Edge) {
+        let (src, i) = from;
+        let (mut dst, mut j) = to;
+        if from == to
+            || self.tabs.get(src).is_none_or(|t| i >= t.panes.len())
+            || self.tabs.get(dst).is_none_or(|t| j >= t.panes.len())
+        {
+            return;
+        }
+        if edge == Edge::Center {
+            if src == dst {
+                self.tabs[src].panes.swap(i, j)
+            } else {
+                let [a, b] = self.tabs.get_disjoint_mut([src, dst]).unwrap();
+                std::mem::swap(&mut a.panes[i], &mut b.panes[j]);
+            }
+            self.active = dst;
+            self.tabs[dst].focus = j;
+            return;
+        }
+        if src != dst && self.tabs[dst].panes.len() >= 16 {
+            return;
+        }
+        let t = &mut self.tabs[src];
+        let p = t.panes.remove(i);
+        if t.panes.is_empty() {
+            self.tabs.remove(src);
+            if src < dst {
+                dst -= 1
+            }
+        } else {
+            t.tree = t.tree.clone().remove(i).unwrap();
+            t.focus = t
+                .focus
+                .saturating_sub(usize::from(t.focus > i))
+                .min(t.panes.len() - 1);
+            if src == dst && i < j {
+                j -= 1
+            }
+        }
+        self.active = dst;
+        self.tabs[dst].focus = j;
+        self.split(p, edge);
     }
 
     /// Focus the next sibling if possible, otherwise the previous one.
@@ -52,6 +127,7 @@ impl<T> Workspace<T> {
             self.tabs.remove(self.active);
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
         } else {
+            tab.tree = tab.tree.clone().remove(tab.focus).unwrap();
             tab.focus = tab.focus.min(tab.panes.len() - 1);
         }
         !self.tabs.is_empty()
