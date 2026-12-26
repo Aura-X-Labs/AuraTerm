@@ -4,6 +4,8 @@
 
 [P3 原生工作流](gpui-baseline/p3/README.md)通过可选的 `workflows` 特性启用，保留独立数据目录。文件传输、隧道和中断恢复使用临时 OpenSSH 复测。账号、云端和协作仍需用隔离账号完成线上验收。
 
+[P4 内部预览与回退记录](gpui-baseline/p4/README.md)覆盖 Windows EXE 和 Ubuntu DEB 的实际安装、升级、备份恢复及回退。Windows MSIX 已打包并用临时证书签名。三平台均暂不切换默认下载。macOS、生产签名及商店渠道尚未签收。
+
 参见[稳定版基线](gpui-baseline/README.md)、[组件与渠道清单](gpui-baseline/components.md)、[原生验收记录及阶段决策](gpui-baseline/native.md)和[运行说明](../native/README.md)。
 
 ## 1. 决策与范围

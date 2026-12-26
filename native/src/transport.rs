@@ -228,9 +228,14 @@ impl Drop for Handle {
     }
 }
 
+pub const MAC_SANDBOX: bool = cfg!(all(target_os = "macos", feature = "mac-app-store"));
+pub const SHELL_DISABLED: &str =
+    "Local shells are disabled in the Mac App Store sandbox. Use Connect.";
+
 impl LocalTerminalPort for Endpoint {
     fn open(&self, r: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {
         match self {
+            Self::Local if MAC_SANDBOX => return Err(SHELL_DISABLED.into()),
             Self::Local => return PortablePtyAdapter.open(r),
             Self::Inactive(reason) => return Err(reason.clone()),
             Self::Ssh(..) => {

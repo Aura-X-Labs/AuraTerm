@@ -1,0 +1,115 @@
+name: Native preview installation rehearsal
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['p4/native-preview-*']
+    paths:
+      - '.github/workflows/gpui-p4.yml'
+      - 'native/**'
+      - 'crates/**'
+      - 'src-tauri/src/**'
+      - 'scripts/native-preview/**'
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check out frozen previous preview
+        uses: actions/checkout@v7
+        with:
+          ref: c060feeceb06bf4945349fe7dc8390a91affe809
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.1
+          components: clippy,rustfmt
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+      - name: Prepare Linux desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libfontconfig1-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev \
+            libasound2-dev xvfb xauth openbox x11-utils mesa-vulkan-drivers fonts-noto-cjk fakeroot
+      - name: Prepare Windows packaging tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK FXC not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+          openssl version
+      - name: Build both native versions and run offline tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s scripts/native-preview -p 'test_*.py'
+          cargo fmt --manifest-path native/Cargo.toml --check
+          cargo test --manifest-path native/Cargo.toml --locked --all-features
+          cargo clippy --manifest-path native/Cargo.toml --locked --all-targets --all-features -- -D warnings
+          cargo build --manifest-path previous/native/Cargo.toml --target-dir native/target --locked --features workflows --release
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          cp "native/target/release/auraterm-native$ext" "previous-preview$ext"
+          cargo build --manifest-path native/Cargo.toml --locked --features workflows --release
+      - name: Test internal packages only
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          cmd=(python scripts/native-preview/release.py drill --old "./previous-preview$ext" --current "native/target/release/auraterm-native$ext" --out rehearsal)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python scripts/native-preview/faults.py native/target/release/auraterm-native
+            unset WAYLAND_DISPLAY ZED_HEADLESS
+            export XDG_RUNTIME_DIR="$(mktemp -d)"
+            xvfb-run -a -s '-screen 0 1440x900x24' bash -ec '
+              openbox --sm-disable &
+              for i in {1..50}; do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+                sleep .1
+              done
+              xprop -root _NET_SUPPORTING_WM_CHECK | grep "window id"
+              "$@"
+            ' bash "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
+      - name: Check the sandbox variant separately from direct downloads
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --manifest-path native/Cargo.toml --locked --release --features mac-app-store
+          python scripts/native-preview/sandbox.py
+      - name: Preserve verified test packages only
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-internal-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          retention-days: 14
+          path: rehearsal/

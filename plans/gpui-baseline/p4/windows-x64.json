@@ -1,0 +1,47 @@
+{
+  "platform": "windows-x64",
+  "sequence": [
+    "0.1.0",
+    "0.2.0",
+    "0.1.0"
+  ],
+  "internal": true,
+  "install": true,
+  "upgrade": true,
+  "rollback": true,
+  "migration": true,
+  "signedManifest": true,
+  "tamperRejected": true,
+  "smoke": true,
+  "switchDefault": false,
+  "verifiedOn": "2026-12-26",
+  "publicKeySha256": "105cd3be6f19f7646d2fb263c5547e19454158ededf787cba32a11cf0bd0449b",
+  "versions": {
+    "0.1.0": {
+      "binarySha256": "02d58140f8c70eca2f23ebbd36507f0077f40182a7a41138ab9d39683d3c8994",
+      "channel": "auraterm-native-preview",
+      "files": {
+        "AuraTerm-NativePreview-0.1.0-windows-x64-internal.exe": "507302eb261b3a07253856cee04dd29f41070a5e8eeb4763bef4cd34d4cbcb98",
+        "AuraTerm-NativePreview-0.1.0-windows-x64-internal.msix": "0c44c2e4797d36e96e61004f4245bdcc447831467084a1576ae996863d9cc13b"
+      },
+      "installer": "AuraTerm-NativePreview-0.1.0-windows-x64-internal.exe",
+      "internal": true,
+      "platform": "windows-x64",
+      "schema": 1,
+      "version": "0.1.0"
+    },
+    "0.2.0": {
+      "binarySha256": "d34a3fb2ea391f9fc70be04c0f7d749f4f2b8deed29d741cc9e5f4cf70c08b80",
+      "channel": "auraterm-native-preview",
+      "files": {
+        "AuraTerm-NativePreview-0.2.0-windows-x64-internal.exe": "42d98467a28c18358b68f994f9752c45fe5c09cdc468a5d6e9c948367a725d3a",
+        "AuraTerm-NativePreview-0.2.0-windows-x64-internal.msix": "a7caf4356d37098636ddc2817ae3c12cecc8f1282c7d7d04379688e6bf0061db"
+      },
+      "installer": "AuraTerm-NativePreview-0.2.0-windows-x64-internal.exe",
+      "internal": true,
+      "platform": "windows-x64",
+      "schema": 1,
+      "version": "0.2.0"
+    }
+  }
+}
