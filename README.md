@@ -175,7 +175,7 @@ make build               # same, with timing and platform-appropriate bundle tar
 | Rust | `cd src-tauri && cargo test --bin auraterm` | settings round-trips, SSH reconnect state machine, known_hosts parsing, RFC 2217, E2EE, relay admission — in `mod tests` next to the code |
 | Python scripts | `make test-scripts` | frontend dependency checks and website release sync |
 
-CI (`.github/workflows/ci.yml`) runs all three plus `cargo check` and full Tauri builds on Ubuntu, macOS arm64 and Windows for every push to `main`/`dev` and every PR.
+CI (`.github/workflows/ci.yml`) runs on Linux only for pushes to `main` or `dev`, PRs targeting `main` and manual runs by default. To add native validation and Tauri builds on Windows and macOS arm64, go to **Actions → CI → Run workflow** and select **Include Windows and macOS**. Tag-triggered releases are unchanged.
 
 Use `make run` or `npm run tauri -- dev` to check live PTYs, real SSH hosts and physical serial ports by hand. A tiny RFC 2217 server for local testing is included at `scripts/rfc2217_test_server.py`.
 

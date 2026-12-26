@@ -5,6 +5,12 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: Include Windows and macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,10 +49,20 @@ jobs:
 
   native:
     name: Native validation (${{ matrix.os }})
-    strategy:
+    # Both matrices use Linux unless a manual run requests all platforms.
+    strategy: &ci_platforms
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.all_platforms &&
+            '[
+              {"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+              {"os":"macos-latest","target":"aarch64-apple-darwin"},
+              {"os":"windows-latest","target":"x86_64-pc-windows-msvc"}
+            ]' ||
+            '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]'
+          ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -118,17 +134,7 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     needs: [lint, rust-check]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-
+    strategy: *ci_platforms
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

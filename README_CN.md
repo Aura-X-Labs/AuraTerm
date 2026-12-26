@@ -175,7 +175,7 @@ make build               # 同上，附带计时并按平台选择打包目标
 | Rust | `cd src-tauri && cargo test --bin auraterm` | 设置往返、SSH 重连状态机、known_hosts 解析、RFC 2217、E2EE、Relay 准入 —— 以 `mod tests` 形式紧邻代码 |
 | Python 脚本 | `make test-scripts` | 前端依赖检查和官网发布同步 |
 
-CI（`.github/workflows/ci.yml`）在每次推送到 `main` / `dev` 与每个 PR 上运行以上三套测试、`cargo check`，以及 Ubuntu、macOS arm64、Windows 的完整 Tauri 构建。
+推送到 `main` 或 `dev`、向 `main` 提交 PR 时，CI（`.github/workflows/ci.yml`）仅在 Linux 上运行。手动运行时也默认只用 Linux。要增加 Windows 和 macOS arm64 的原生验证与 Tauri 构建，请在 **Actions → CI → Run workflow** 中勾选 **Include Windows and macOS**。标签触发的发布流程不变。
 
 使用 `make run` 或 `npm run tauri -- dev` 手工验证真实 PTY、真实 SSH 主机和物理串口。仓库内附带一个用于本地测试的迷你 RFC 2217 服务器：`scripts/rfc2217_test_server.py`。
 
