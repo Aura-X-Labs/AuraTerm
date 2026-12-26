@@ -128,19 +128,31 @@ pub(crate) mod test_support {
     const TEST_AUTHORITY_SEED: [u8; 32] = [42_u8; 32];
 
     pub(crate) fn authority_keys() -> HashMap<String, Vec<u8>> {
-        let public = SigningKey::from_bytes(&TEST_AUTHORITY_SEED).verifying_key().to_bytes().to_vec();
+        let public = SigningKey::from_bytes(&TEST_AUTHORITY_SEED)
+            .verifying_key()
+            .to_bytes()
+            .to_vec();
         HashMap::from([(TEST_KID.to_string(), public)])
     }
 
     /// Sign arbitrary claims as the control plane would.
     pub(crate) fn sign_claims(claims: &serde_json::Value) -> String {
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
-        let signature = SigningKey::from_bytes(&TEST_AUTHORITY_SEED).sign(format!("{PURPOSE}.{payload}").as_bytes());
-        format!("cav1.{TEST_KID}.{payload}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+        let signature = SigningKey::from_bytes(&TEST_AUTHORITY_SEED)
+            .sign(format!("{PURPOSE}.{payload}").as_bytes());
+        format!(
+            "cav1.{TEST_KID}.{payload}.{}",
+            URL_SAFE_NO_PAD.encode(signature.to_bytes())
+        )
     }
 
     /// The authorization the server attaches to a ticket for `peer_public`.
-    pub(crate) fn authorize(session_id: &str, device_id: &str, peer_public: &str, role: &str) -> String {
+    pub(crate) fn authorize(
+        session_id: &str,
+        device_id: &str,
+        peer_public: &str,
+        role: &str,
+    ) -> String {
         sign_claims(&json!({
             "session_id": session_id, "device_id": device_id,
             "peer_key_hash": sha256_hex(peer_public), "role": role,
@@ -180,7 +192,13 @@ mod tests {
     #[test]
     fn an_unsigned_key_is_refused() {
         assert!(verify_e2ee_init(&authority_keys(), DEVICE, &init(None), unix_now()).is_err());
-        assert!(verify_e2ee_init(&authority_keys(), DEVICE, &init(Some(String::new())), unix_now()).is_err());
+        assert!(verify_e2ee_init(
+            &authority_keys(),
+            DEVICE,
+            &init(Some(String::new())),
+            unix_now()
+        )
+        .is_err());
     }
 
     /// The relay's attack: keep a real authorization, swap in its own key.
@@ -195,9 +213,19 @@ mod tests {
     fn session_device_and_role_are_bound() {
         let keys = authority_keys();
         let now = unix_now();
-        let other_session = init(Some(authorize("other-session", DEVICE, KEY, "shared_viewer")));
+        let other_session = init(Some(authorize(
+            "other-session",
+            DEVICE,
+            KEY,
+            "shared_viewer",
+        )));
         assert!(verify_e2ee_init(&keys, DEVICE, &other_session, now).is_err());
-        let other_device = init(Some(authorize(SESSION, "device-other", KEY, "shared_viewer")));
+        let other_device = init(Some(authorize(
+            SESSION,
+            "device-other",
+            KEY,
+            "shared_viewer",
+        )));
         assert!(verify_e2ee_init(&keys, DEVICE, &other_device, now).is_err());
         // A relay upgrading the role in the frame does not get the upgrade.
         let mut upgraded = init(Some(authorize(SESSION, DEVICE, KEY, "shared_viewer")));
@@ -222,7 +250,10 @@ mod tests {
             "bnRlcm9wIn0.gUNepZh3ZguFdSSTkqbtwufgkL-JpmvuKTFWTpITTbx2cliY-Milv-68vKaoY8GnsQyka0Q5rs55",
             "Yat6q292Aw",
         );
-        let keys = HashMap::from([("k1".to_string(), URL_SAFE_NO_PAD.decode(SERVER_PUBLIC_K1).unwrap())]);
+        let keys = HashMap::from([(
+            "k1".to_string(),
+            URL_SAFE_NO_PAD.decode(SERVER_PUBLIC_K1).unwrap(),
+        )]);
         let frame = json!({"kind": "E2EE_INIT", "session_id": "sess-interop",
             "connection_id": "conn-1", "peer_public_key": VIEWER_KEY,
             "role": "relay_controller", "peer_key_authorization": TOKEN});
@@ -250,14 +281,17 @@ mod tests {
         let forged_claims = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&json!({"session_id": SESSION, "device_id": DEVICE,
                 "peer_key_hash": sha256_hex("BRelayHeldKey"), "role": "shared_viewer",
-                "exp": now + 300})).unwrap(),
+                "exp": now + 300}))
+            .unwrap(),
         );
         let forged = format!("{}.{}.{}.{}", parts[0], parts[1], forged_claims, parts[3]);
         let mut frame = init(Some(forged));
         frame["peer_public_key"] = json!("BRelayHeldKey");
         assert!(verify_e2ee_init(&keys, DEVICE, &frame, now).is_err());
         // Signed by a key this device never cached.
-        assert!(verify_e2ee_init(&HashMap::new(), DEVICE, &init(Some(token.clone())), now).is_err());
+        assert!(
+            verify_e2ee_init(&HashMap::new(), DEVICE, &init(Some(token.clone())), now).is_err()
+        );
         // Same signature presented for another purpose (a TX lease).
         assert!(verify_capability(&keys, "lease-grant", &token).is_err());
     }

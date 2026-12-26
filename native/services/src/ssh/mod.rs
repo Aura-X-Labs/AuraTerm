@@ -1,17 +1,15 @@
 use russh::{
     client,
-    keys::{
-        agent::{client::AgentClient, AgentIdentity},
-    },
+    keys::agent::{client::AgentClient, AgentIdentity},
     ChannelMsg, MethodKind,
 };
 
+use crate::{ServiceContext, State};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use crate::{ServiceContext, State};
 use tokio::sync::{mpsc, RwLock};
 
 /// The russh handle for one connection. Every post-authentication method on
@@ -54,29 +52,29 @@ pub(super) async fn connect_local_agent_stream() -> Result<LocalAgentStream, Str
 
 mod auth;
 use auth::{authenticate_with_decoded_key, decode_private_key};
-mod types;
-mod known_hosts;
-mod transfer;
 mod forwarding;
-mod probe;
+mod known_hosts;
 pub mod native_link;
+mod probe;
 #[cfg(test)]
 mod test_support;
+mod transfer;
+mod types;
 
 // Public SSH operations and payloads used by native controls.
+use types::InteractiveWriteOutcome;
 #[allow(unused_imports)]
 pub use types::{
-    AutoLoginRule, GeneratedSshKeyPair, JumpHostConfig, KeyboardInteractivePromptPayload, PtyExitPayload, ReconnectSessionPromptPayload,
-    RemoteDirectoryListing, RemoteFileEntry, SshHostKeyMismatchPromptPayload, SshMfaPrompt,
-    SshTransferDirection, SshTransferMode, SshTransferProgressPayload, SshTransferStatus,
-    TerminalDataPayload, TrustedSshHostKeyEntry,
+    AutoLoginRule, GeneratedSshKeyPair, JumpHostConfig, KeyboardInteractivePromptPayload,
+    PtyExitPayload, ReconnectSessionPromptPayload, RemoteDirectoryListing, RemoteFileEntry,
+    SshHostKeyMismatchPromptPayload, SshMfaPrompt, SshTransferDirection, SshTransferMode,
+    SshTransferProgressPayload, SshTransferStatus, TerminalDataPayload, TrustedSshHostKeyEntry,
 };
-use types::InteractiveWriteOutcome;
 
-pub use known_hosts::*;
-pub use transfer::*;
 pub use forwarding::*;
+pub use known_hosts::*;
 pub use probe::*;
+pub use transfer::*;
 
 pub fn ssh_generate_key_pair(
     passphrase: Option<String>,
@@ -95,23 +93,29 @@ pub fn ssh_generate_key_pair(
         key.set_comment(comment.as_str());
     }
     if let Some(passphrase) = passphrase.filter(|value| !value.is_empty()) {
-        key = key.encrypt(&mut rng, passphrase.as_bytes())
+        key = key
+            .encrypt(&mut rng, passphrase.as_bytes())
             .map_err(|error| format!("Failed to encrypt private key: {error}"))?;
     }
 
-    let private_key = key.to_openssh(LineEnding::LF)
+    let private_key = key
+        .to_openssh(LineEnding::LF)
         .map_err(|error| format!("Failed to encode private key: {error}"))?
         .to_string();
     let mut public = key.public_key().clone();
     if let Some(comment) = comment {
         public.set_comment(comment);
     }
-    let public_key = public.to_openssh()
+    let public_key = public
+        .to_openssh()
         .map_err(|error| format!("Failed to encode public key: {error}"))?;
     let fingerprint = public.fingerprint(HashAlg::Sha256).to_string();
-    Ok(GeneratedSshKeyPair { private_key, public_key, fingerprint })
+    Ok(GeneratedSshKeyPair {
+        private_key,
+        public_key,
+        fingerprint,
+    })
 }
-
 
 /// Per-session state consolidated into a single record.
 ///
@@ -194,7 +198,11 @@ impl ReconnectCancellation {
 const CLOSED_WHILE_CONNECTING: &str = "SSH session was closed while connecting";
 
 fn owns(session: &SshSessionState, owner: &Arc<ReconnectCancellation>) -> bool {
-    !owner.is_cancelled() && session.owner.as_ref().is_some_and(|current| Arc::ptr_eq(current, owner))
+    !owner.is_cancelled()
+        && session
+            .owner
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, owner))
 }
 
 #[derive(Clone)]
@@ -260,8 +268,13 @@ impl SshState {
     }
 
     pub async fn write_bytes(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        let tx = self.input_sender(id).await.ok_or_else(|| "Connection not found".to_string())?;
-        tx.send(data.to_vec()).await.map_err(|_| "SSH connection lost; bytes were not sent".to_string())
+        let tx = self
+            .input_sender(id)
+            .await
+            .ok_or_else(|| "Connection not found".to_string())?;
+        tx.send(data.to_vec())
+            .await
+            .map_err(|_| "SSH connection lost; bytes were not sent".to_string())
     }
 
     /// Return a snapshot clone of `T` extracted from the session at `id`,
@@ -285,10 +298,7 @@ impl SshState {
     }
 
     /// Clone the reconnect-prompt response sender, if any.
-    async fn reconnect_prompt_sender(
-        &self,
-        id: &str,
-    ) -> Option<mpsc::Sender<Option<String>>> {
+    async fn reconnect_prompt_sender(&self, id: &str) -> Option<mpsc::Sender<Option<String>>> {
         self.snapshot(id, |s| s.reconnect_prompt_tx.clone()).await
     }
 
@@ -319,14 +329,23 @@ impl SshState {
 
     /// Mutate the record only while `owner` (one `start_ssh_pty` call) still
     /// owns it. No-op once the record was closed or the id started again.
-    async fn with_owned_session<F, R>(&self, id: &str, owner: &Arc<ReconnectCancellation>, f: F) -> Option<R>
+    async fn with_owned_session<F, R>(
+        &self,
+        id: &str,
+        owner: &Arc<ReconnectCancellation>,
+        f: F,
+    ) -> Option<R>
     where
         F: FnOnce(&mut SshSessionState) -> R,
     {
         let mut guard = self.sessions.write().await;
         guard
             .get_mut(id)
-            .filter(|s| s.owner.as_ref().is_some_and(|current| Arc::ptr_eq(current, owner)))
+            .filter(|s| {
+                s.owner
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, owner))
+            })
             .map(f)
     }
 
@@ -396,7 +415,12 @@ impl SshState {
 
     /// Remember the tab's size, connected or not, and return the live PTY's
     /// resize sender if there is one.
-    async fn record_pty_size(&self, id: &str, cols: u32, rows: u32) -> Option<Option<mpsc::Sender<(u32, u32)>>> {
+    async fn record_pty_size(
+        &self,
+        id: &str,
+        cols: u32,
+        rows: u32,
+    ) -> Option<Option<mpsc::Sender<(u32, u32)>>> {
         self.with_session_mut(id, |s| {
             s.pty_size = Some((cols, rows));
             if let Some(config) = s.reconnect_config.as_mut() {
@@ -491,7 +515,11 @@ fn auraterm_reconnect_session_name(id: &str) -> String {
 /// touches the record while `owner` still owns it: after a restart of the
 /// same id the record belongs to the new session, which an old task's
 /// cleanup must not strip. Returns whether it applied.
-async fn cleanup_ssh_runtime_state(state: &SshState, id: &str, owner: &Arc<ReconnectCancellation>) -> bool {
+async fn cleanup_ssh_runtime_state(
+    state: &SshState,
+    id: &str,
+    owner: &Arc<ReconnectCancellation>,
+) -> bool {
     state
         .with_owned_session(id, owner, |s| {
             s.input_tx = None;
@@ -508,7 +536,11 @@ async fn cleanup_ssh_runtime_state(state: &SshState, id: &str, owner: &Arc<Recon
 /// Clear transient state plus the reconnect config. Auto-reconnect flag is
 /// preserved so the reconnect loop can observe cancellation. Owner-scoped
 /// like [`cleanup_ssh_runtime_state`].
-async fn cleanup_ssh_session(state: &SshState, id: &str, owner: &Arc<ReconnectCancellation>) -> bool {
+async fn cleanup_ssh_session(
+    state: &SshState,
+    id: &str,
+    owner: &Arc<ReconnectCancellation>,
+) -> bool {
     state
         .with_owned_session(id, owner, |s| {
             s.input_tx = None;
@@ -528,7 +560,10 @@ async fn cleanup_ssh_session(state: &SshState, id: &str, owner: &Arc<ReconnectCa
 /// Stop reconnect loop for a session and clean up all state, finally dropping
 /// the entire session record. Returns the record's remote-forward registry so
 /// a restart of the same tab can carry its `-R` forwards over.
-async fn stop_and_cleanup_ssh_session(state: &SshState, id: &str) -> Option<forwarding::RemoteForwardRegistry> {
+async fn stop_and_cleanup_ssh_session(
+    state: &SshState,
+    id: &str,
+) -> Option<forwarding::RemoteForwardRegistry> {
     let session = state.sessions.write().await.remove(id)?;
     if let Some(notify) = session.reconnect_flag {
         notify.cancel();
@@ -540,7 +575,8 @@ async fn stop_and_cleanup_ssh_session(state: &SshState, id: &str) -> Option<forw
     // record alone cannot close it; disconnect also wakes channel.wait().
     if let Some(handle) = session.handle {
         if let Err(error) = handle
-            .disconnect(russh::Disconnect::ByApplication, "Session closed", "en").await
+            .disconnect(russh::Disconnect::ByApplication, "Session closed", "en")
+            .await
         {
             crate::warn_log!("[ssh] {} disconnect failed: {}", id, error);
         }
@@ -585,7 +621,6 @@ async fn open_ssh_channel(
         .await
         .map_err(|error| format!("Failed to open SSH channel: {error}"))
 }
-
 
 pub async fn answer_ssh_mfa(
     state: State<'_, SshState>,
@@ -718,8 +753,13 @@ pub async fn write_ssh_pty_bytes(
     id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
-    let tx = state.input_sender(&id).await.ok_or_else(|| "Connection not found".to_string())?;
-    tx.send(data).await.map_err(|_| "SSH connection lost; bytes were not sent".to_string())
+    let tx = state
+        .input_sender(&id)
+        .await
+        .ok_or_else(|| "Connection not found".to_string())?;
+    tx.send(data)
+        .await
+        .map_err(|_| "SSH connection lost; bytes were not sent".to_string())
 }
 
 pub async fn resize_ssh_pty(
@@ -784,7 +824,8 @@ pub async fn close_ssh_pty(
                         }
                     }
                     Ok::<_, russh::Error>(())
-                }.await;
+                }
+                .await;
             }
         }
     }
@@ -814,7 +855,9 @@ async fn abandon_unclaimed_connection(
     mut channel: russh::Channel<client::Msg>,
     multiplexer: Option<(ReconnectType, String)>,
 ) {
-    if let Some(command) = multiplexer.and_then(|(kind, name)| multiplexer_kill_command(kind, &name)) {
+    if let Some(command) =
+        multiplexer.and_then(|(kind, name)| multiplexer_kill_command(kind, &name))
+    {
         // The attach command was just sent; give it a moment to create the
         // session (its first screen draw says it has) so the kill finds it.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -852,11 +895,17 @@ struct ConnectError {
 
 impl ConnectError {
     fn terminal(message: impl Into<String>) -> Self {
-        Self { message: message.into(), retryable: false }
+        Self {
+            message: message.into(),
+            retryable: false,
+        }
     }
 
     fn map_message(self, f: impl FnOnce(String) -> String) -> Self {
-        Self { message: f(self.message), retryable: self.retryable }
+        Self {
+            message: f(self.message),
+            retryable: self.retryable,
+        }
     }
 }
 
@@ -902,88 +951,103 @@ fn authenticate_ssh(
     id: String,
     auth_response_rx: &mut mpsc::Receiver<String>,
     remote_forwards: forwarding::RemoteForwardRegistry,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<SharedSshHandle, ConnectError>> + Send + '_>> {
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<SharedSshHandle, ConnectError>> + Send + '_>,
+> {
     Box::pin(async move {
-    let mut current: Option<SharedSshHandle> = None;
-    let prompts = app_prompt_sink(app.clone(), id.clone());
+        let mut current: Option<SharedSshHandle> = None;
+        let prompts = app_prompt_sink(app.clone(), id.clone());
 
-    for jump in jump_hosts {
+        for jump in jump_hosts {
+            let (mut session, observed) = if let Some(previous) = current.as_ref() {
+                let channel =
+                    open_proxy_channel(previous.clone(), jump.host.clone(), jump.port).await?;
+                known_hosts::connect_stream_with_expected_fingerprint(
+                    channel.into_stream(),
+                    None,
+                    forwarding::new_remote_forward_registry(),
+                    false,
+                )
+                .await
+                .map_err(|(error, _)| error)?
+            } else {
+                known_hosts::connect_with_expected_fingerprint(
+                    jump.host.clone(),
+                    jump.port,
+                    None,
+                    forwarding::new_remote_forward_registry(),
+                    false,
+                )
+                .await
+                .map_err(|(error, _)| error)?
+            };
+
+            verify_host_fingerprint(
+                app.clone(),
+                id.clone(),
+                jump.host.clone(),
+                jump.port,
+                observed,
+            )
+            .await?;
+            session = authenticate_connected_session(
+                session,
+                jump.user.clone(),
+                Some(jump.auth_type.clone()),
+                jump.password.clone(),
+                jump.private_key.clone(),
+                jump.passphrase.clone(),
+                &prompts,
+                auth_response_rx,
+            )
+            .await
+            .map_err(|error| {
+                error.map_message(|message| {
+                    format!(
+                        "ProxyJump {}@{}:{}: {message}",
+                        jump.user, jump.host, jump.port
+                    )
+                })
+            })?;
+            current = Some(Arc::new(session));
+        }
+
         let (mut session, observed) = if let Some(previous) = current.as_ref() {
-            let channel = open_proxy_channel(previous.clone(), jump.host.clone(), jump.port).await?;
+            let channel = open_proxy_channel(previous.clone(), host.clone(), port).await?;
             known_hosts::connect_stream_with_expected_fingerprint(
                 channel.into_stream(),
                 None,
-                forwarding::new_remote_forward_registry(),
-                false,
+                remote_forwards,
+                agent_forwarding,
             )
             .await
             .map_err(|(error, _)| error)?
         } else {
             known_hosts::connect_with_expected_fingerprint(
-                jump.host.clone(),
-                jump.port,
+                host.clone(),
+                port,
                 None,
-                forwarding::new_remote_forward_registry(),
-                false,
+                remote_forwards,
+                agent_forwarding,
             )
             .await
             .map_err(|(error, _)| error)?
         };
 
-        verify_host_fingerprint(app.clone(), id.clone(), jump.host.clone(), jump.port, observed).await?;
+        verify_host_fingerprint(app.clone(), id.clone(), host.clone(), port, observed).await?;
         session = authenticate_connected_session(
             session,
-            jump.user.clone(),
-            Some(jump.auth_type.clone()),
-            jump.password.clone(),
-            jump.private_key.clone(),
-            jump.passphrase.clone(),
+            user,
+            auth_type,
+            password,
+            private_key,
+            passphrase,
             &prompts,
             auth_response_rx,
         )
-        .await
-        .map_err(|error| error.map_message(|message| {
-            format!("ProxyJump {}@{}:{}: {message}", jump.user, jump.host, jump.port)
-        }))?;
-        current = Some(Arc::new(session));
-    }
+        .await?;
 
-    let (mut session, observed) = if let Some(previous) = current.as_ref() {
-        let channel = open_proxy_channel(previous.clone(), host.clone(), port).await?;
-        known_hosts::connect_stream_with_expected_fingerprint(
-            channel.into_stream(),
-            None,
-            remote_forwards,
-            agent_forwarding,
-        )
-        .await
-        .map_err(|(error, _)| error)?
-    } else {
-        known_hosts::connect_with_expected_fingerprint(
-            host.clone(),
-            port,
-            None,
-            remote_forwards,
-            agent_forwarding,
-        )
-        .await
-        .map_err(|(error, _)| error)?
-    };
-
-    verify_host_fingerprint(app.clone(), id.clone(), host.clone(), port, observed).await?;
-    session = authenticate_connected_session(
-        session,
-        user,
-        auth_type,
-        password,
-        private_key,
-        passphrase,
-        &prompts,
-        auth_response_rx,
-    )
-    .await?;
-
-    Ok(Arc::new(session))
+        Ok(Arc::new(session))
     })
 }
 
@@ -1002,7 +1066,9 @@ async fn open_proxy_channel(
     )
     .await
     {
-        Ok(result) => result.map_err(|error| format!("ProxyJump channel to {host}:{port} failed: {error}")),
+        Ok(result) => {
+            result.map_err(|error| format!("ProxyJump channel to {host}:{port} failed: {error}"))
+        }
         Err(_) => Err(format!(
             "ProxyJump channel to {host}:{port} failed: no answer within {}",
             crate::connection_test::describe_duration(limit)
@@ -1017,10 +1083,13 @@ async fn verify_host_fingerprint(
     port: u16,
     observed: Option<String>,
 ) -> Result<(), ConnectError> {
-    let observed = observed.ok_or_else(|| format!("SSH server {host}:{port} did not present a host key"))?;
+    let observed =
+        observed.ok_or_else(|| format!("SSH server {host}:{port} did not present a host key"))?;
     let scope = known_hosts::known_host_scope(&host, port);
     // A trust store that cannot be read stays unreadable on the next attempt.
-    let store = known_hosts::load_known_hosts(&app).await.map_err(ConnectError::terminal)?;
+    let store = known_hosts::load_known_hosts(&app)
+        .await
+        .map_err(ConnectError::terminal)?;
 
     if let Some(expected) = store.hosts.get(&scope).cloned() {
         if expected == observed {
@@ -1044,7 +1113,8 @@ async fn verify_host_fingerprint(
                 "SSH host key changed for {scope}. Connection cancelled by user."
             )));
         }
-        known_hosts::append_host_key_override_audit_log(&app, &host, port, &expected, &observed).await?;
+        known_hosts::append_host_key_override_audit_log(&app, &host, port, &expected, &observed)
+            .await?;
         // The user approved exactly this replacement.
         known_hosts::update_known_hosts(&app, |store| {
             store.hosts.insert(scope, observed);
@@ -1071,7 +1141,9 @@ async fn verify_host_fingerprint(
     // The key is already trusted; a log that cannot be written must not undo
     // that or fail the connection.
     if newly_trusted {
-        if let Err(error) = known_hosts::append_host_key_first_trust_audit_log(&app, &host, port, &observed).await {
+        if let Err(error) =
+            known_hosts::append_host_key_first_trust_audit_log(&app, &host, port, &observed).await
+        {
             crate::warn_log!("[ssh] could not record the first-use trust of {scope}: {error}");
         }
     }
@@ -1088,93 +1160,135 @@ fn authenticate_connected_session<'a>(
     passphrase: Option<String>,
     prompts: &'a PromptSink,
     auth_response_rx: &'a mut mpsc::Receiver<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<client::Handle<known_hosts::ClientHandler>, ConnectError>> + Send + 'a>> {
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<client::Handle<known_hosts::ClientHandler>, ConnectError>,
+            > + Send
+            + 'a,
+    >,
+> {
     Box::pin(async move {
-    let password = password.filter(|value| !value.is_empty());
-    let private_key = private_key.filter(|value| !value.trim().is_empty());
-    let method = effective_auth_method(auth_type, &password, &private_key);
+        let password = password.filter(|value| !value.is_empty());
+        let private_key = private_key.filter(|value| !value.trim().is_empty());
+        let method = effective_auth_method(auth_type, &password, &private_key);
 
-    // Decode up front: a key that will not decode is a local problem and must
-    // not cost a round trip (or a retry).
-    let decoded_key = match method.as_str() {
-        "key" => {
-            let key = private_key.as_deref().ok_or_else(|| ConnectError::terminal("Private key is required"))?;
-            // A wrong or missing passphrase fails identically on every retry.
-            Some(Arc::new(decode_private_key(key, passphrase.as_deref()).map_err(ConnectError::terminal)?))
-        }
-        "password" if password.is_none() => return Err(ConnectError::terminal("Password is required")),
-        "agent" | "password" | "none" => None,
-        other => return Err(ConnectError::terminal(format!("Unsupported SSH auth type: {other}"))),
-    };
+        // Decode up front: a key that will not decode is a local problem and must
+        // not cost a round trip (or a retry).
+        let decoded_key = match method.as_str() {
+            "key" => {
+                let key = private_key
+                    .as_deref()
+                    .ok_or_else(|| ConnectError::terminal("Private key is required"))?;
+                // A wrong or missing passphrase fails identically on every retry.
+                Some(Arc::new(
+                    decode_private_key(key, passphrase.as_deref())
+                        .map_err(ConnectError::terminal)?,
+                ))
+            }
+            "password" if password.is_none() => {
+                return Err(ConnectError::terminal("Password is required"))
+            }
+            "agent" | "password" | "none" => None,
+            other => {
+                return Err(ConnectError::terminal(format!(
+                    "Unsupported SSH auth type: {other}"
+                )))
+            }
+        };
 
-    // Factors the server already accepted (`partial_success`), and whether
-    // keyboard-interactive was tried at all.
-    let mut accepted = Vec::<MethodKind>::new();
-    let mut tried_interactive = false;
-    let mut step = match method.as_str() {
-        "key" => MethodKind::PublicKey,
-        "agent" => MethodKind::PublicKey,
-        "password" => MethodKind::Password,
-        _ => MethodKind::KeyboardInteractive,
-    };
-    // Each round answers one factor; a server asking for more than a few
-    // (publickey, then password, then OTP) is not one we can satisfy anyway.
-    for _ in 0..4 {
-        tried_interactive |= step == MethodKind::KeyboardInteractive;
-        let result = match step {
-            MethodKind::PublicKey => match &decoded_key {
-                Some(key) => authenticate_with_decoded_key(&mut session, user.clone(), key.clone()).await?,
-                None => match try_agent_identities(&mut session, &user).await {
-                    Ok(result) => result,
-                    // No agent, or an empty one: retrying every 5 s will not start one.
-                    Err(AgentAuthError::Unavailable(message)) => return Err(ConnectError::terminal(message)),
-                    Err(error) => return Err(error.into_message().into()),
+        // Factors the server already accepted (`partial_success`), and whether
+        // keyboard-interactive was tried at all.
+        let mut accepted = Vec::<MethodKind>::new();
+        let mut tried_interactive = false;
+        let mut step = match method.as_str() {
+            "key" => MethodKind::PublicKey,
+            "agent" => MethodKind::PublicKey,
+            "password" => MethodKind::Password,
+            _ => MethodKind::KeyboardInteractive,
+        };
+        // Each round answers one factor; a server asking for more than a few
+        // (publickey, then password, then OTP) is not one we can satisfy anyway.
+        for _ in 0..4 {
+            tried_interactive |= step == MethodKind::KeyboardInteractive;
+            let result = match step {
+                MethodKind::PublicKey => match &decoded_key {
+                    Some(key) => {
+                        authenticate_with_decoded_key(&mut session, user.clone(), key.clone())
+                            .await?
+                    }
+                    None => match try_agent_identities(&mut session, &user).await {
+                        Ok(result) => result,
+                        // No agent, or an empty one: retrying every 5 s will not start one.
+                        Err(AgentAuthError::Unavailable(message)) => {
+                            return Err(ConnectError::terminal(message))
+                        }
+                        Err(error) => return Err(error.into_message().into()),
+                    },
                 },
-            },
-            MethodKind::Password => {
-                let password = password.clone().unwrap_or_default();
-                session
-                    .authenticate_password(user.clone(), password)
-                    .await
-                    .map_err(|error| format!("Password auth error: {error}"))?
-            }
-            _ => {
-                let started = session.authenticate_keyboard_interactive_start(user.clone(), None).await;
-                run_keyboard_interactive(&mut session, started, prompts, auth_response_rx).await?
-            }
-        };
+                MethodKind::Password => {
+                    let password = password.clone().unwrap_or_default();
+                    session
+                        .authenticate_password(user.clone(), password)
+                        .await
+                        .map_err(|error| format!("Password auth error: {error}"))?
+                }
+                _ => {
+                    let started = session
+                        .authenticate_keyboard_interactive_start(user.clone(), None)
+                        .await;
+                    run_keyboard_interactive(&mut session, started, prompts, auth_response_rx)
+                        .await?
+                }
+            };
 
-        let (remaining, partial_success) = match result {
-            client::AuthResult::Success => return Ok(session),
-            client::AuthResult::Failure { remaining_methods, partial_success } => (remaining_methods, partial_success),
-        };
+            let (remaining, partial_success) = match result {
+                client::AuthResult::Success => return Ok(session),
+                client::AuthResult::Failure {
+                    remaining_methods,
+                    partial_success,
+                } => (remaining_methods, partial_success),
+            };
 
-        step = if partial_success {
-            // This factor was accepted and the server wants another one, e.g.
-            // publickey followed by a keyboard-interactive OTP.
-            accepted.push(step);
-            match next_auth_factor(&remaining, &accepted, decoded_key.is_some() || method == "agent", password.is_some()) {
-                Some(next) => next,
-                None => {
-                    let offered = remaining.iter().map(<&str>::from).collect::<Vec<_>>().join(", ");
-                    return Err(ConnectError::terminal(format!(
+            step = if partial_success {
+                // This factor was accepted and the server wants another one, e.g.
+                // publickey followed by a keyboard-interactive OTP.
+                accepted.push(step);
+                match next_auth_factor(
+                    &remaining,
+                    &accepted,
+                    decoded_key.is_some() || method == "agent",
+                    password.is_some(),
+                ) {
+                    Some(next) => next,
+                    None => {
+                        let offered = remaining
+                            .iter()
+                            .map(<&str>::from)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Err(ConnectError::terminal(format!(
                         "The server requires another authentication step ({offered}) that this connection cannot provide"
                     )));
+                    }
                 }
-            }
-        } else if step == MethodKind::Password && !tried_interactive {
-            // Many servers reject the plain password method but take the same
-            // password (or an OTP) through keyboard-interactive.
-            MethodKind::KeyboardInteractive
-        } else {
-            return Err(ConnectError::terminal(match (step, method.as_str()) {
-                (MethodKind::PublicKey, "agent") => "SSH agent authentication failed for every identity",
-                (MethodKind::PublicKey, _) => "Private key authentication failed",
-                _ => "Authentication failed",
-            }));
-        };
-    }
-    Err(ConnectError::terminal("Authentication failed: too many authentication steps"))
+            } else if step == MethodKind::Password && !tried_interactive {
+                // Many servers reject the plain password method but take the same
+                // password (or an OTP) through keyboard-interactive.
+                MethodKind::KeyboardInteractive
+            } else {
+                return Err(ConnectError::terminal(match (step, method.as_str()) {
+                    (MethodKind::PublicKey, "agent") => {
+                        "SSH agent authentication failed for every identity"
+                    }
+                    (MethodKind::PublicKey, _) => "Private key authentication failed",
+                    _ => "Authentication failed",
+                }));
+            };
+        }
+        Err(ConnectError::terminal(
+            "Authentication failed: too many authentication steps",
+        ))
     })
 }
 
@@ -1200,7 +1314,6 @@ fn next_auth_factor(
     .map(|(kind, _)| kind)
 }
 
-
 /// The auth method to use when the caller did not name one: a key beats a
 /// password beats keyboard-interactive. Expects blank values already dropped.
 ///
@@ -1211,9 +1324,13 @@ fn effective_auth_method(
     private_key: &Option<String>,
 ) -> String {
     auth_type.unwrap_or_else(|| {
-        if private_key.is_some() { "key".to_string() }
-        else if password.is_some() { "password".to_string() }
-        else { "none".to_string() }
+        if private_key.is_some() {
+            "key".to_string()
+        } else if password.is_some() {
+            "password".to_string()
+        } else {
+            "none".to_string()
+        }
     })
 }
 
@@ -1241,10 +1358,14 @@ impl AgentAuthError {
 fn try_agent_identities<'a>(
     session: &'a mut client::Handle<known_hosts::ClientHandler>,
     user: &'a str,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<client::AuthResult, AgentAuthError>> + Send + 'a>> {
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<client::AuthResult, AgentAuthError>> + Send + 'a>,
+> {
     Box::pin(async move {
-    let stream = connect_local_agent_stream().await.map_err(AgentAuthError::Unavailable)?;
-    offer_agent_identities(session, user, stream).await
+        let stream = connect_local_agent_stream()
+            .await
+            .map_err(AgentAuthError::Unavailable)?;
+        offer_agent_identities(session, user, stream).await
     })
 }
 
@@ -1253,46 +1374,80 @@ fn offer_agent_identities<'a>(
     session: &'a mut client::Handle<known_hosts::ClientHandler>,
     user: &'a str,
     stream: LocalAgentStream,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<client::AuthResult, AgentAuthError>> + Send + 'a>> {
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<client::AuthResult, AgentAuthError>> + Send + 'a>,
+> {
     Box::pin(async move {
-    let mut agent = AgentClient::connect(stream);
-    let identities = agent.request_identities().await
-        .map_err(|error| AgentAuthError::Unavailable(format!("Failed to list SSH agent identities: {error}")))?;
-    if identities.is_empty() {
-        return Err(AgentAuthError::Unavailable("SSH agent has no identities".to_string()));
-    }
-    let rsa_hash = session.best_supported_rsa_hash().await
-        .map_err(|error| AgentAuthError::Failed(format!("Failed to determine RSA hash algorithm: {error}")))?
-        .flatten();
+        let mut agent = AgentClient::connect(stream);
+        let identities = agent.request_identities().await.map_err(|error| {
+            AgentAuthError::Unavailable(format!("Failed to list SSH agent identities: {error}"))
+        })?;
+        if identities.is_empty() {
+            return Err(AgentAuthError::Unavailable(
+                "SSH agent has no identities".to_string(),
+            ));
+        }
+        let rsa_hash = session
+            .best_supported_rsa_hash()
+            .await
+            .map_err(|error| {
+                AgentAuthError::Failed(format!("Failed to determine RSA hash algorithm: {error}"))
+            })?
+            .flatten();
 
-    let mut remaining = russh::MethodSet::empty();
-    let mut partial = false;
-    for identity in identities {
-        // `authenticate_*_with` is generic over a `Signer` whose signing
-        // future is RPITIT (`impl Future + Send`). Awaiting it directly inside
-        // this boxed `Send` future trips a rustc higher-ranked-lifetime
-        // limitation, so we box the call to erase the opaque type first.
-        let auth: std::pin::Pin<Box<dyn std::future::Future<Output = Result<client::AuthResult, russh::AgentAuthError>> + Send>> =
-            match identity {
+        let mut remaining = russh::MethodSet::empty();
+        let mut partial = false;
+        for identity in identities {
+            // `authenticate_*_with` is generic over a `Signer` whose signing
+            // future is RPITIT (`impl Future + Send`). Awaiting it directly inside
+            // this boxed `Send` future trips a rustc higher-ranked-lifetime
+            // limitation, so we box the call to erase the opaque type first.
+            let auth: std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<client::AuthResult, russh::AgentAuthError>,
+                        > + Send,
+                >,
+            > = match identity {
                 AgentIdentity::PublicKey { key, .. } => {
-                    Box::pin(session.authenticate_publickey_with(user.to_string(), key, rsa_hash, &mut agent))
+                    Box::pin(session.authenticate_publickey_with(
+                        user.to_string(),
+                        key,
+                        rsa_hash,
+                        &mut agent,
+                    ))
                 }
                 // Offer a certificate as a certificate: servers that trust the
                 // CA (TrustedUserCAKeys) usually do not list the bare key.
                 AgentIdentity::Certificate { certificate, .. } => {
-                    Box::pin(session.authenticate_certificate_with(user.to_string(), certificate, rsa_hash, &mut agent))
+                    Box::pin(session.authenticate_certificate_with(
+                        user.to_string(),
+                        certificate,
+                        rsa_hash,
+                        &mut agent,
+                    ))
                 }
             };
-        match auth.await {
-            Ok(client::AuthResult::Success) => return Ok(client::AuthResult::Success),
-            Ok(client::AuthResult::Failure { remaining_methods, partial_success }) => {
-                remaining = remaining_methods;
-                partial |= partial_success;
+            match auth.await {
+                Ok(client::AuthResult::Success) => return Ok(client::AuthResult::Success),
+                Ok(client::AuthResult::Failure {
+                    remaining_methods,
+                    partial_success,
+                }) => {
+                    remaining = remaining_methods;
+                    partial |= partial_success;
+                }
+                Err(error) => {
+                    return Err(AgentAuthError::Failed(format!(
+                        "SSH agent signing failed: {error}"
+                    )))
+                }
             }
-            Err(error) => return Err(AgentAuthError::Failed(format!("SSH agent signing failed: {error}"))),
         }
-    }
-    Ok(client::AuthResult::Failure { remaining_methods: remaining, partial_success: partial })
+        Ok(client::AuthResult::Failure {
+            remaining_methods: remaining,
+            partial_success: partial,
+        })
     })
 }
 
@@ -1302,31 +1457,52 @@ async fn run_keyboard_interactive(
     prompt_sink: &PromptSink,
     auth_response_rx: &mut mpsc::Receiver<String>,
 ) -> Result<client::AuthResult, ConnectError> {
-    let mut response = result.map_err(|error| format!("Keyboard interactive init failed: {error}"))?;
+    let mut response =
+        result.map_err(|error| format!("Keyboard interactive init failed: {error}"))?;
     loop {
         match response {
-            client::KeyboardInteractiveAuthResponse::Success => return Ok(client::AuthResult::Success),
-            client::KeyboardInteractiveAuthResponse::Failure { remaining_methods, partial_success } => {
-                return Ok(client::AuthResult::Failure { remaining_methods, partial_success })
+            client::KeyboardInteractiveAuthResponse::Success => {
+                return Ok(client::AuthResult::Success)
             }
-            client::KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
+            client::KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                return Ok(client::AuthResult::Failure {
+                    remaining_methods,
+                    partial_success,
+                })
+            }
+            client::KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
                 prompt_sink(KeyboardInteractivePromptPayload {
                     id: String::new(),
                     name,
                     instruction: instructions,
-                    prompts: prompts.iter().map(|prompt| SshMfaPrompt {
-                        text: prompt.prompt.clone(),
-                        echo: prompt.echo,
-                    }).collect(),
+                    prompts: prompts
+                        .iter()
+                        .map(|prompt| SshMfaPrompt {
+                            text: prompt.prompt.clone(),
+                            echo: prompt.echo,
+                        })
+                        .collect(),
                 });
                 let mut answers = Vec::with_capacity(prompts.len());
                 for _ in &prompts {
                     // The sender lives in the session record; it is gone once
                     // the tab closed or the session was restarted.
-                    answers.push(auth_response_rx.recv().await
-                        .ok_or_else(|| ConnectError::terminal("Failed to collect MFA response"))?);
+                    answers.push(
+                        auth_response_rx.recv().await.ok_or_else(|| {
+                            ConnectError::terminal("Failed to collect MFA response")
+                        })?,
+                    );
                 }
-                response = session.authenticate_keyboard_interactive_respond(answers).await
+                response = session
+                    .authenticate_keyboard_interactive_respond(answers)
+                    .await
                     .map_err(|error| format!("Failed auth step: {error}"))?;
             }
         }
@@ -1357,7 +1533,10 @@ async fn reissue_remote_forwards(
 }
 
 /// Check whether a command exists on the remote host.
-async fn run_remote_command_capture(handle: SharedSshHandle, command: String) -> Result<String, String> {
+async fn run_remote_command_capture(
+    handle: SharedSshHandle,
+    command: String,
+) -> Result<String, String> {
     let Ok(channel) = handle.channel_open_session().await else {
         return Err("Failed to open remote command channel".to_string());
     };
@@ -1371,7 +1550,8 @@ async fn run_remote_command_capture(handle: SharedSshHandle, command: String) ->
     let mut ch = channel;
     loop {
         match ch.wait().await {
-            Some(ChannelMsg::Data { ref data }) | Some(ChannelMsg::ExtendedData { ref data, .. }) => {
+            Some(ChannelMsg::Data { ref data })
+            | Some(ChannelMsg::ExtendedData { ref data, .. }) => {
                 output.push_str(&String::from_utf8_lossy(data));
             }
             Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
@@ -1399,14 +1579,13 @@ async fn list_detached_auraterm_sessions(
         ReconnectType::Simple => return Ok(vec![]),
         ReconnectType::Tmux => run_remote_command_capture(
             handle.clone(),
-            "tmux list-sessions -F '#{session_name} #{?session_attached,1,0}' 2>/dev/null || true".to_string(),
+            "tmux list-sessions -F '#{session_name} #{?session_attached,1,0}' 2>/dev/null || true"
+                .to_string(),
         )
         .await?,
-        ReconnectType::Screen => run_remote_command_capture(
-            handle,
-            "screen -ls 2>/dev/null || true".to_string(),
-        )
-        .await?,
+        ReconnectType::Screen => {
+            run_remote_command_capture(handle, "screen -ls 2>/dev/null || true".to_string()).await?
+        }
     };
 
     let mut sessions = match reconnect_type {
@@ -1536,7 +1715,8 @@ async fn open_pty_channel(
                     ReconnectType::Manual => unreachable!(),
                     ReconnectType::Simple => unreachable!(),
                 };
-                let tool_available = remote_command_exists(handle.clone(), tool_name.to_string()).await;
+                let tool_available =
+                    remote_command_exists(handle.clone(), tool_name.to_string()).await;
 
                 if tool_available {
                     let attach_cmd = match rt {
@@ -1664,7 +1844,8 @@ pub async fn start_ssh_pty(
                 zmodem_clone,
                 id_clone,
                 cancel_notify,
-            ).await;
+            )
+            .await;
         });
 
         Ok(())
@@ -1699,7 +1880,8 @@ pub async fn start_ssh_pty(
             false,
             auth_response_rx,
             owner.clone(),
-        ).await;
+        )
+        .await;
 
         match result {
             Ok(_) => Ok(()),
@@ -1731,7 +1913,9 @@ async fn run_reconnect_loop(
             // Get the last error if available
             let last_error = state
                 .with_owned_session(&id, &cancel_notify, |s| {
-                    s.reconnect_config.as_mut().and_then(|c| c.last_error.take())
+                    s.reconnect_config
+                        .as_mut()
+                        .and_then(|c| c.last_error.take())
                 })
                 .await
                 .flatten();
@@ -1809,7 +1993,8 @@ async fn run_reconnect_loop(
             !cfg.checked_existing_sessions,
             rx,
             cancel_notify.clone(),
-        ).await;
+        )
+        .await;
 
         match result {
             Ok(connected) => {
@@ -1831,7 +2016,11 @@ async fn run_reconnect_loop(
                 }
             }
             Err(err) => {
-                crate::debug_log!("[ssh-debug] {} do_single_ssh_connect returned Err: {}", id, err);
+                crate::debug_log!(
+                    "[ssh-debug] {} do_single_ssh_connect returned Err: {}",
+                    id,
+                    err
+                );
                 cleanup_ssh_runtime_state(&state, &id, &cancel_notify).await;
 
                 // Errors such as rejected credentials, an undecodable key, a
@@ -1915,143 +2104,174 @@ fn do_single_ssh_connect(
     should_prompt_existing_sessions: bool,
     mut auth_response_rx: mpsc::Receiver<String>,
     owner: Arc<ReconnectCancellation>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<SharedSshHandle, ConnectError>> + Send + 'static>> {
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<SharedSshHandle, ConnectError>> + Send + 'static>,
+> {
     Box::pin(async move {
-    let addr = format!("{host}:{port}");
-    crate::debug_log!("Connecting to {}...", addr);
+        let addr = format!("{host}:{port}");
+        crate::debug_log!("Connecting to {}...", addr);
 
-    // Everything up to the PTY request only talks to the server (and maybe the
-    // user, for MFA or a session pick), so a close simply abandons it: the
-    // dropped handles end the connection.
-    let prepared = async {
-    // Per-session remote-forward registry, reused across reconnects. Empty on a
-    // fresh connect; populated once the user starts a remote (`-R`) tunnel.
-    let remote_forwards = state.clone().existing_remote_forwards(id.clone()).await;
-    let session_handle = authenticate_ssh(
-        host.clone(),
-        port,
-        user.clone(),
-        password.clone(),
-        private_key.clone(),
-        passphrase.clone(),
-        auth_type.clone(),
-        agent_forwarding,
-        jump_hosts.clone(),
-        app.clone(),
-        id.clone(),
-        &mut auth_response_rx,
-        remote_forwards.clone(),
-    )
-    .await?;
-    crate::debug_log!("[ssh-debug] {} authenticated; opening PTY channel", id);
+        // Everything up to the PTY request only talks to the server (and maybe the
+        // user, for MFA or a session pick), so a close simply abandons it: the
+        // dropped handles end the connection.
+        let prepared = async {
+            // Per-session remote-forward registry, reused across reconnects. Empty on a
+            // fresh connect; populated once the user starts a remote (`-R`) tunnel.
+            let remote_forwards = state.clone().existing_remote_forwards(id.clone()).await;
+            let session_handle = authenticate_ssh(
+                host.clone(),
+                port,
+                user.clone(),
+                password.clone(),
+                private_key.clone(),
+                passphrase.clone(),
+                auth_type.clone(),
+                agent_forwarding,
+                jump_hosts.clone(),
+                app.clone(),
+                id.clone(),
+                &mut auth_response_rx,
+                remote_forwards.clone(),
+            )
+            .await?;
+            crate::debug_log!("[ssh-debug] {} authenticated; opening PTY channel", id);
 
-    // Re-establish any remote (`-R`) forwards that survived a reconnect. The
-    // server-side listener is lost when the transport drops, so re-issue the
-    // `tcpip-forward` request for each registered bind port (no-op on a fresh
-    // connect where the registry is empty).
-    for failure in reissue_remote_forwards(session_handle.clone(), remote_forwards.clone()).await {
-        let _ = app.emit(
+            // Re-establish any remote (`-R`) forwards that survived a reconnect. The
+            // server-side listener is lost when the transport drops, so re-issue the
+            // `tcpip-forward` request for each registered bind port (no-op on a fresh
+            // connect where the registry is empty).
+            for failure in
+                reissue_remote_forwards(session_handle.clone(), remote_forwards.clone()).await
+            {
+                let _ = app.emit(
             &crate::util::session_event("pty-output", &id),
             TerminalDataPayload {
                 id: id.clone(),
                 data: format!("\r\n\x1b[33m[Remote forward {failure} could not be restored]\x1b[0m\r\n"),
             },
         );
-    }
-
-    crate::debug_log!("Requesting PTY and shell...");
-    let mut selected_session_name = reconnect_session_name.unwrap_or_else(|| auraterm_reconnect_session_name(&id));
-
-    if let Some(rt) = reconnect_type {
-        let tool_name = match rt {
-            ReconnectType::Manual => "",
-            ReconnectType::Simple => "",
-            ReconnectType::Tmux => "tmux",
-            ReconnectType::Screen => "screen",
-        };
-
-        if should_prompt_existing_sessions {
-            if remote_command_exists(session_handle.clone(), tool_name.to_string()).await {
-                let sessions = list_detached_auraterm_sessions(session_handle.clone(), rt).await?;
-                if let Some(existing_session) =
-                    prompt_for_existing_reconnect_session(app.clone(), state.clone(), id.clone(), rt, sessions).await?
-                {
-                    selected_session_name = existing_session;
-                }
             }
 
+            crate::debug_log!("Requesting PTY and shell...");
+            let mut selected_session_name =
+                reconnect_session_name.unwrap_or_else(|| auraterm_reconnect_session_name(&id));
+
+            if let Some(rt) = reconnect_type {
+                let tool_name = match rt {
+                    ReconnectType::Manual => "",
+                    ReconnectType::Simple => "",
+                    ReconnectType::Tmux => "tmux",
+                    ReconnectType::Screen => "screen",
+                };
+
+                if should_prompt_existing_sessions {
+                    if remote_command_exists(session_handle.clone(), tool_name.to_string()).await {
+                        let sessions =
+                            list_detached_auraterm_sessions(session_handle.clone(), rt).await?;
+                        if let Some(existing_session) = prompt_for_existing_reconnect_session(
+                            app.clone(),
+                            state.clone(),
+                            id.clone(),
+                            rt,
+                            sessions,
+                        )
+                        .await?
+                        {
+                            selected_session_name = existing_session;
+                        }
+                    }
+
+                    set_reconnect_session_metadata(
+                        state.clone(),
+                        id.clone(),
+                        Some(selected_session_name.clone()),
+                        Some(true),
+                    )
+                    .await;
+                }
+            }
+            Ok::<_, ConnectError>((session_handle, selected_session_name))
+        };
+        let (session_handle, selected_session_name) = tokio::select! {
+            biased;
+            _ = owner.cancelled() => return Err(ConnectError::terminal(CLOSED_WHILE_CONNECTING)),
+            prepared = prepared => prepared?,
+        };
+        if owner.is_cancelled() {
+            let _ = session_handle
+                .disconnect(russh::Disconnect::ByApplication, "Session closed", "en")
+                .await;
+            return Err(ConnectError::terminal(CLOSED_WHILE_CONNECTING));
+        }
+
+        let (channel, used_multiplexer) = open_pty_channel(
+            session_handle.clone(),
+            selected_session_name.clone(),
+            cols,
+            rows,
+            reconnect_type,
+            agent_forwarding,
+        )
+        .await?;
+
+        if reconnect_type.is_some() {
             set_reconnect_session_metadata(
                 state.clone(),
                 id.clone(),
                 Some(selected_session_name.clone()),
-                Some(true),
+                None,
             )
             .await;
         }
-    }
-    Ok::<_, ConnectError>((session_handle, selected_session_name))
-    };
-    let (session_handle, selected_session_name) = tokio::select! {
-        biased;
-        _ = owner.cancelled() => return Err(ConnectError::terminal(CLOSED_WHILE_CONNECTING)),
-        prepared = prepared => prepared?,
-    };
-    if owner.is_cancelled() {
-        let _ = session_handle
-            .disconnect(russh::Disconnect::ByApplication, "Session closed", "en")
+
+        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>(512);
+        let (resize_tx, resize_rx) = mpsc::channel::<(u32, u32)>(32);
+
+        // Register all runtime channels/handles for this session in a single
+        // write-lock acquisition — unless the tab was closed (or the id started
+        // again) while this attempt was connecting.
+        let claimed = state
+            .clone()
+            .claim_session(
+                id.clone(),
+                owner.clone(),
+                session_handle.clone(),
+                input_tx,
+                resize_tx,
+                (cols, rows),
+            )
             .await;
-        return Err(ConnectError::terminal(CLOSED_WHILE_CONNECTING));
-    }
-
-    let (channel, used_multiplexer) = open_pty_channel(
-        session_handle.clone(),
-        selected_session_name.clone(),
-        cols,
-        rows,
-        reconnect_type,
-        agent_forwarding,
-    )
-    .await?;
-
-    if reconnect_type.is_some() {
-        set_reconnect_session_metadata(state.clone(), id.clone(), Some(selected_session_name.clone()), None).await;
-    }
-
-    let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>(512);
-    let (resize_tx, resize_rx) = mpsc::channel::<(u32, u32)>(32);
-
-    // Register all runtime channels/handles for this session in a single
-    // write-lock acquisition — unless the tab was closed (or the id started
-    // again) while this attempt was connecting.
-    let claimed = state
-        .clone()
-        .claim_session(id.clone(), owner.clone(), session_handle.clone(), input_tx, resize_tx, (cols, rows))
-        .await;
-    if !claimed {
-        crate::debug_log!("[ssh-debug] {} closed while connecting; abandoning the new shell", id);
-        let multiplexer = match (used_multiplexer, reconnect_type) {
-            (true, Some(kind)) => Some((kind, selected_session_name.clone())),
-            _ => None,
-        };
-        abandon_unclaimed_connection(session_handle, channel, multiplexer).await;
-        return Err(ConnectError::terminal(CLOSED_WHILE_CONNECTING));
-    }
-
-    let _ = app.emit(
-        &crate::util::session_event("ssh-connected", &id),
-        TerminalDataPayload { id: id.clone(), data: String::new() },
-    );
-
-    if !used_multiplexer {
-        if let Some(rt) = reconnect_type {
-            let tool = match rt {
-                ReconnectType::Tmux => Some("tmux"),
-                ReconnectType::Screen => Some("screen"),
-                ReconnectType::Manual => None,
-                ReconnectType::Simple => None,
+        if !claimed {
+            crate::debug_log!(
+                "[ssh-debug] {} closed while connecting; abandoning the new shell",
+                id
+            );
+            let multiplexer = match (used_multiplexer, reconnect_type) {
+                (true, Some(kind)) => Some((kind, selected_session_name.clone())),
+                _ => None,
             };
-            if let Some(tool_name) = tool {
-                let _ = app.emit(
+            abandon_unclaimed_connection(session_handle, channel, multiplexer).await;
+            return Err(ConnectError::terminal(CLOSED_WHILE_CONNECTING));
+        }
+
+        let _ = app.emit(
+            &crate::util::session_event("ssh-connected", &id),
+            TerminalDataPayload {
+                id: id.clone(),
+                data: String::new(),
+            },
+        );
+
+        if !used_multiplexer {
+            if let Some(rt) = reconnect_type {
+                let tool = match rt {
+                    ReconnectType::Tmux => Some("tmux"),
+                    ReconnectType::Screen => Some("screen"),
+                    ReconnectType::Manual => None,
+                    ReconnectType::Simple => None,
+                };
+                if let Some(tool_name) = tool {
+                    let _ = app.emit(
                     &crate::util::session_event("pty-output", &id),
                     TerminalDataPayload {
                         id: id.clone(),
@@ -2061,39 +2281,40 @@ fn do_single_ssh_connect(
                         ),
                     },
                 );
+                }
             }
         }
-    }
 
-    let connection_id = id;
-    let app_handle = app;
-    let state_clone = state;
-    let session_handle_for_io = session_handle.clone();
-    let automation_rules = auto_login_rules;
-    let automation_commands = post_connect_commands;
+        let connection_id = id;
+        let app_handle = app;
+        let state_clone = state;
+        let session_handle_for_io = session_handle.clone();
+        let automation_rules = auto_login_rules;
+        let automation_commands = post_connect_commands;
 
-    crate::debug_log!(
-        "[ssh-debug] {} PTY channel established (used_multiplexer={}); entering IO loop",
-        connection_id, used_multiplexer
-    );
-
-    tokio::spawn(async move {
-        run_channel_io_loop(
-            app_handle,
-            state_clone,
-            zmodem,
+        crate::debug_log!(
+            "[ssh-debug] {} PTY channel established (used_multiplexer={}); entering IO loop",
             connection_id,
-            session_handle_for_io,
-            channel,
-            input_rx,
-            resize_rx,
-            automation_rules,
-            automation_commands,
-        )
-        .await;
-    });
+            used_multiplexer
+        );
 
-    Ok(session_handle)
+        tokio::spawn(async move {
+            run_channel_io_loop(
+                app_handle,
+                state_clone,
+                zmodem,
+                connection_id,
+                session_handle_for_io,
+                channel,
+                input_rx,
+                resize_rx,
+                automation_rules,
+                automation_commands,
+            )
+            .await;
+        });
+
+        Ok(session_handle)
     })
 }
 
@@ -2109,7 +2330,11 @@ struct LoginAutomation {
 
 impl LoginAutomation {
     fn new(rules: Vec<AutoLoginRule>, post_connect_commands: Vec<String>) -> Self {
-        let timeout = rules.first().map(|rule| rule.timeout_secs).unwrap_or(30).max(1);
+        let timeout = rules
+            .first()
+            .map(|rule| rule.timeout_secs)
+            .unwrap_or(30)
+            .max(1);
         Self {
             rules,
             next_rule: 0,
@@ -2145,7 +2370,9 @@ impl LoginAutomation {
         let matched = if rule.case_sensitive {
             self.buffer.contains(&rule.expect)
         } else {
-            self.buffer.to_lowercase().contains(&rule.expect.to_lowercase())
+            self.buffer
+                .to_lowercase()
+                .contains(&rule.expect.to_lowercase())
         };
         if !matched {
             return Vec::new();
@@ -2211,7 +2438,9 @@ async fn run_channel_io_loop(
     auto_login_rules: Vec<AutoLoginRule>,
     post_connect_commands: Vec<String>,
 ) {
-    state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Reconnected);
+    state
+        .hub
+        .publish(&id, &crate::terminal_event_hub::TerminalEvent::Reconnected);
     let mut last_write_error_notice_at: Option<std::time::Instant> = None;
     let final_exit_message;
     let loop_started_at = std::time::Instant::now();
@@ -2401,7 +2630,8 @@ async fn run_channel_io_loop(
         crate::warn_log!("[ssh] {} channel close failed: {}", id, error);
     }
     if let Err(error) = handle
-        .disconnect(russh::Disconnect::ByApplication, "PTY closed", "en").await
+        .disconnect(russh::Disconnect::ByApplication, "PTY closed", "en")
+        .await
     {
         crate::warn_log!("[ssh] {} transport close failed: {}", id, error);
     }
@@ -2411,7 +2641,11 @@ async fn run_channel_io_loop(
     let has_reconnect = {
         let mut guard = state.sessions.write().await;
         match guard.get_mut(&id) {
-            Some(s) if s.handle.as_ref().is_some_and(|current| Arc::ptr_eq(current, &handle)) => {
+            Some(s)
+                if s.handle
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &handle)) =>
+            {
                 s.input_tx = None;
                 s.resize_tx = None;
                 s.handle = None;
@@ -2427,8 +2661,13 @@ async fn run_channel_io_loop(
         }
     };
     if !has_reconnect {
-        let message = final_exit_message.clone().unwrap_or_else(|| "SSH connection closed".to_string());
-        state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Exit(message));
+        let message = final_exit_message
+            .clone()
+            .unwrap_or_else(|| "SSH connection closed".to_string());
+        state.hub.publish(
+            &id,
+            &crate::terminal_event_hub::TerminalEvent::Exit(message),
+        );
         let _ = app.emit(
             &crate::util::session_event("pty-exit", &id),
             PtyExitPayload {
@@ -2437,8 +2676,12 @@ async fn run_channel_io_loop(
             },
         );
     } else {
-        state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Disconnected(
-            final_exit_message.unwrap_or_else(|| "SSH connection interrupted".to_string())));
+        state.hub.publish(
+            &id,
+            &crate::terminal_event_hub::TerminalEvent::Disconnected(
+                final_exit_message.unwrap_or_else(|| "SSH connection interrupted".to_string()),
+            ),
+        );
     }
 }
 
@@ -2465,9 +2708,9 @@ async fn write_interactive_input(
 
         // Do not terminate the whole session on a single write failure.
         // If the session is really gone, channel.wait() will soon emit Close/Eof.
-        Err(error) => InteractiveWriteOutcome::Dropped(format!(
-            "SSH write failed: {error}; input dropped"
-        )),
+        Err(error) => {
+            InteractiveWriteOutcome::Dropped(format!("SSH write failed: {error}; input dropped"))
+        }
     }
 }
 
@@ -2545,11 +2788,19 @@ mod tests {
         let key = russh::keys::PrivateKey::random(
             &mut russh::keys::key::safe_rng(),
             russh::keys::Algorithm::Ed25519,
-        ).unwrap();
-        let config = Arc::new(server::Config { keys: vec![key], ..Default::default() });
+        )
+        .unwrap();
+        let config = Arc::new(server::Config {
+            keys: vec![key],
+            ..Default::default()
+        });
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            server::run_stream(config, stream, Server).await.unwrap().await.unwrap();
+            server::run_stream(config, stream, Server)
+                .await
+                .unwrap()
+                .await
+                .unwrap();
         });
         let handler = known_hosts::ClientHandler::new(
             None,
@@ -2557,17 +2808,23 @@ mod tests {
             forwarding::new_remote_forward_registry(),
             false,
         );
-        let mut client = client::connect(Arc::new(client::Config::default()), address, handler).await.unwrap();
+        let mut client = client::connect(Arc::new(client::Config::default()), address, handler)
+            .await
+            .unwrap();
         assert!(client.authenticate_none("test").await.unwrap().success());
         let channel = client.channel_open_session().await.unwrap();
         channel.request_shell(true).await.unwrap();
         let handle = Arc::new(client);
-        let state = SshState::new(Arc::new(crate::terminal_event_hub::TerminalEventHub::default()));
+        let state = SshState::new(Arc::new(
+            crate::terminal_event_hub::TerminalEventHub::default(),
+        ));
         let (input_tx, _input_rx) = mpsc::channel(1);
-        state.upsert_session("manual", |s| {
-            s.handle = Some(handle.clone());
-            s.input_tx = Some(input_tx);
-        }).await;
+        state
+            .upsert_session("manual", |s| {
+                s.handle = Some(handle.clone());
+                s.input_tx = Some(input_tx);
+            })
+            .await;
 
         stop_and_cleanup_ssh_session(&state, "manual").await;
         let mut server = server;
@@ -2575,7 +2832,10 @@ mod tests {
         if ended.is_err() {
             server.abort();
         }
-        assert!(ended.is_ok(), "closing a Manual tab must end the remote SSH connection");
+        assert!(
+            ended.is_ok(),
+            "closing a Manual tab must end the remote SSH connection"
+        );
         assert!(!state.contains("manual").await);
         drop(channel);
     }
@@ -2628,13 +2888,23 @@ mod tests {
         assert!(client.authenticate_none("test").await.unwrap().success());
         let handle: SharedSshHandle = Arc::new(client);
         let state = SshState::default();
-        state.upsert_session("tab", |s| s.handle = Some(handle.clone())).await;
+        state
+            .upsert_session("tab", |s| s.handle = Some(handle.clone()))
+            .await;
 
-        let stalled = tokio::spawn(open_proxy_channel(handle.clone(), "10.255.255.1".to_string(), 9));
+        let stalled = tokio::spawn(open_proxy_channel(
+            handle.clone(),
+            "10.255.255.1".to_string(),
+            9,
+        ));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!stalled.is_finished(), "the test server must keep the open pending");
+        assert!(
+            !stalled.is_finished(),
+            "the test server must keep the open pending"
+        );
 
-        let session = tokio::time::timeout(Duration::from_secs(2), open_ssh_channel(&state, "tab")).await;
+        let session =
+            tokio::time::timeout(Duration::from_secs(2), open_ssh_channel(&state, "tab")).await;
         assert!(
             matches!(session, Ok(Ok(_))),
             "a pending direct-tcpip open must not hold up an SFTP/session channel"
@@ -2658,7 +2928,12 @@ mod tests {
         // (auth type, password, private key, passphrase)
         type Case<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
         let cases: [Case; 3] = [
-            ("key", None, Some(locked.private_key.as_str()), Some("wrong")),
+            (
+                "key",
+                None,
+                Some(locked.private_key.as_str()),
+                Some("wrong"),
+            ),
             ("key", None, Some(locked.private_key.as_str()), None),
             ("password", None, None, None),
         ];
@@ -2680,7 +2955,11 @@ mod tests {
             .await
             .err()
             .expect("authentication cannot succeed");
-            assert!(!error.retryable, "{auth_type}/{passphrase:?}: {}", error.message);
+            assert!(
+                !error.retryable,
+                "{auth_type}/{passphrase:?}: {}",
+                error.message
+            );
             server.abort();
         }
 
@@ -2706,12 +2985,18 @@ mod tests {
         impl server::Handler for Server {
             type Error = russh::Error;
 
-            async fn auth_password(&mut self, _: &str, password: &str) -> Result<server::Auth, Self::Error> {
+            async fn auth_password(
+                &mut self,
+                _: &str,
+                password: &str,
+            ) -> Result<server::Auth, Self::Error> {
                 if self.otp_accepted && password == "pw" {
                     return Ok(server::Auth::Accept);
                 }
                 Ok(server::Auth::Reject {
-                    proceed_with_methods: Some(russh::MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
+                    proceed_with_methods: Some(russh::MethodSet::from(
+                        &[MethodKind::KeyboardInteractive][..],
+                    )),
                     partial_success: false,
                 })
             }
@@ -2732,7 +3017,9 @@ mod tests {
                         true => {
                             self.otp_accepted = true;
                             Ok(server::Auth::Reject {
-                                proceed_with_methods: Some(russh::MethodSet::from(&[MethodKind::Password][..])),
+                                proceed_with_methods: Some(russh::MethodSet::from(
+                                    &[MethodKind::Password][..],
+                                )),
                                 partial_success: true,
                             })
                         }
@@ -2750,7 +3037,10 @@ mod tests {
         let prompts: PromptSink = {
             let prompted = prompted.clone();
             Arc::new(move |payload: KeyboardInteractivePromptPayload| {
-                prompted.lock().unwrap().extend(payload.prompts.into_iter().map(|prompt| prompt.text));
+                prompted
+                    .lock()
+                    .unwrap()
+                    .extend(payload.prompts.into_iter().map(|prompt| prompt.text));
                 let _ = tx.try_send("123456".to_string());
             })
         };
@@ -2768,7 +3058,10 @@ mod tests {
         .await
         .map_err(|error| error.message);
         assert!(session.is_ok(), "{:?}", session.err());
-        assert_eq!(*prompted.lock().unwrap(), vec!["Verification code: ".to_string()]);
+        assert_eq!(
+            *prompted.lock().unwrap(),
+            vec!["Verification code: ".to_string()]
+        );
         server.abort();
     }
 
@@ -2777,11 +3070,31 @@ mod tests {
         use super::next_auth_factor;
         use russh::MethodKind::{KeyboardInteractive, Password, PublicKey};
 
-        assert_eq!(next_auth_factor(&[KeyboardInteractive], &[PublicKey], true, false), Some(KeyboardInteractive));
-        assert_eq!(next_auth_factor(&[Password], &[PublicKey], true, true), Some(Password));
-        assert_eq!(next_auth_factor(&[Password], &[PublicKey], true, false), None);
-        assert_eq!(next_auth_factor(&[PublicKey], &[Password], false, true), None);
-        assert_eq!(next_auth_factor(&[PublicKey, KeyboardInteractive], &[KeyboardInteractive], true, false), Some(PublicKey));
+        assert_eq!(
+            next_auth_factor(&[KeyboardInteractive], &[PublicKey], true, false),
+            Some(KeyboardInteractive)
+        );
+        assert_eq!(
+            next_auth_factor(&[Password], &[PublicKey], true, true),
+            Some(Password)
+        );
+        assert_eq!(
+            next_auth_factor(&[Password], &[PublicKey], true, false),
+            None
+        );
+        assert_eq!(
+            next_auth_factor(&[PublicKey], &[Password], false, true),
+            None
+        );
+        assert_eq!(
+            next_auth_factor(
+                &[PublicKey, KeyboardInteractive],
+                &[KeyboardInteractive],
+                true,
+                false
+            ),
+            Some(PublicKey)
+        );
     }
 
     /// Accepts any session channel and exec; records each exec command. An
@@ -2840,13 +3153,18 @@ mod tests {
         // connection (tmux mode) was still being set up.
         let state = SshState::default();
         let owner = Arc::new(ReconnectCancellation::default());
-        state.upsert_session("tab", |s| s.owner = Some(owner.clone())).await;
+        state
+            .upsert_session("tab", |s| s.owner = Some(owner.clone()))
+            .await;
 
         let mut client = test_support::connect(address).await;
         assert!(client.authenticate_none("test").await.unwrap().success());
         let handle: SharedSshHandle = Arc::new(client);
         let channel = handle.channel_open_session().await.unwrap();
-        channel.exec(false, build_tmux_attach_command("at-tab")).await.unwrap();
+        channel
+            .exec(false, build_tmux_attach_command("at-tab"))
+            .await
+            .unwrap();
 
         stop_and_cleanup_ssh_session(&state, "tab").await;
 
@@ -2854,12 +3172,24 @@ mod tests {
         let (resize_tx, _resize_rx) = mpsc::channel(1);
         let claimed = state
             .clone()
-            .claim_session("tab".to_string(), owner, handle.clone(), input_tx, resize_tx, (80, 24))
+            .claim_session(
+                "tab".to_string(),
+                owner,
+                handle.clone(),
+                input_tx,
+                resize_tx,
+                (80, 24),
+            )
             .await;
         assert!(!claimed, "a closed tab must not get its shell back");
         assert!(!state.contains("tab").await, "no record is resurrected");
 
-        abandon_unclaimed_connection(handle, channel, Some((ReconnectType::Tmux, "at-tab".to_string()))).await;
+        abandon_unclaimed_connection(
+            handle,
+            channel,
+            Some((ReconnectType::Tmux, "at-tab".to_string())),
+        )
+        .await;
         let mut server = server;
         let ended = tokio::time::timeout(Duration::from_secs(2), &mut server).await;
         if ended.is_err() {
@@ -2868,7 +3198,9 @@ mod tests {
         assert!(ended.is_ok(), "the abandoned connection must be closed");
         let commands = recorder.commands.lock().unwrap().clone();
         assert!(
-            commands.iter().any(|command| command.starts_with("tmux kill-session -t 'at-tab'")),
+            commands
+                .iter()
+                .any(|command| command.starts_with("tmux kill-session -t 'at-tab'")),
             "the tmux session it created must be killed: {commands:?}"
         );
     }
@@ -2885,15 +3217,39 @@ mod tests {
         let state = SshState::default();
         let stale = Arc::new(ReconnectCancellation::default());
         let owner = Arc::new(ReconnectCancellation::default());
-        state.upsert_session("tab", |s| s.owner = Some(owner.clone())).await;
+        state
+            .upsert_session("tab", |s| s.owner = Some(owner.clone()))
+            .await;
 
         let (input_tx, _input_rx) = mpsc::channel(1);
         let (resize_tx, _resize_rx) = mpsc::channel(1);
         assert!(
-            !state.clone().claim_session("tab".to_string(), stale, handle.clone(), input_tx.clone(), resize_tx.clone(), (80, 24)).await,
+            !state
+                .clone()
+                .claim_session(
+                    "tab".to_string(),
+                    stale,
+                    handle.clone(),
+                    input_tx.clone(),
+                    resize_tx.clone(),
+                    (80, 24)
+                )
+                .await,
             "an attempt from an earlier start of the same id must not register"
         );
-        assert!(state.clone().claim_session("tab".to_string(), owner.clone(), handle, input_tx, resize_tx, (80, 24)).await);
+        assert!(
+            state
+                .clone()
+                .claim_session(
+                    "tab".to_string(),
+                    owner.clone(),
+                    handle,
+                    input_tx,
+                    resize_tx,
+                    (80, 24)
+                )
+                .await
+        );
         assert!(state.contains("tab").await);
 
         owner.cancel();
@@ -2909,7 +3265,9 @@ mod tests {
 
         let state = SshState::default();
         let old = Arc::new(ReconnectCancellation::default());
-        state.upsert_session("tab", |s| s.owner = Some(old.clone())).await;
+        state
+            .upsert_session("tab", |s| s.owner = Some(old.clone()))
+            .await;
 
         // The user restarts the tab with the same id.
         stop_and_cleanup_ssh_session(&state, "tab").await;
@@ -2926,7 +3284,10 @@ mod tests {
         // The old reconnect loop / connect attempt now winds down.
         assert!(!cleanup_ssh_runtime_state(&state, "tab", &old).await);
         assert!(!cleanup_ssh_session(&state, "tab", &old).await);
-        assert!(state.contains("tab").await, "the new session keeps its input channel");
+        assert!(
+            state.contains("tab").await,
+            "the new session keeps its input channel"
+        );
 
         assert!(cleanup_ssh_session(&state, "tab", &new).await);
         assert!(!state.contains("tab").await);
@@ -2954,7 +3315,10 @@ mod tests {
                 port: &mut u32,
                 _: &mut server::Session,
             ) -> Result<bool, Self::Error> {
-                self.forwards.lock().unwrap().push((address.to_string(), *port));
+                self.forwards
+                    .lock()
+                    .unwrap()
+                    .push((address.to_string(), *port));
                 Ok(true)
             }
         }
@@ -2972,11 +3336,22 @@ mod tests {
         );
 
         // Manual reconnect: start_ssh_pty stops the old record first.
-        let carried = stop_and_cleanup_ssh_session(&state, "tab").await.expect("registry carried over");
+        let carried = stop_and_cleanup_ssh_session(&state, "tab")
+            .await
+            .expect("registry carried over");
         assert!(Arc::ptr_eq(&carried, &registry));
-        state.upsert_session("tab", |s| s.remote_forwards = Some(carried)).await;
-        let reused = state.clone().existing_remote_forwards("tab".to_string()).await;
-        assert_eq!(reused.lock().unwrap().len(), 1, "the new connection still knows the forward");
+        state
+            .upsert_session("tab", |s| s.remote_forwards = Some(carried))
+            .await;
+        let reused = state
+            .clone()
+            .existing_remote_forwards("tab".to_string())
+            .await;
+        assert_eq!(
+            reused.lock().unwrap().len(),
+            1,
+            "the new connection still knows the forward"
+        );
 
         // ... and asks the new server to listen again.
         let server_state = Server::default();
@@ -2985,7 +3360,10 @@ mod tests {
         assert!(client.authenticate_none("test").await.unwrap().success());
         let failures = reissue_remote_forwards(Arc::new(client), reused).await;
         assert!(failures.is_empty(), "{failures:?}");
-        assert_eq!(*server_state.forwards.lock().unwrap(), vec![("127.0.0.1".to_string(), 8022)]);
+        assert_eq!(
+            *server_state.forwards.lock().unwrap(),
+            vec![("127.0.0.1".to_string(), 8022)]
+        );
         server.abort();
     }
 
@@ -3004,24 +3382,55 @@ mod tests {
             .upsert_session("tab", |s| {
                 s.owner = Some(owner.clone());
                 s.reconnect_config = Some(ReconnectConfig {
-                    host: "h".into(), port: 22, user: "u".into(), password: None, private_key: None,
-                    passphrase: None, auth_type: None, agent_forwarding: false, jump_hosts: vec![],
-                    auto_login_rules: vec![], post_connect_commands: vec![], reconnect_type: ReconnectType::Simple,
-                    session_name: "at-tab".into(), checked_existing_sessions: false, cols: 80, rows: 24,
+                    host: "h".into(),
+                    port: 22,
+                    user: "u".into(),
+                    password: None,
+                    private_key: None,
+                    passphrase: None,
+                    auth_type: None,
+                    agent_forwarding: false,
+                    jump_hosts: vec![],
+                    auto_login_rules: vec![],
+                    post_connect_commands: vec![],
+                    reconnect_type: ReconnectType::Simple,
+                    session_name: "at-tab".into(),
+                    checked_existing_sessions: false,
+                    cols: 80,
+                    rows: 24,
                     last_error: None,
                 });
             })
             .await;
 
         // No PTY yet (between reconnect attempts): the size is kept, not dropped.
-        assert!(matches!(state.record_pty_size("tab", 132, 43).await, Some(None)));
+        assert!(matches!(
+            state.record_pty_size("tab", 132, 43).await,
+            Some(None)
+        ));
         let config = state.reconnect_config("tab").await.unwrap();
-        assert_eq!((config.cols, config.rows), (132, 43), "the next attempt opens at the new size");
+        assert_eq!(
+            (config.cols, config.rows),
+            (132, 43),
+            "the next attempt opens at the new size"
+        );
 
         // An attempt that opened its PTY at the old size gets it applied.
         let (input_tx, _input_rx) = mpsc::channel(1);
         let (resize_tx, mut resize_rx) = mpsc::channel(4);
-        assert!(state.clone().claim_session("tab".to_string(), owner, handle, input_tx, resize_tx, (80, 24)).await);
+        assert!(
+            state
+                .clone()
+                .claim_session(
+                    "tab".to_string(),
+                    owner,
+                    handle,
+                    input_tx,
+                    resize_tx,
+                    (80, 24)
+                )
+                .await
+        );
         assert_eq!(resize_rx.try_recv().ok(), Some((132, 43)));
         server.abort();
     }
@@ -3047,21 +3456,54 @@ mod tests {
             }
         }
 
-        let tool = |name: &str| Command::new(name).arg("-?").stderr(Stdio::null()).stdout(Stdio::null()).status().is_ok();
+        let tool = |name: &str| {
+            Command::new(name)
+                .arg("-?")
+                .stderr(Stdio::null())
+                .stdout(Stdio::null())
+                .status()
+                .is_ok()
+        };
         if !(tool("ssh-keygen") && tool("ssh-agent") && tool("ssh-add")) {
             eprintln!("skipped: OpenSSH client tools not installed");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("auraterm-agent-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let dir = std::env::temp_dir().join(format!(
+            "auraterm-agent-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let keygen = |args: &[&str]| {
-            assert!(Command::new("ssh-keygen").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+            assert!(Command::new("ssh-keygen")
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success());
         };
         let ca = dir.join("ca");
         let user_key = dir.join("id");
         keygen(&["-q", "-t", "ed25519", "-N", "", "-f", ca.to_str().unwrap()]);
-        keygen(&["-q", "-t", "ed25519", "-N", "", "-f", user_key.to_str().unwrap()]);
-        keygen(&["-q", "-s", ca.to_str().unwrap(), "-I", "test", "-n", "alice", &format!("{}.pub", user_key.display())]);
+        keygen(&[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-f",
+            user_key.to_str().unwrap(),
+        ]);
+        keygen(&[
+            "-q",
+            "-s",
+            ca.to_str().unwrap(),
+            "-I",
+            "test",
+            "-n",
+            "alice",
+            &format!("{}.pub", user_key.display()),
+        ]);
 
         let socket = dir.join("agent.sock");
         let mut agent = Command::new("ssh-agent")
@@ -3088,14 +3530,19 @@ mod tests {
 
         let (address, server) = test_support::spawn_server(Server).await;
         let mut session = test_support::connect(address).await;
-        let stream: LocalAgentStream = Box::new(tokio::net::UnixStream::connect(&socket).await.unwrap());
+        let stream: LocalAgentStream =
+            Box::new(tokio::net::UnixStream::connect(&socket).await.unwrap());
         let result = offer_agent_identities(&mut session, "alice", stream).await;
 
         let _ = agent.kill();
         let _ = agent.wait();
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(matches!(result, Ok(client::AuthResult::Success)), "{:?}", result.err().map(|error| error.into_message()));
+        assert!(
+            matches!(result, Ok(client::AuthResult::Success)),
+            "{:?}",
+            result.err().map(|error| error.into_message())
+        );
     }
 
     #[test]
@@ -3114,7 +3561,10 @@ mod tests {
         assert!(command.contains("tmux set -g mouse on"));
         let attach_or_create = command.find("new-session -A").unwrap();
         let mouse = command.find("mouse on").unwrap();
-        assert!(attach_or_create < mouse, "attach must come before enabling mouse");
+        assert!(
+            attach_or_create < mouse,
+            "attach must come before enabling mouse"
+        );
     }
 
     #[cfg(unix)]
@@ -3144,9 +3594,16 @@ tmux() {
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
         };
-        assert_eq!(run("modern", ""), "-T RGB new-session -A -s at-demo\nset -g mouse on\n");
-        let legacy = "set-option -as terminal-overrides ,xterm-256color:Tc ; new-session -A -s at-demo\n";
-        assert_eq!(run("legacy", "other:Tc"), format!("{legacy}set -g mouse on\n"));
+        assert_eq!(
+            run("modern", ""),
+            "-T RGB new-session -A -s at-demo\nset -g mouse on\n"
+        );
+        let legacy =
+            "set-option -as terminal-overrides ,xterm-256color:Tc ; new-session -A -s at-demo\n";
+        assert_eq!(
+            run("legacy", "other:Tc"),
+            format!("{legacy}set -g mouse on\n")
+        );
         assert_eq!(
             run("legacy", "terminal-overrides[2] xterm-256color:Tc"),
             "new-session -A -s at-demo\nset -g mouse on\n"
@@ -3315,7 +3772,9 @@ tmux() {
         ];
         let mut automation = LoginAutomation::new(rules, vec!["enable".to_string()]);
 
-        assert!(automation.on_output("LOGIN:").contains(&"admin\r".to_string()));
+        assert!(automation
+            .on_output("LOGIN:")
+            .contains(&"admin\r".to_string()));
         assert!(automation.on_output("password:").is_empty());
         assert_eq!(
             automation.on_output("Password:"),
@@ -3326,10 +3785,8 @@ tmux() {
 
     #[test]
     fn login_automation_without_expect_rules_runs_commands_immediately() {
-        let mut automation = LoginAutomation::new(
-            Vec::new(),
-            vec!["whoami".to_string(), "".to_string()],
-        );
+        let mut automation =
+            LoginAutomation::new(Vec::new(), vec!["whoami".to_string(), "".to_string()]);
         assert_eq!(automation.initial_inputs(), vec!["whoami\r".to_string()]);
         assert!(automation.initial_inputs().is_empty());
     }
@@ -3339,12 +3796,15 @@ tmux() {
         let generated = ssh_generate_key_pair(
             Some("key-passphrase".to_string()),
             Some("alice@example".to_string()),
-        ).expect("key generation should succeed");
+        )
+        .expect("key generation should succeed");
 
         assert!(generated.private_key.contains("OPENSSH PRIVATE KEY"));
         assert!(generated.public_key.starts_with("ssh-ed25519 "));
         assert!(generated.public_key.ends_with(" alice@example"));
-        assert!(russh::keys::decode_secret_key(&generated.private_key, Some("key-passphrase")).is_ok());
+        assert!(
+            russh::keys::decode_secret_key(&generated.private_key, Some("key-passphrase")).is_ok()
+        );
         assert!(russh::keys::decode_secret_key(&generated.private_key, Some("wrong")).is_err());
     }
 
@@ -3363,10 +3823,19 @@ tmux() {
         assert_eq!(effective_auth_method(None, &None, &key), "key");
         assert_eq!(effective_auth_method(None, &None, &None), "none");
         // A named method always wins, even one the secrets do not fit.
-        assert_eq!(effective_auth_method(Some("agent".to_string()), &password, &key), "agent");
-        assert_eq!(effective_auth_method(Some("password".to_string()), &None, &key), "password");
+        assert_eq!(
+            effective_auth_method(Some("agent".to_string()), &password, &key),
+            "agent"
+        );
+        assert_eq!(
+            effective_auth_method(Some("password".to_string()), &None, &key),
+            "password"
+        );
         // Passed through unvalidated: the caller rejects unknown names.
-        assert_eq!(effective_auth_method(Some("bogus".to_string()), &None, &None), "bogus");
+        assert_eq!(
+            effective_auth_method(Some("bogus".to_string()), &None, &None),
+            "bogus"
+        );
     }
 
     #[test]
@@ -3388,7 +3857,9 @@ tmux() {
         }
 
         let garbage = decode_private_key("not a key", None).expect_err("garbage");
-        assert!(garbage.starts_with("Private key parse error: "), "{garbage}");
+        assert!(
+            garbage.starts_with("Private key parse error: "),
+            "{garbage}"
+        );
     }
-
 }

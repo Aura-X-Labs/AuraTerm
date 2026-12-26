@@ -15,7 +15,11 @@ pub const LOCAL_SHELL_UNAVAILABLE: &str =
 /// `~/` path. The sandbox only lets the App Store build write to Downloads,
 /// besides what the user picks in a dialog, so its default lives there; inside
 /// the container `~/Downloads` is the system's link to the real folder.
-pub const FILES_DIR_TILDE: &str = if APP_STORE { "~/Downloads/AuraTerm" } else { "~/AuraTerm" };
+pub const FILES_DIR_TILDE: &str = if APP_STORE {
+    "~/Downloads/AuraTerm"
+} else {
+    "~/AuraTerm"
+};
 
 pub fn files_dir(home: &Path) -> PathBuf {
     home.join(FILES_DIR_TILDE.trim_start_matches("~/"))
@@ -59,9 +63,16 @@ mod tests {
     #[test]
     fn default_paths_sit_under_the_files_dir() {
         assert_eq!(default_log_dir_tilde(), format!("{FILES_DIR_TILDE}/logs"));
-        assert_eq!(default_download_dir_tilde(), format!("{FILES_DIR_TILDE}/downloads"));
+        assert_eq!(
+            default_download_dir_tilde(),
+            format!("{FILES_DIR_TILDE}/downloads")
+        );
         let home = Path::new("/Users/someone");
-        let expected = if APP_STORE { "/Users/someone/Downloads/AuraTerm" } else { "/Users/someone/AuraTerm" };
+        let expected = if APP_STORE {
+            "/Users/someone/Downloads/AuraTerm"
+        } else {
+            "/Users/someone/AuraTerm"
+        };
         assert_eq!(files_dir(home), PathBuf::from(expected));
     }
 

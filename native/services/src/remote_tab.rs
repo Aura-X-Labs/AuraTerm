@@ -26,6 +26,7 @@
 
 use crate::e2ee::PeerCipher;
 use crate::util::{self, Utf8StreamDecoder};
+use crate::ServiceContext;
 use crate::{PtyExitEvent, PtyOutputEvent};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -33,7 +34,6 @@ use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use crate::{ServiceContext};
 use tokio_tungstenite::tungstenite::Message;
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -164,9 +164,11 @@ pub async fn connect_relay(relay_url: &str, ticket: &str) -> Result<RelayAdmissi
         .await
         .map_err(|e| format!("relay connection failed: {e}"))?;
     let (mut sink, mut stream) = socket.split();
-    sink.send(Message::Text(json!({"kind": "AUTH", "ticket": ticket}).to_string()))
-        .await
-        .map_err(|e| format!("relay AUTH failed: {e}"))?;
+    sink.send(Message::Text(
+        json!({"kind": "AUTH", "ticket": ticket}).to_string(),
+    ))
+    .await
+    .map_err(|e| format!("relay AUTH failed: {e}"))?;
     let auth = recv_text(&mut stream).await?;
     if auth.get("kind").and_then(|v| v.as_str()) != Some("AUTH_OK") {
         return Err("The relay refused the ticket.".into());
@@ -185,7 +187,11 @@ pub async fn connect_relay(relay_url: &str, ticket: &str) -> Result<RelayAdmissi
         }
         let _ = sink.close().await;
     });
-    Ok(RelayAdmission { connection_id, outbound: outbound_tx, stream })
+    Ok(RelayAdmission {
+        connection_id,
+        outbound: outbound_tx,
+        stream,
+    })
 }
 
 /// Wait for the next JSON text frame, bounded by [`HANDSHAKE_TIMEOUT`].
@@ -350,7 +356,10 @@ impl RemoteTabs {
     /// surface next (design §5.12); not wired to a command yet.
     #[allow(dead_code)]
     pub fn contains(&self, id: &str) -> bool {
-        self.tabs.lock().map(|tabs| tabs.contains_key(id)).unwrap_or(false)
+        self.tabs
+            .lock()
+            .map(|tabs| tabs.contains_key(id))
+            .unwrap_or(false)
     }
 
     #[allow(dead_code)]
@@ -372,7 +381,9 @@ impl RemoteTabs {
     pub async fn send(&self, id: &str, frame: serde_json::Value) -> Result<(), String> {
         let (cipher, outbound, scope_id, connection_id) = {
             let tabs = self.tabs.lock().map_err(|e| e.to_string())?;
-            let tab = tabs.get(id).ok_or_else(|| "remote session is not connected".to_string())?;
+            let tab = tabs
+                .get(id)
+                .ok_or_else(|| "remote session is not connected".to_string())?;
             (
                 tab.cipher.clone(),
                 tab.outbound.clone(),
@@ -381,7 +392,12 @@ impl RemoteTabs {
             )
         };
         let _guard = cipher.send_lock.lock().await;
-        let envelope = cipher.encrypt(&scope_id, &connection_id, self.protocol.own_direction, &frame)?;
+        let envelope = cipher.encrypt(
+            &scope_id,
+            &connection_id,
+            self.protocol.own_direction,
+            &frame,
+        )?;
         outbound
             .send(Message::Text(envelope.to_string()))
             .await
@@ -402,11 +418,15 @@ impl RemoteTabs {
         // write cannot interleave its numbers with this paste's.
         let (fence, first_seq) = {
             let mut tabs = self.tabs.lock().map_err(|e| e.to_string())?;
-            let tab = tabs.get_mut(id).ok_or_else(|| "remote session is not connected".to_string())?;
+            let tab = tabs
+                .get_mut(id)
+                .ok_or_else(|| "remote session is not connected".to_string())?;
             if tab.role != "controller" {
                 return Ok(());
             }
-            let Some(fence) = tab.fence else { return Ok(()) };
+            let Some(fence) = tab.fence else {
+                return Ok(());
+            };
             let first = tab.input_seq + 1;
             tab.input_seq += chunks.len() as u64;
             (fence, first)
@@ -422,13 +442,22 @@ impl RemoteTabs {
     }
 
     pub fn emit_state(&self, app: &ServiceContext, event: TabStateEvent) {
-        let _ = app.emit(&util::session_event(self.protocol.state_event, &event.id), event);
+        let _ = app.emit(
+            &util::session_event(self.protocol.state_event, &event.id),
+            event,
+        );
     }
 
     /// Pump the tab's inbound stream until it ends: decrypt peer frames,
     /// render terminal bytes, mirror role/fence changes into the registry,
     /// and finish with an "ended" state event plus `pty-exit`.
-    pub fn spawn_reader(&self, app: ServiceContext, id: String, fingerprint: String, stream: WsStream) {
+    pub fn spawn_reader(
+        &self,
+        app: ServiceContext,
+        id: String,
+        fingerprint: String,
+        stream: WsStream,
+    ) {
         self.spawn_reader_with_end(app, id, fingerprint, stream, None);
     }
 
@@ -447,7 +476,11 @@ impl RemoteTabs {
         let (scope_id, connection_id, cipher) = {
             let Ok(tabs) = self.tabs.lock() else { return };
             let Some(tab) = tabs.get(&id) else { return };
-            (tab.scope_id.clone(), tab.connection_id.clone(), tab.cipher.clone())
+            (
+                tab.scope_id.clone(),
+                tab.connection_id.clone(),
+                tab.cipher.clone(),
+            )
         };
         spawn_reader_task(
             app,
@@ -477,7 +510,10 @@ impl RemoteTabs {
 }
 
 fn is_marked_closed(closed: &Closed, id: &str) -> bool {
-    closed.lock().map(|closed| closed.iter().any(|closed_id| closed_id == id)).unwrap_or(false)
+    closed
+        .lock()
+        .map(|closed| closed.iter().any(|closed_id| closed_id == id))
+        .unwrap_or(false)
 }
 
 fn unmark_closed(closed: &Closed, id: &str) {
@@ -823,12 +859,20 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         crate::runtime().spawn(async move {
-            let Ok((tcp, _)) = listener.accept().await else { return };
-            let Ok(ws) = tokio_tungstenite::accept_async(tcp).await else { return };
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(ws) = tokio_tungstenite::accept_async(tcp).await else {
+                return;
+            };
             let (mut sink, mut stream) = ws.split();
-            let Some(Ok(Message::Text(_auth))) = stream.next().await else { return };
+            let Some(Ok(Message::Text(_auth))) = stream.next().await else {
+                return;
+            };
             let _ = sink
-                .send(Message::Text(json!({"kind": "AUTH_OK", "connection_id": CONNECTION}).to_string()))
+                .send(Message::Text(
+                    json!({"kind": "AUTH_OK", "connection_id": CONNECTION}).to_string(),
+                ))
                 .await;
             for frame in frames {
                 let _ = sink.send(Message::Text(frame.to_string())).await;
@@ -852,9 +896,22 @@ mod tests {
         key: [u8; 32],
     ) -> tokio::sync::oneshot::Receiver<TabEnd> {
         let admission = connect_relay(url, "ticket").await.unwrap();
-        tabs.insert("tab", SCOPE, &admission.connection_id, PeerCipher::new(key), admission.outbound).unwrap();
+        tabs.insert(
+            "tab",
+            SCOPE,
+            &admission.connection_id,
+            PeerCipher::new(key),
+            admission.outbound,
+        )
+        .unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        tabs.spawn_reader_with_end(app.context.clone(), "tab".into(), "FP".into(), admission.stream, Some(tx));
+        tabs.spawn_reader_with_end(
+            app.context.clone(),
+            "tab".into(),
+            "FP".into(),
+            admission.stream,
+            Some(tx),
+        );
         rx
     }
 
@@ -871,10 +928,33 @@ mod tests {
             let key = [1_u8; 32];
             let host = PeerCipher::new(key);
             let mut frames = Vec::new();
-            frames.push(host.encrypt(SCOPE, CONNECTION, DIRECTION_HOST, &json!({"kind": "OUTPUT", "data_hex": "41"})).unwrap());
+            frames.push(
+                host.encrypt(
+                    SCOPE,
+                    CONNECTION,
+                    DIRECTION_HOST,
+                    &json!({"kind": "OUTPUT", "data_hex": "41"}),
+                )
+                .unwrap(),
+            );
             // The host's send of this frame failed after its counter moved.
-            let _lost = host.encrypt(SCOPE, CONNECTION, DIRECTION_HOST, &json!({"kind": "OUTPUT", "data_hex": "42"})).unwrap();
-            frames.push(host.encrypt(SCOPE, CONNECTION, DIRECTION_HOST, &json!({"kind": "END", "reason": "after_gap"})).unwrap());
+            let _lost = host
+                .encrypt(
+                    SCOPE,
+                    CONNECTION,
+                    DIRECTION_HOST,
+                    &json!({"kind": "OUTPUT", "data_hex": "42"}),
+                )
+                .unwrap();
+            frames.push(
+                host.encrypt(
+                    SCOPE,
+                    CONNECTION,
+                    DIRECTION_HOST,
+                    &json!({"kind": "END", "reason": "after_gap"}),
+                )
+                .unwrap(),
+            );
             let (received, _rx) = tokio::sync::mpsc::unbounded_channel();
             let url = fake_relay(frames, received).await;
             let app = crate::testsupport::Fixture::new();
@@ -891,7 +971,12 @@ mod tests {
             let key = [5_u8; 32];
             let host = PeerCipher::new(key);
             let grant = host
-                .encrypt(SCOPE, CONNECTION, DIRECTION_HOST, &json!({"kind": "STATE", "state": "active", "role": "controller", "fence": 7}))
+                .encrypt(
+                    SCOPE,
+                    CONNECTION,
+                    DIRECTION_HOST,
+                    &json!({"kind": "STATE", "state": "active", "role": "controller", "fence": 7}),
+                )
                 .unwrap();
             let (received, mut inbox) = tokio::sync::mpsc::unbounded_channel();
             let url = fake_relay(vec![grant], received).await;
@@ -919,14 +1004,20 @@ mod tests {
                     .await
                     .expect("INPUT frame within 5s")
                     .expect("relay open");
-                let frame = host.decrypt(SCOPE, CONNECTION, DIRECTION_GUEST, &envelope).unwrap();
+                let frame = host
+                    .decrypt(SCOPE, CONNECTION, DIRECTION_GUEST, &envelope)
+                    .unwrap();
                 assert_eq!(frame["kind"], "INPUT");
                 assert_eq!(frame["fence"], 7);
                 let seq = frame["input_seq"].as_u64().unwrap();
                 assert!(seq > last_seq);
                 last_seq = seq;
                 let bytes = decode_hex(frame["data_hex"].as_str().unwrap()).unwrap();
-                assert!(!bytes.is_empty() && bytes.len() <= MAX_INPUT_BYTES, "chunk of {} bytes", bytes.len());
+                assert!(
+                    !bytes.is_empty() && bytes.len() <= MAX_INPUT_BYTES,
+                    "chunk of {} bytes",
+                    bytes.len()
+                );
                 // Every chunk is valid UTF-8 on its own: no split characters.
                 assert!(std::str::from_utf8(&bytes).is_ok());
                 rebuilt.extend_from_slice(&bytes);
@@ -947,11 +1038,22 @@ mod tests {
             let end = attach(&tabs, &app, &url, [1_u8; 32]).await;
             tabs.close("tab").unwrap();
             let end = ended(end).await;
-            assert!(end.deliberate, "a local close must not look like a transport drop");
+            assert!(
+                end.deliberate,
+                "a local close must not look like a transport drop"
+            );
             assert_eq!(end.reason, CLOSED_REASON);
             // A reconnect that lands after the close is refused...
             let (outbound, _keep) = tokio::sync::mpsc::channel(1);
-            assert!(tabs.insert("tab", SCOPE, CONNECTION, PeerCipher::new([1_u8; 32]), outbound).is_err());
+            assert!(tabs
+                .insert(
+                    "tab",
+                    SCOPE,
+                    CONNECTION,
+                    PeerCipher::new([1_u8; 32]),
+                    outbound
+                )
+                .is_err());
             assert!(!tabs.contains("tab"));
             // ...until the ending is finished, which forgets the mark.
             tabs.finish(&app.context, "tab", &end);
@@ -985,7 +1087,16 @@ mod tests {
             // Every frame is sealed with a key the tab does not hold.
             let wrong = PeerCipher::new([2_u8; 32]);
             let frames = (0..MAX_CONSECUTIVE_DECRYPT_FAILURES)
-                .map(|_| wrong.encrypt(SCOPE, CONNECTION, DIRECTION_HOST, &json!({"kind": "OUTPUT", "data_hex": "41"})).unwrap())
+                .map(|_| {
+                    wrong
+                        .encrypt(
+                            SCOPE,
+                            CONNECTION,
+                            DIRECTION_HOST,
+                            &json!({"kind": "OUTPUT", "data_hex": "41"}),
+                        )
+                        .unwrap()
+                })
                 .collect();
             let (received, _rx) = tokio::sync::mpsc::unbounded_channel();
             let url = fake_relay(frames, received).await;

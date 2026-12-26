@@ -23,12 +23,12 @@
 
 use crate::account::auraxlab_origin;
 use crate::assist::CODE_ALPHABET;
+use crate::ServiceContext;
 use crate::{cloud_sync, connections, encryption};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use crate::{ServiceContext};
 use zeroize::Zeroizing;
 
 pub const ROUTE_LEN: usize = 4;
@@ -106,8 +106,7 @@ pub fn parse_code(input: &str) -> Result<ShareCode, String> {
 // readable name lives here. Losing this file costs labels, nothing else.
 
 fn labels_path(app: &ServiceContext) -> Result<std::path::PathBuf, String> {
-    Ok(app.config_dir()
-        .join(SHARE_LABELS_FILE))
+    Ok(app.config_dir().join(SHARE_LABELS_FILE))
 }
 
 fn load_labels(app: &ServiceContext) -> HashMap<String, String> {
@@ -394,8 +393,7 @@ impl From<&StoredSubscription> for SubscriptionView {
 }
 
 fn subscriptions_path(app: &ServiceContext) -> Result<std::path::PathBuf, String> {
-    Ok(app.config_dir()
-        .join(SUBSCRIPTIONS_FILE))
+    Ok(app.config_dir().join(SUBSCRIPTIONS_FILE))
 }
 
 fn load_subscriptions(app: &ServiceContext) -> Vec<StoredSubscription> {
@@ -414,10 +412,7 @@ fn load_subscriptions(app: &ServiceContext) -> Vec<StoredSubscription> {
         .unwrap_or_default()
 }
 
-fn save_subscriptions(
-    app: &ServiceContext,
-    entries: &[StoredSubscription],
-) -> Result<(), String> {
+fn save_subscriptions(app: &ServiceContext, entries: &[StoredSubscription]) -> Result<(), String> {
     let path = subscriptions_path(app)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -480,7 +475,10 @@ pub fn list_bookmark_subscriptions(app: ServiceContext) -> Result<Vec<Subscripti
 }
 
 fn list_subscriptions(app: &ServiceContext) -> Vec<SubscriptionView> {
-    load_subscriptions(app).iter().map(SubscriptionView::from).collect()
+    load_subscriptions(app)
+        .iter()
+        .map(SubscriptionView::from)
+        .collect()
 }
 
 #[crate::command]
@@ -516,7 +514,10 @@ pub async fn refresh_bookmark_subscription(
     let bundle = redeem_bookmark_share(code).await?;
 
     let mut entries = load_subscriptions(&app);
-    if let Some(entry) = entries.iter_mut().find(|entry| entry.bundle_id == bundle_id) {
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.bundle_id == bundle_id)
+    {
         entry.last_checked_at = Some(now_millis());
     }
     let _ = save_subscriptions(&app, &entries);
@@ -568,7 +569,10 @@ mod tests {
     }
 
     fn rows_for<'a>(views: &'a [SubscriptionView], bundle: &str) -> Vec<&'a SubscriptionView> {
-        views.iter().filter(|view| view.bundle_id == bundle).collect()
+        views
+            .iter()
+            .filter(|view| view.bundle_id == bundle)
+            .collect()
     }
 
     #[test]
@@ -578,8 +582,7 @@ mod tests {
         let bundle = "bundle-round-trip";
 
         let first = format_code("BCDF", &generate_secret());
-        remember_subscription(&handle, &first, bundle.into(), "Prod/EU".into())
-            .expect("remember");
+        remember_subscription(&handle, &first, bundle.into(), "Prod/EU".into()).expect("remember");
         let listed = list_subscriptions(&handle);
         let rows = rows_for(&listed, bundle);
         assert_eq!(rows.len(), 1);
@@ -606,8 +609,7 @@ mod tests {
         let handle = app.context.clone();
         let bundle = "bundle-no-code-leak";
         let code = format_code("BCDF", &generate_secret());
-        remember_subscription(&handle, &code, bundle.into(), "Lab".into())
-            .expect("remember");
+        remember_subscription(&handle, &code, bundle.into(), "Lab".into()).expect("remember");
 
         // A code is a key: it stays in the encrypted sidecar and out of the
         // view type the UI receives.
@@ -615,7 +617,10 @@ mod tests {
         let view = rows_for(&listed, bundle)[0];
         let json = serde_json::to_string(view).expect("serialize");
         assert!(json.contains(bundle));
-        assert!(!json.contains(&code[5..]), "the secret segment must not travel");
+        assert!(
+            !json.contains(&code[5..]),
+            "the secret segment must not travel"
+        );
 
         forget_subscription(&handle, bundle).expect("forget");
     }

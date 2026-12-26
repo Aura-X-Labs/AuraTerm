@@ -213,7 +213,10 @@ pub struct SerialSignals {
 
 impl Default for SerialSignals {
     fn default() -> Self {
-        Self { dtr: true, rts: true }
+        Self {
+            dtr: true,
+            rts: true,
+        }
     }
 }
 

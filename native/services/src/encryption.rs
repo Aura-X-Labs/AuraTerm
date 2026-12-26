@@ -1,15 +1,18 @@
+use crate::ServiceContext;
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm,
 };
-use argon2::{password_hash::SaltString, Argon2, ParamsBuilder, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::{
+    password_hash::SaltString, Argon2, ParamsBuilder, PasswordHash, PasswordHasher,
+    PasswordVerifier,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::sync::{Mutex, OnceLock};
-use crate::{ServiceContext};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const CREDENTIALS_FILE: &str = "credentials.enc";
@@ -60,9 +63,9 @@ impl MasterPasswordState {
 
     pub fn get(&self) -> Result<Zeroizing<String>, String> {
         let guard = self.inner.lock().map_err(|e| e.to_string())?;
-        guard
-            .clone()
-            .ok_or_else(|| "Master password not unlocked. Please verify your master password first.".to_string())
+        guard.clone().ok_or_else(|| {
+            "Master password not unlocked. Please verify your master password first.".to_string()
+        })
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -92,9 +95,7 @@ fn local_key_path(app: &ServiceContext) -> Result<std::path::PathBuf, String> {
 
 /// Read the device-local key, generating and persisting a fresh random one on
 /// first use. Used in no-master-password mode.
-pub fn load_or_create_local_key(
-    app: &ServiceContext,
-) -> Result<Zeroizing<[u8; 32]>, String> {
+pub fn load_or_create_local_key(app: &ServiceContext) -> Result<Zeroizing<[u8; 32]>, String> {
     let path = local_key_path(app)?;
     // Two first-use callers racing would each generate a key, and whatever the
     // loser encrypted could never be read again.
@@ -239,8 +240,8 @@ impl EncryptedFileHeader {
             return Err("Invalid file header: too short".to_string());
         }
 
-        let magic = <[u8; 8]>::try_from(&bytes[0..8])
-            .map_err(|_| "Invalid magic bytes".to_string())?;
+        let magic =
+            <[u8; 8]>::try_from(&bytes[0..8]).map_err(|_| "Invalid magic bytes".to_string())?;
 
         if magic != *MAGIC {
             return Err("Invalid file magic".to_string());
@@ -250,9 +251,7 @@ impl EncryptedFileHeader {
             <[u8; 4]>::try_from(&bytes[8..12]).map_err(|_| "Version parse failed".to_string())?,
         );
 
-        if version != VERSION_V1_LEGACY
-            && version != VERSION_V2
-            && version != VERSION_V3_LOCAL_KEY
+        if version != VERSION_V1_LEGACY && version != VERSION_V2 && version != VERSION_V3_LOCAL_KEY
         {
             return Err(format!("Unsupported file version: {}", version));
         }
@@ -373,10 +372,18 @@ struct KdfParams {
 impl KdfParams {
     /// 16 MiB / t=3 / p=1: the local credential file (v2), backups, and every
     /// envelope written before the parameters travelled in the header.
-    const LEGACY: Self = Self { m_kib: 16 * 1024, t: 3, p: 1 };
+    const LEGACY: Self = Self {
+        m_kib: 16 * 1024,
+        t: 3,
+        p: 1,
+    };
     /// For envelopes that sit on a server and can be attacked offline:
     /// 64 MiB / t=3 / p=1 (RFC 9106's second recommended setting, single lane).
-    const STRONG: Self = Self { m_kib: 64 * 1024, t: 3, p: 1 };
+    const STRONG: Self = Self {
+        m_kib: 64 * 1024,
+        t: 3,
+        p: 1,
+    };
     /// The most a stored header may ask for. A share bundle comes from someone
     /// else, so its parameters must not be able to make this device allocate
     /// or spin without bound.
@@ -395,16 +402,30 @@ impl KdfParams {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-        let params = Self { m_kib: word(0), t: word(4), p: word(8) };
-        if params.m_kib > Self::MAX_M_KIB || params.t == 0 || params.t > Self::MAX_T || params.p == 0 || params.p > Self::MAX_P {
+        let word =
+            |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+        let params = Self {
+            m_kib: word(0),
+            t: word(4),
+            p: word(8),
+        };
+        if params.m_kib > Self::MAX_M_KIB
+            || params.t == 0
+            || params.t > Self::MAX_T
+            || params.p == 0
+            || params.p > Self::MAX_P
+        {
             return Err("Unsupported key-derivation parameters".to_string());
         }
         Ok(params)
     }
 }
 
-fn derive_argon2id(password: &str, salt: &[u8], params: KdfParams) -> Result<Zeroizing<[u8; 32]>, String> {
+fn derive_argon2id(
+    password: &str,
+    salt: &[u8],
+    params: KdfParams,
+) -> Result<Zeroizing<[u8; 32]>, String> {
     let params = ParamsBuilder::new()
         .m_cost(params.m_kib)
         .t_cost(params.t)
@@ -434,8 +455,8 @@ fn derive_key_v1(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, Str
 
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
 
-    let salt_string = SaltString::encode_b64(salt)
-        .map_err(|e| format!("Salt encoding failed: {}", e))?;
+    let salt_string =
+        SaltString::encode_b64(salt).map_err(|e| format!("Salt encoding failed: {}", e))?;
 
     let password_hash = argon2
         .hash_password(password.as_bytes(), &salt_string)
@@ -463,8 +484,8 @@ pub fn hash_master_password(password: &str, salt: &[u8]) -> Result<String, Strin
 
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
 
-    let salt_string = SaltString::encode_b64(salt)
-        .map_err(|e| format!("Salt encoding failed: {}", e))?;
+    let salt_string =
+        SaltString::encode_b64(salt).map_err(|e| format!("Salt encoding failed: {}", e))?;
 
     let password_hash = argon2
         .hash_password(password.as_bytes(), &salt_string)
@@ -474,12 +495,9 @@ pub fn hash_master_password(password: &str, salt: &[u8]) -> Result<String, Strin
 }
 
 /// 验证主密码是否正确
-pub fn verify_master_password(
-    input_password: &str,
-    stored_hash: &str,
-) -> Result<bool, String> {
-    let parsed_hash = PasswordHash::new(stored_hash)
-        .map_err(|e| format!("Hash parsing failed: {}", e))?;
+pub fn verify_master_password(input_password: &str, stored_hash: &str) -> Result<bool, String> {
+    let parsed_hash =
+        PasswordHash::new(stored_hash).map_err(|e| format!("Hash parsing failed: {}", e))?;
 
     let argon2 = Argon2::default();
 
@@ -497,7 +515,13 @@ pub fn encrypt_data(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String>
     let nonce_bytes: [u8; 12] = rng.gen();
 
     let ciphertext = cipher
-        .encrypt((&nonce_bytes).into(), Payload { msg: plaintext, aad: b"" })
+        .encrypt(
+            (&nonce_bytes).into(),
+            Payload {
+                msg: plaintext,
+                aad: b"",
+            },
+        )
         .map_err(|e| format!("Encryption failed: {}", e))?;
 
     let mut result = Vec::new();
@@ -520,7 +544,13 @@ pub fn decrypt_data(encrypted: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String>
     let cipher = Aes256Gcm::new(key.into());
 
     cipher
-        .decrypt((&nonce).into(), Payload { msg: ciphertext, aad: b"" })
+        .decrypt(
+            (&nonce).into(),
+            Payload {
+                msg: ciphertext,
+                aad: b"",
+            },
+        )
         .map_err(|e| format!("Decryption failed: {}", e))
 }
 
@@ -585,9 +615,11 @@ pub fn save_encrypted_credentials(
             let key = derive_key_v2(password, &salt)?;
             (CURRENT_VERSION, key, salt)
         }
-        CredentialSecret::LocalKey(local_key) => {
-            (VERSION_V3_LOCAL_KEY, local_key.clone(), vec![0u8; SALT_SIZE])
-        }
+        CredentialSecret::LocalKey(local_key) => (
+            VERSION_V3_LOCAL_KEY,
+            local_key.clone(),
+            vec![0u8; SALT_SIZE],
+        ),
     };
 
     // 序列化凭据为 JSON（含明文，用 Zeroizing 包裹以便用后擦除）
@@ -782,7 +814,12 @@ pub const CRED_ENVELOPE_FORMAT: &str = "AURACRED/1";
 
 /// Envelope key: Argon2id(passphrase, salt), optionally expanded through
 /// HKDF-SHA256 with a domain label so two envelope kinds can never share a key.
-fn envelope_key(passphrase: &str, salt: &[u8], params: KdfParams, info: Option<&[u8]>) -> Result<Zeroizing<[u8; 32]>, String> {
+fn envelope_key(
+    passphrase: &str,
+    salt: &[u8],
+    params: KdfParams,
+    info: Option<&[u8]>,
+) -> Result<Zeroizing<[u8; 32]>, String> {
     let ikm = derive_argon2id(passphrase, salt, params)?;
     let Some(info) = info else {
         return Ok(ikm);
@@ -848,10 +885,19 @@ fn decrypt_envelope(
     let (params, rest) = match version {
         ENVELOPE_V1 => (KdfParams::LEGACY, &blob[9..]),
         ENVELOPE_V2 if version <= max_version => {
-            let header = blob.get(9..9 + KdfParams::ENCODED_LEN).ok_or_else(too_short)?;
-            (KdfParams::decode(header)?, &blob[9 + KdfParams::ENCODED_LEN..])
+            let header = blob
+                .get(9..9 + KdfParams::ENCODED_LEN)
+                .ok_or_else(too_short)?;
+            (
+                KdfParams::decode(header)?,
+                &blob[9 + KdfParams::ENCODED_LEN..],
+            )
         }
-        other => return Err(format!("Unsupported {kind} version: {other} (upgrade AuraTerm)")),
+        other => {
+            return Err(format!(
+                "Unsupported {kind} version: {other} (upgrade AuraTerm)"
+            ))
+        }
     };
     if rest.len() < SALT_SIZE {
         return Err(too_short());
@@ -867,25 +913,41 @@ pub fn credentials_envelope_version(blob: &[u8]) -> Option<u8> {
 }
 
 /// Encrypt the synced credential list under the master password.
-pub fn encrypt_credentials_envelope(plaintext: &[u8], master_password: &str) -> Result<Vec<u8>, String> {
+pub fn encrypt_credentials_envelope(
+    plaintext: &[u8],
+    master_password: &str,
+) -> Result<Vec<u8>, String> {
     if master_password.is_empty() {
         return Err("Master password must not be empty".to_string());
     }
-    encrypt_envelope(plaintext, master_password, CRED_MAGIC, CRED_WRITE_VERSION, Some(CRED_HKDF_INFO))
+    encrypt_envelope(
+        plaintext,
+        master_password,
+        CRED_MAGIC,
+        CRED_WRITE_VERSION,
+        Some(CRED_HKDF_INFO),
+    )
 }
 
 /// Decrypt a credentials envelope. A master password that differs from the
 /// uploading device's is the overwhelmingly likely cause of a failure, and the
 /// message says so; format problems keep their specific text.
 pub fn decrypt_credentials_envelope(blob: &[u8], master_password: &str) -> Result<Vec<u8>, String> {
-    decrypt_envelope(blob, master_password, CRED_MAGIC, ENVELOPE_MAX_VERSION, Some(CRED_HKDF_INFO), "credentials envelope")
-        .map_err(|error| {
-            if error.contains("magic") || error.contains("version") || error.contains("short") {
-                error
-            } else {
-                "The synced credentials were encrypted with a different master password".to_string()
-            }
-        })
+    decrypt_envelope(
+        blob,
+        master_password,
+        CRED_MAGIC,
+        ENVELOPE_MAX_VERSION,
+        Some(CRED_HKDF_INFO),
+        "credentials envelope",
+    )
+    .map_err(|error| {
+        if error.contains("magic") || error.contains("version") || error.contains("short") {
+            error
+        } else {
+            "The synced credentials were encrypted with a different master password".to_string()
+        }
+    })
 }
 
 /// Encrypt a bookmark share bundle under the share code's secret segment.
@@ -904,14 +966,21 @@ pub fn encrypt_share_blob(plaintext: &[u8], secret: &str) -> Result<Vec<u8>, Str
 
 /// Decrypt a share bundle. A wrong code, or any tampering, is one opaque error.
 pub fn decrypt_share_blob(blob: &[u8], secret: &str) -> Result<Vec<u8>, String> {
-    decrypt_envelope(blob, secret, SHARE_MAGIC, ENVELOPE_MAX_VERSION, None, "share bundle")
-        .map_err(|error| {
-            if error.contains("magic") || error.contains("version") || error.contains("short") {
-                error
-            } else {
-                "Incorrect share code, or the shared data is corrupt".to_string()
-            }
-        })
+    decrypt_envelope(
+        blob,
+        secret,
+        SHARE_MAGIC,
+        ENVELOPE_MAX_VERSION,
+        None,
+        "share bundle",
+    )
+    .map_err(|error| {
+        if error.contains("magic") || error.contains("version") || error.contains("short") {
+            error
+        } else {
+            "Incorrect share code, or the shared data is corrupt".to_string()
+        }
+    })
 }
 
 /// Encrypt `plaintext` under `passphrase`, returning a portable sync blob.
@@ -967,7 +1036,10 @@ mod tests {
         let key1 = derive_key_v2(password, &salt).unwrap();
         let key2 = derive_key_v2(password, &salt).unwrap();
 
-        assert_eq!(*key1, *key2, "Same password and salt should produce same key");
+        assert_eq!(
+            *key1, *key2,
+            "Same password and salt should produce same key"
+        );
         assert_eq!(key1.len(), 32, "Derived key must be 32 bytes (AES-256)");
     }
 
@@ -991,7 +1063,10 @@ mod tests {
         let salt = [7u8; 32];
         let key_a = derive_key_v2("alpha", &salt).unwrap();
         let key_b = derive_key_v2("bravo", &salt).unwrap();
-        assert_ne!(*key_a, *key_b, "Different passwords should produce different keys");
+        assert_ne!(
+            *key_a, *key_b,
+            "Different passwords should produce different keys"
+        );
     }
 
     // ========== AES-256-GCM 加解密 ==========
@@ -1016,7 +1091,10 @@ mod tests {
         let c1 = encrypt_data(plaintext, &key).unwrap();
         let c2 = encrypt_data(plaintext, &key).unwrap();
 
-        assert_ne!(c1, c2, "Same plaintext + key should yield different ciphertexts (random nonce)");
+        assert_ne!(
+            c1, c2,
+            "Same plaintext + key should yield different ciphertexts (random nonce)"
+        );
         // 但解密后应得到相同明文
         assert_eq!(decrypt_data(&c1, &key).unwrap(), plaintext);
         assert_eq!(decrypt_data(&c2, &key).unwrap(), plaintext);
@@ -1053,7 +1131,10 @@ mod tests {
         let key = [0u8; 32];
         let too_short = vec![0u8; 8]; // 小于 12 字节 nonce
         let result = decrypt_data(&too_short, &key);
-        assert!(result.is_err(), "Decrypting input shorter than nonce must fail");
+        assert!(
+            result.is_err(),
+            "Decrypting input shorter than nonce must fail"
+        );
     }
 
     #[test]
@@ -1073,7 +1154,10 @@ mod tests {
         let salt = [1u8; 32];
 
         let hash = hash_master_password(password, &salt).unwrap();
-        assert!(verify_master_password(password, &hash).unwrap(), "Correct password should verify");
+        assert!(
+            verify_master_password(password, &hash).unwrap(),
+            "Correct password should verify"
+        );
         assert!(
             !verify_master_password("wrong_password", &hash).unwrap(),
             "Wrong password should not verify"
@@ -1085,13 +1169,19 @@ mod tests {
         // Argon2id PHC 字符串应以 $argon2id$ 开头
         let salt = [5u8; 32];
         let hash = hash_master_password("hello", &salt).unwrap();
-        assert!(hash.starts_with("$argon2id$"), "Hash should be in PHC format starting with $argon2id$");
+        assert!(
+            hash.starts_with("$argon2id$"),
+            "Hash should be in PHC format starting with $argon2id$"
+        );
     }
 
     #[test]
     fn test_verify_master_password_invalid_hash_returns_error() {
         let result = verify_master_password("any", "not-a-real-phc-hash");
-        assert!(result.is_err(), "Malformed hash string must yield error, not Ok(false)");
+        assert!(
+            result.is_err(),
+            "Malformed hash string must yield error, not Ok(false)"
+        );
     }
 
     // ========== EncryptedFileHeader 序列化与解析 ==========
@@ -1105,21 +1195,31 @@ mod tests {
             reserved: [0u8; 12],
         };
         let bytes = header.to_bytes();
-        assert_eq!(bytes.len(), HEADER_SIZE, "Header must be padded to fixed size");
+        assert_eq!(
+            bytes.len(),
+            HEADER_SIZE,
+            "Header must be padded to fixed size"
+        );
 
         let (parsed, remainder) = EncryptedFileHeader::from_bytes(&bytes).unwrap();
         assert_eq!(parsed.magic, *MAGIC);
         assert_eq!(parsed.version, CURRENT_VERSION);
         assert_eq!(parsed.salt, vec![7u8; SALT_SIZE]);
         assert_eq!(parsed.reserved, [0u8; 12]);
-        assert!(remainder.is_empty(), "No payload should remain for header-only input");
+        assert!(
+            remainder.is_empty(),
+            "No payload should remain for header-only input"
+        );
     }
 
     #[test]
     fn test_file_header_rejects_short_input() {
         let too_short = vec![0u8; 32];
         let res = EncryptedFileHeader::from_bytes(&too_short);
-        assert!(res.is_err(), "Header parser should reject input shorter than 64 bytes");
+        assert!(
+            res.is_err(),
+            "Header parser should reject input shorter than 64 bytes"
+        );
     }
 
     #[test]
@@ -1173,7 +1273,11 @@ mod tests {
         let state = MasterPasswordState::default();
         state.set("first".to_string());
         state.set("second".to_string());
-        assert_eq!(state.get().unwrap().as_str(), "second", "set() should overwrite previous value");
+        assert_eq!(
+            state.get().unwrap().as_str(),
+            "second",
+            "set() should overwrite previous value"
+        );
     }
 
     #[test]
@@ -1275,7 +1379,10 @@ mod tests {
 
         assert_eq!(parsed_store.credentials.len(), 1);
         assert_eq!(parsed_store.credentials[0].connection_id, "host-a");
-        assert_eq!(parsed_store.credentials[0].password.as_deref(), Some("p@ss"));
+        assert_eq!(
+            parsed_store.credentials[0].password.as_deref(),
+            Some("p@ss")
+        );
     }
 
     /// 验证错误密码无法解密同一 blob
@@ -1285,7 +1392,9 @@ mod tests {
         let key_correct = derive_key_v2("right", &salt).unwrap();
         let key_wrong = derive_key_v2("wrong", &salt).unwrap();
 
-        let store = CredentialStore { credentials: vec![] };
+        let store = CredentialStore {
+            credentials: vec![],
+        };
         let json = serde_json::to_vec(&store).unwrap();
         let encrypted = encrypt_data(&json, &key_correct).unwrap();
 
@@ -1324,7 +1433,10 @@ mod tests {
         // === import 路径 ===
         let decoded = STANDARD.decode(&encoded).unwrap();
         let (version, body) = decoded.split_first().unwrap();
-        assert_eq!(*version, BACKUP_VERSION, "Backup must carry the current version byte");
+        assert_eq!(
+            *version, BACKUP_VERSION,
+            "Backup must carry the current version byte"
+        );
         assert!(body.len() > SALT_SIZE);
         let import_salt = body[0..SALT_SIZE].to_vec();
         let import_ct = &body[SALT_SIZE..];
@@ -1346,7 +1458,10 @@ mod tests {
         let salt = vec![0x42u8; SALT_SIZE];
         let v1 = derive_key_v1(password, &salt).unwrap();
         let v2 = derive_key_v2(password, &salt).unwrap();
-        assert_ne!(*v1, *v2, "v1 (legacy) and v2 KDFs must produce different keys");
+        assert_ne!(
+            *v1, *v2,
+            "v1 (legacy) and v2 KDFs must produce different keys"
+        );
     }
 
     #[test]
@@ -1361,7 +1476,10 @@ mod tests {
             *derive_key(password, &salt, VERSION_V2).unwrap(),
             *derive_key_v2(password, &salt).unwrap(),
         );
-        assert!(derive_key(password, &salt, 999).is_err(), "Unknown version must error");
+        assert!(
+            derive_key(password, &salt, 999).is_err(),
+            "Unknown version must error"
+        );
     }
 
     #[test]
@@ -1376,11 +1494,17 @@ mod tests {
 
         let first = derive_key(password, &salt_a, VERSION_V2).unwrap();
         let cached = derive_key(password, &salt_a, VERSION_V2).unwrap();
-        assert_eq!(*first, *cached, "cache hit must match the original derivation");
+        assert_eq!(
+            *first, *cached,
+            "cache hit must match the original derivation"
+        );
         assert_eq!(*cached, *derive_key_v2(password, &salt_a).unwrap());
 
         let other = derive_key(password, &salt_b, VERSION_V2).unwrap();
-        assert_ne!(*first, *other, "different salt must not collide with a cached key");
+        assert_ne!(
+            *first, *other,
+            "different salt must not collide with a cached key"
+        );
 
         // Clearing the cache must not change future derivations.
         clear_kdf_cache();
@@ -1424,7 +1548,10 @@ mod tests {
         let dispatched = derive_key(password, &parsed.salt, parsed.version).unwrap();
         let decrypted = decrypt_data(ciphertext, &dispatched).unwrap();
         let parsed_store: CredentialStore = serde_json::from_slice(&decrypted).unwrap();
-        assert_eq!(parsed_store.credentials[0].password.as_deref(), Some("legacy-secret"));
+        assert_eq!(
+            parsed_store.credentials[0].password.as_deref(),
+            Some("legacy-secret")
+        );
 
         // 若错误地用 v2 派生（不迁移直接换 KDF），认证标签校验失败。
         let v2_key = derive_key_v2(password, &salt).unwrap();
@@ -1446,12 +1573,17 @@ mod tests {
         let too_short = vec![0u8; SALT_SIZE - 1];
         let encoded = STANDARD.encode(&too_short);
         let decoded = STANDARD.decode(&encoded).unwrap();
-        assert!(decoded.len() < SALT_SIZE, "Should be detectable as too short");
+        assert!(
+            decoded.len() < SALT_SIZE,
+            "Should be detectable as too short"
+        );
     }
 
     #[test]
     fn test_backup_wrong_password_fails() {
-        let store = CredentialStore { credentials: vec![] };
+        let store = CredentialStore {
+            credentials: vec![],
+        };
         let salt = vec![0x11u8; SALT_SIZE];
         let key_correct = derive_key_v2("right-pw", &salt).unwrap();
         let json = serde_json::to_vec(&store).unwrap();
@@ -1509,7 +1641,10 @@ mod tests {
         let blob = encrypt_credentials_envelope(b"[{\"connectionId\":\"a\"}]", "master").unwrap();
         assert_eq!(&blob[0..8], b"AURACRED");
         assert!(!is_legacy_sync_blob(&blob));
-        assert_eq!(decrypt_credentials_envelope(&blob, "master").unwrap(), b"[{\"connectionId\":\"a\"}]");
+        assert_eq!(
+            decrypt_credentials_envelope(&blob, "master").unwrap(),
+            b"[{\"connectionId\":\"a\"}]"
+        );
         assert!(encrypt_credentials_envelope(b"x", "").is_err());
     }
 
@@ -1550,7 +1685,9 @@ mod tests {
             .hash_password_into(password.as_bytes(), &salt, &mut ikm)
             .unwrap();
         let mut key = [0u8; 32];
-        hkdf::Hkdf::<Sha256>::new(None, &ikm).expand(b"AuraTerm sync credentials v1", &mut key).unwrap();
+        hkdf::Hkdf::<Sha256>::new(None, &ikm)
+            .expand(b"AuraTerm sync credentials v1", &mut key)
+            .unwrap();
         let mut blob = b"AURACRED".to_vec();
         blob.push(1);
         blob.extend_from_slice(&salt);
@@ -1562,8 +1699,13 @@ mod tests {
     fn existing_v1_credentials_envelopes_still_open() {
         let blob = handmade_v1_credentials_envelope(b"[]", "master");
         assert_eq!(credentials_envelope_version(&blob), Some(1));
-        assert_eq!(decrypt_credentials_envelope(&blob, "master").unwrap(), b"[]");
-        assert!(decrypt_credentials_envelope(&blob, "other").unwrap_err().contains("different master password"));
+        assert_eq!(
+            decrypt_credentials_envelope(&blob, "master").unwrap(),
+            b"[]"
+        );
+        assert!(decrypt_credentials_envelope(&blob, "other")
+            .unwrap_err()
+            .contains("different master password"));
     }
 
     #[test]
@@ -1572,22 +1714,36 @@ mod tests {
         assert_eq!(blob[8], ENVELOPE_V2);
         assert_eq!(KdfParams::decode(&blob[9..21]).unwrap(), KdfParams::STRONG);
         const { assert!(KdfParams::STRONG.m_kib > KdfParams::LEGACY.m_kib) };
-        assert_eq!(decrypt_share_blob(&blob, "SECRETCODE12").unwrap(), b"bundle");
+        assert_eq!(
+            decrypt_share_blob(&blob, "SECRETCODE12").unwrap(),
+            b"bundle"
+        );
         assert!(decrypt_share_blob(&blob, "WRONGCODE123").is_err());
 
         // A bundle shared by an older build still opens.
-        let old = encrypt_envelope(b"bundle", "SECRETCODE12", SHARE_MAGIC, ENVELOPE_V1, None).unwrap();
+        let old =
+            encrypt_envelope(b"bundle", "SECRETCODE12", SHARE_MAGIC, ENVELOPE_V1, None).unwrap();
         assert_eq!(old.len(), blob.len() - KdfParams::ENCODED_LEN);
         assert_eq!(decrypt_share_blob(&old, "SECRETCODE12").unwrap(), b"bundle");
     }
 
     #[test]
     fn v2_credentials_envelopes_open_and_newer_ones_are_recognised() {
-        let v2 = encrypt_envelope(b"[]", "master", CRED_MAGIC, ENVELOPE_V2, Some(CRED_HKDF_INFO)).unwrap();
+        let v2 = encrypt_envelope(
+            b"[]",
+            "master",
+            CRED_MAGIC,
+            ENVELOPE_V2,
+            Some(CRED_HKDF_INFO),
+        )
+        .unwrap();
         assert_eq!(credentials_envelope_version(&v2), Some(2));
         assert_eq!(decrypt_credentials_envelope(&v2, "master").unwrap(), b"[]");
         // Still written as v1 until the builds that would clobber v2 are gone.
-        assert_eq!(credentials_envelope_version(&encrypt_credentials_envelope(b"[]", "master").unwrap()), Some(1));
+        assert_eq!(
+            credentials_envelope_version(&encrypt_credentials_envelope(b"[]", "master").unwrap()),
+            Some(1)
+        );
 
         let mut newer = v2.clone();
         newer[8] = ENVELOPE_MAX_VERSION + 1;
@@ -1601,9 +1757,33 @@ mod tests {
         // 4 GiB of memory: refused before Argon2 allocates anything.
         blob[9..13].copy_from_slice(&(4u32 * 1024 * 1024).to_le_bytes());
         assert!(decrypt_share_blob(&blob, "pw").is_err());
-        assert!(KdfParams::decode(&KdfParams { m_kib: 1024, t: 0, p: 1 }.encode()).is_err());
-        assert!(KdfParams::decode(&KdfParams { m_kib: 1024, t: 99, p: 1 }.encode()).is_err());
-        assert!(KdfParams::decode(&KdfParams { m_kib: 1024, t: 1, p: 64 }.encode()).is_err());
+        assert!(KdfParams::decode(
+            &KdfParams {
+                m_kib: 1024,
+                t: 0,
+                p: 1
+            }
+            .encode()
+        )
+        .is_err());
+        assert!(KdfParams::decode(
+            &KdfParams {
+                m_kib: 1024,
+                t: 99,
+                p: 1
+            }
+            .encode()
+        )
+        .is_err());
+        assert!(KdfParams::decode(
+            &KdfParams {
+                m_kib: 1024,
+                t: 1,
+                p: 64
+            }
+            .encode()
+        )
+        .is_err());
         // Truncated header.
         assert!(decrypt_share_blob(&blob[..15], "pw").is_err());
     }
@@ -1662,7 +1842,10 @@ mod tests {
         assert_eq!(*resolved, *local_key, "v3 key must be the raw local key");
         let decrypted = decrypt_data(ciphertext, &resolved).unwrap();
         let parsed_store: CredentialStore = serde_json::from_slice(&decrypted).unwrap();
-        assert_eq!(parsed_store.credentials[0].password.as_deref(), Some("local-secret"));
+        assert_eq!(
+            parsed_store.credentials[0].password.as_deref(),
+            Some("local-secret")
+        );
     }
 
     /// secret 模式必须与文件版本匹配，否则报错（防止密码模式去解本地密钥文件，反之亦然）。

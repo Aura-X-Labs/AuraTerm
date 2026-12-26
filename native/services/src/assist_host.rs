@@ -10,21 +10,22 @@
 
 use crate::assist::{self, PROTOCOL_VERSION};
 use crate::cloud_bridge::{
-    connect_inner, encode_hex, ensure_supervisor, json_response, send_frame, system_time_seconds, BridgeInner,
-    CloudBridgeState, DeviceConfig, RemoteTxEvent, RxRing, DEFAULT_RX_RING_BYTES, MAX_TX_BYTES,
+    connect_inner, encode_hex, ensure_supervisor, json_response, send_frame, system_time_seconds,
+    BridgeInner, CloudBridgeState, DeviceConfig, RemoteTxEvent, RxRing, DEFAULT_RX_RING_BYTES,
+    MAX_TX_BYTES,
 };
 use crate::e2ee::{PeerCipher, DIRECTION_GUEST, DIRECTION_HOST};
 use crate::pake::Spake2Keys;
 use crate::remote_tab::decode_hex;
 use crate::shared_session::{SessionProtocol, SharedSessionPort};
 use crate::terminal_event_hub::{SubscriptionToken, TerminalEvent};
+use crate::{ServiceContext, State};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use crate::{ServiceContext, State};
 use zeroize::Zeroizing;
 
 const APPROVAL_TIMEOUT_SECS: u64 = 60;
@@ -153,16 +154,24 @@ impl AssistHost {
         AssistStatusView {
             assist_id: self.assist_id.clone(),
             code: assist::format_code(&self.route_code, &self.secret),
-            link: format!("{}#{}", self.join_url_base, assist::format_code(&self.route_code, &self.secret)),
+            link: format!(
+                "{}#{}",
+                self.join_url_base,
+                assist::format_code(&self.route_code, &self.secret)
+            ),
             local_session_id: self.local_session_id.clone(),
             protocol: self.protocol,
             label: self.label.clone(),
             policy: self.policy.clone(),
             follow_active_tab: self.follow_active_tab,
             join_expires_at: system_time_seconds(Some(self.join_expires_at)).unwrap_or(0),
-            join_open: now < self.join_expires_at && (!self.policy.single_use || self.guests.is_empty()),
+            join_open: now < self.join_expires_at
+                && (!self.policy.single_use || self.guests.is_empty()),
             created_at: system_time_seconds(Some(self.created_at)).unwrap_or(0),
-            expires_at: system_time_seconds(Some(self.created_at + Duration::from_secs(self.max_duration_seconds))).unwrap_or(0),
+            expires_at: system_time_seconds(Some(
+                self.created_at + Duration::from_secs(self.max_duration_seconds),
+            ))
+            .unwrap_or(0),
             failed_attempts: self.failed_attempts,
             fence: self.fence,
             locked: self.locked,
@@ -254,7 +263,12 @@ fn device_of(inner: &Arc<Mutex<BridgeInner>>) -> Result<DeviceConfig, String> {
         .ok_or_else(|| "Sign in and bind this device first.".to_string())
 }
 
-async fn device_post(client: &reqwest::Client, device: &DeviceConfig, path: &str, body: serde_json::Value) -> Result<reqwest::Response, String> {
+async fn device_post(
+    client: &reqwest::Client,
+    device: &DeviceConfig,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<reqwest::Response, String> {
     client
         .post(format!("{}/api/v1/auraterm/console{path}", device.base_url))
         .header("Authorization", format!("Bearer {}", device.credential))
@@ -266,9 +280,18 @@ async fn device_post(client: &reqwest::Client, device: &DeviceConfig, path: &str
 
 /// Fire-and-forget metadata event toward the control plane. Never carries
 /// terminal payload, PAKE values or the code.
-fn report_event(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, assist_id: String, kind: &'static str, connection_id: String, extra: serde_json::Value) {
+fn report_event(
+    client: reqwest::Client,
+    inner: Arc<Mutex<BridgeInner>>,
+    assist_id: String,
+    kind: &'static str,
+    connection_id: String,
+    extra: serde_json::Value,
+) {
     crate::runtime().spawn(async move {
-        let Ok(device) = device_of(&inner) else { return };
+        let Ok(device) = device_of(&inner) else {
+            return;
+        };
         let mut payload = json!({"connection_id": connection_id});
         if let (Some(target), Some(extra)) = (payload.as_object_mut(), extra.as_object()) {
             for (key, value) in extra {
@@ -323,7 +346,11 @@ fn snapshot_frame(ring: &Arc<Mutex<RxRing>>, size: (u16, u16)) -> serde_json::Va
         "cols": size.0, "rows": size.1, "data_hex": encode_hex(&bytes)})
 }
 
-fn subscribe_ring(port: &Arc<dyn SharedSessionPort>, local_session_id: &str, notify: &Arc<tokio::sync::Notify>) -> (SubscriptionToken, Arc<Mutex<RxRing>>) {
+fn subscribe_ring(
+    port: &Arc<dyn SharedSessionPort>,
+    local_session_id: &str,
+    notify: &Arc<tokio::sync::Notify>,
+) -> (SubscriptionToken, Arc<Mutex<RxRing>>) {
     let ring = Arc::new(Mutex::new(RxRing::new(DEFAULT_RX_RING_BYTES)));
     let callback_ring = Arc::clone(&ring);
     let callback_notify = Arc::clone(notify);
@@ -370,18 +397,38 @@ pub async fn assist_start(
     if !state.port.contains(protocol, &local_session_id).await {
         return Err(format!("{:?} session is not connected.", protocol));
     }
-    if state.inner.lock().map_err(|e| e.to_string())?.assist.is_some() {
+    if state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .assist
+        .is_some()
+    {
         return Err("A remote assist session is already running; stop it first.".into());
     }
     let device = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        let device = inner.device.clone().ok_or_else(|| "Sign in and bind this device first.".to_string())?;
+        let device = inner
+            .device
+            .clone()
+            .ok_or_else(|| "Sign in and bind this device first.".to_string())?;
         inner.want_online = true;
         device
     };
     if device.relay_connection.is_empty() {
-        connect_inner(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app.clone()).await?;
-        ensure_supervisor(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app.clone());
+        connect_inner(
+            state.client.clone(),
+            Arc::clone(&state.inner),
+            Arc::clone(&state.port),
+            app.clone(),
+        )
+        .await?;
+        ensure_supervisor(
+            state.client.clone(),
+            Arc::clone(&state.inner),
+            Arc::clone(&state.port),
+            app.clone(),
+        );
         let connected = state
             .inner
             .lock()
@@ -393,7 +440,12 @@ pub async fn assist_start(
             return Err("Could not reach the AuraXLab relay.".into());
         }
     } else {
-        ensure_supervisor(state.client.clone(), Arc::clone(&state.inner), Arc::clone(&state.port), app.clone());
+        ensure_supervisor(
+            state.client.clone(),
+            Arc::clone(&state.inner),
+            Arc::clone(&state.port),
+            app.clone(),
+        );
     }
     let policy = AssistPolicy {
         control: control_policy,
@@ -402,7 +454,11 @@ pub async fn assist_start(
         max_guests: max_guests.unwrap_or(1).clamp(1, 3),
     };
     let join_ttl = join_ttl_seconds.unwrap_or(600).clamp(60, 3600);
-    let label = label.chars().filter(|c| !c.is_control()).take(96).collect::<String>();
+    let label = label
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(96)
+        .collect::<String>();
     let response = device_post(
         &state.client,
         &device,
@@ -448,20 +504,37 @@ pub async fn assist_start(
         failed_attempts: 0,
         fence: 0,
         join_expires_at,
-        join_url_base: created.join_url_base.unwrap_or_else(|| "https://auraxlab.com/s".to_string()),
-        max_duration_seconds: created.max_duration_seconds.unwrap_or(DEFAULT_MAX_DURATION_SECS),
+        join_url_base: created
+            .join_url_base
+            .unwrap_or_else(|| "https://auraxlab.com/s".to_string()),
+        max_duration_seconds: created
+            .max_duration_seconds
+            .unwrap_or(DEFAULT_MAX_DURATION_SECS),
         created_at: SystemTime::now(),
         locked: false,
     };
     let view = AssistStartView {
         assist_id: host.assist_id.clone(),
         code: assist::format_code(&host.route_code, &host.secret),
-        link: format!("{}#{}", host.join_url_base, assist::format_code(&host.route_code, &host.secret)),
+        link: format!(
+            "{}#{}",
+            host.join_url_base,
+            assist::format_code(&host.route_code, &host.secret)
+        ),
         join_expires_at: system_time_seconds(Some(join_expires_at)).unwrap_or(0),
     };
     state.inner.lock().map_err(|e| e.to_string())?.assist = Some(host);
-    spawn_output_pump(state.client.clone(), Arc::clone(&state.inner), created.assist_id.clone());
-    spawn_housekeeping(state.client.clone(), Arc::clone(&state.inner), app.clone(), created.assist_id);
+    spawn_output_pump(
+        state.client.clone(),
+        Arc::clone(&state.inner),
+        created.assist_id.clone(),
+    );
+    spawn_housekeeping(
+        state.client.clone(),
+        Arc::clone(&state.inner),
+        app.clone(),
+        created.assist_id,
+    );
     let _ = app.emit("assist-changed", ());
     Ok(view)
 }
@@ -471,9 +544,19 @@ fn parse_iso_seconds(value: &str) -> Option<u64> {
     let value = value.trim_end_matches('Z');
     let (date, time) = value.split_once('T')?;
     let mut date_parts = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (year, month, day) = (date_parts.next()??, date_parts.next()??, date_parts.next()??);
-    let mut time_parts = time.split(':').map(|p| p.split('.').next().and_then(|q| q.parse::<i64>().ok()));
-    let (hour, minute, second) = (time_parts.next()??, time_parts.next()??, time_parts.next()??);
+    let (year, month, day) = (
+        date_parts.next()??,
+        date_parts.next()??,
+        date_parts.next()??,
+    );
+    let mut time_parts = time
+        .split(':')
+        .map(|p| p.split('.').next().and_then(|q| q.parse::<i64>().ok()));
+    let (hour, minute, second) = (
+        time_parts.next()??,
+        time_parts.next()??,
+        time_parts.next()??,
+    );
     // Days from civil (Howard Hinnant's algorithm).
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -486,8 +569,20 @@ fn parse_iso_seconds(value: &str) -> Option<u64> {
 }
 
 #[crate::command]
-pub async fn assist_stop(app: ServiceContext, state: State<'_, CloudBridgeState>, reason: Option<String>) -> Result<(), String> {
-    stop_assist(&state.client, &state.inner, &state.port, &app, reason.unwrap_or_else(|| "host_ended".into()), true).await
+pub async fn assist_stop(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+    reason: Option<String>,
+) -> Result<(), String> {
+    stop_assist(
+        &state.client,
+        &state.inner,
+        &state.port,
+        &app,
+        reason.unwrap_or_else(|| "host_ended".into()),
+        true,
+    )
+    .await
 }
 
 async fn stop_assist(
@@ -501,7 +596,10 @@ async fn stop_assist(
     let (device, assist) = {
         let mut guard = inner.lock().map_err(|e| e.to_string())?;
         let device = guard.device.clone();
-        let assist = guard.assist.take().ok_or_else(|| "No remote assist session is running.".to_string())?;
+        let assist = guard
+            .assist
+            .take()
+            .ok_or_else(|| "No remote assist session is running.".to_string())?;
         (device, assist)
     };
     port.unsubscribe_rx(&assist.subscription);
@@ -510,7 +608,9 @@ async fn stop_assist(
     let _ = app.emit("assist-changed", ());
     if tell_server {
         if let Some(device) = device {
-            if let Err(failure) = end_server_session(client, &device, &assist.assist_id, &reason).await {
+            if let Err(failure) =
+                end_server_session(client, &device, &assist.assist_id, &reason).await
+            {
                 if !failure.retryable {
                     return Err(format!("Could not end remote assist: {}", failure.message));
                 }
@@ -518,7 +618,13 @@ async fn stop_assist(
                 // left to retry with: keep telling the server until it
                 // hears us or the session would have expired anyway.
                 let deadline = assist.created_at + Duration::from_secs(assist.max_duration_seconds);
-                spawn_server_end_retry(client.clone(), device, assist.assist_id.clone(), reason, deadline);
+                spawn_server_end_retry(
+                    client.clone(),
+                    device,
+                    assist.assist_id.clone(),
+                    reason,
+                    deadline,
+                );
                 return Err(format!(
                     "Remote assist ended on this device, but AuraXLab could not be told yet ({}); retrying in the background.",
                     failure.message
@@ -542,14 +648,25 @@ struct EndFailure {
 
 /// Tell AuraXLab the assist session is over (which also closes the
 /// guests' relay connections). A 404 means it already is.
-async fn end_server_session(client: &reqwest::Client, device: &DeviceConfig, assist_id: &str, reason: &str) -> Result<(), EndFailure> {
+async fn end_server_session(
+    client: &reqwest::Client,
+    device: &DeviceConfig,
+    assist_id: &str,
+    reason: &str,
+) -> Result<(), EndFailure> {
     let response = client
-        .delete(format!("{}/api/v1/auraterm/console/assist/sessions/{}", device.base_url, assist_id))
+        .delete(format!(
+            "{}/api/v1/auraterm/console/assist/sessions/{}",
+            device.base_url, assist_id
+        ))
         .header("Authorization", format!("Bearer {}", device.credential))
         .json(&json!({"reason": reason}))
         .send()
         .await
-        .map_err(|e| EndFailure { message: e.to_string(), retryable: true })?;
+        .map_err(|e| EndFailure {
+            message: e.to_string(),
+            retryable: true,
+        })?;
     let status = response.status();
     if status.is_success() || status.as_u16() == 404 {
         return Ok(());
@@ -560,20 +677,31 @@ async fn end_server_session(client: &reqwest::Client, device: &DeviceConfig, ass
     })
 }
 
-fn spawn_server_end_retry(client: reqwest::Client, device: DeviceConfig, assist_id: String, reason: String, deadline: SystemTime) {
+fn spawn_server_end_retry(
+    client: reqwest::Client,
+    device: DeviceConfig,
+    assist_id: String,
+    reason: String,
+    deadline: SystemTime,
+) {
     crate::runtime().spawn(async move {
         let mut delay = END_RETRY_BASE;
         loop {
             tokio::time::sleep(delay).await;
             if SystemTime::now() >= deadline {
-                crate::warn_log!("[assist] gave up ending {assist_id} on the server: it has expired by now");
+                crate::warn_log!(
+                    "[assist] gave up ending {assist_id} on the server: it has expired by now"
+                );
                 return;
             }
             match end_server_session(&client, &device, &assist_id, &reason).await {
                 Ok(()) => return,
                 Err(failure) if failure.retryable => delay = (delay * 2).min(END_RETRY_MAX),
                 Err(failure) => {
-                    crate::warn_log!("[assist] could not end {assist_id} on the server: {}", failure.message);
+                    crate::warn_log!(
+                        "[assist] could not end {assist_id} on the server: {}",
+                        failure.message
+                    );
                     return;
                 }
             }
@@ -582,8 +710,16 @@ fn spawn_server_end_retry(client: reqwest::Client, device: DeviceConfig, assist_
 }
 
 #[crate::command]
-pub fn assist_status(state: State<'_, CloudBridgeState>) -> Result<Option<AssistStatusView>, String> {
-    Ok(state.inner.lock().map_err(|e| e.to_string())?.assist.as_ref().map(|a| a.status_view()))
+pub fn assist_status(
+    state: State<'_, CloudBridgeState>,
+) -> Result<Option<AssistStatusView>, String> {
+    Ok(state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .assist
+        .as_ref()
+        .map(|a| a.status_view()))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -595,13 +731,40 @@ pub enum JoinDecision {
 }
 
 #[crate::command]
-pub async fn assist_respond_join(app: ServiceContext, state: State<'_, CloudBridgeState>, connection_id: String, decision: JoinDecision) -> Result<(), String> {
+pub async fn assist_respond_join(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+    connection_id: String,
+    decision: JoinDecision,
+) -> Result<(), String> {
     match decision {
-        JoinDecision::Deny => deny_guest(&state.client, &state.inner, &app, &connection_id, "denied").await,
-        JoinDecision::AllowView => set_role(&state.client, &state.inner, &app, &connection_id, GuestState::Viewer, true).await,
+        JoinDecision::Deny => {
+            deny_guest(&state.client, &state.inner, &app, &connection_id, "denied").await
+        }
+        JoinDecision::AllowView => {
+            set_role(
+                &state.client,
+                &state.inner,
+                &app,
+                &connection_id,
+                GuestState::Viewer,
+                true,
+            )
+            .await
+        }
         JoinDecision::AllowControl => {
             let expires = Some(SystemTime::now() + Duration::from_secs(DEFAULT_CONTROL_SECS));
-            set_role(&state.client, &state.inner, &app, &connection_id, GuestState::Controller { expires_at: expires }, true).await
+            set_role(
+                &state.client,
+                &state.inner,
+                &app,
+                &connection_id,
+                GuestState::Controller {
+                    expires_at: expires,
+                },
+                true,
+            )
+            .await
         }
     }
 }
@@ -617,22 +780,41 @@ pub async fn assist_set_role(
     let target = match role.as_str() {
         "viewer" => GuestState::Viewer,
         "controller" => GuestState::Controller {
-            expires_at: duration_seconds.map(|s| SystemTime::now() + Duration::from_secs(s.clamp(60, 8 * 3600))).or(Some(SystemTime::now() + Duration::from_secs(DEFAULT_CONTROL_SECS))),
+            expires_at: duration_seconds
+                .map(|s| SystemTime::now() + Duration::from_secs(s.clamp(60, 8 * 3600)))
+                .or(Some(
+                    SystemTime::now() + Duration::from_secs(DEFAULT_CONTROL_SECS),
+                )),
         },
         _ => return Err("role must be viewer or controller".into()),
     };
-    set_role(&state.client, &state.inner, &app, &connection_id, target, false).await
+    set_role(
+        &state.client,
+        &state.inner,
+        &app,
+        &connection_id,
+        target,
+        false,
+    )
+    .await
 }
 
 #[crate::command]
-pub async fn assist_kick(app: ServiceContext, state: State<'_, CloudBridgeState>, connection_id: String) -> Result<(), String> {
+pub async fn assist_kick(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+    connection_id: String,
+) -> Result<(), String> {
     deny_guest(&state.client, &state.inner, &app, &connection_id, "kicked").await
 }
 
 /// Panic button: every controller drops to viewer and the fence advances so
 /// in-flight INPUT frames are discarded.
 #[crate::command]
-pub async fn assist_revoke_all_control(app: ServiceContext, state: State<'_, CloudBridgeState>) -> Result<(), String> {
+pub async fn assist_revoke_all_control(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+) -> Result<(), String> {
     let controllers: Vec<String> = state
         .inner
         .lock()
@@ -648,7 +830,15 @@ pub async fn assist_revoke_all_control(app: ServiceContext, state: State<'_, Clo
         })
         .unwrap_or_default();
     for connection_id in controllers {
-        set_role(&state.client, &state.inner, &app, &connection_id, GuestState::Viewer, false).await?;
+        set_role(
+            &state.client,
+            &state.inner,
+            &app,
+            &connection_id,
+            GuestState::Viewer,
+            false,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -667,24 +857,50 @@ pub async fn assist_switch_session(
     let (assist_id, old_subscription, targets, size, ring) = {
         let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
         let size = guard.terminal_size(&local_session_id);
-        let assist = guard.assist.as_mut().ok_or_else(|| "No remote assist session is running.".to_string())?;
+        let assist = guard
+            .assist
+            .as_mut()
+            .ok_or_else(|| "No remote assist session is running.".to_string())?;
         if assist.local_session_id == local_session_id {
             return Ok(());
         }
-        let (subscription, ring) = subscribe_ring(&state.port, &local_session_id, &assist.output_notify);
+        let (subscription, ring) =
+            subscribe_ring(&state.port, &local_session_id, &assist.output_notify);
         let old = std::mem::replace(&mut assist.subscription, subscription);
         assist.ring = Arc::clone(&ring);
         assist.local_session_id = local_session_id;
         assist.protocol = protocol;
         assist.label = label.chars().filter(|c| !c.is_control()).take(96).collect();
-        (assist.assist_id.clone(), old, assist.active_ciphers(), size, ring)
+        (
+            assist.assist_id.clone(),
+            old,
+            assist.active_ciphers(),
+            size,
+            ring,
+        )
     };
     state.port.unsubscribe_rx(&old_subscription);
     let switched = json!({"kind": "ASSIST_SESSION_SWITCHED", "cols": size.0, "rows": size.1});
     let snapshot = snapshot_frame(&ring, size);
     for (connection_id, cipher) in &targets {
-        let _ = send_to_guest(&state.client, &state.inner, &assist_id, connection_id, cipher, &switched).await;
-        let _ = send_to_guest(&state.client, &state.inner, &assist_id, connection_id, cipher, &snapshot).await;
+        let _ = send_to_guest(
+            &state.client,
+            &state.inner,
+            &assist_id,
+            connection_id,
+            cipher,
+            &switched,
+        )
+        .await;
+        let _ = send_to_guest(
+            &state.client,
+            &state.inner,
+            &assist_id,
+            connection_id,
+            cipher,
+            &snapshot,
+        )
+        .await;
     }
     if let Ok(mut ring) = ring.lock() {
         ring.delivered_seq = ring.chunks.back().map(|(seq, _)| *seq).unwrap_or(0);
@@ -696,18 +912,43 @@ pub async fn assist_switch_session(
 /// Extend the server-side lifetime cap by `seconds` (default one hour)
 /// counted from now; the server records `assist.extended`.
 #[crate::command]
-pub async fn assist_extend(app: ServiceContext, state: State<'_, CloudBridgeState>, seconds: Option<u64>) -> Result<u64, String> {
-    extend_assist(&state.client, &state.inner, &app, seconds.unwrap_or(EXTEND_STEP_SECS)).await
+pub async fn assist_extend(
+    app: ServiceContext,
+    state: State<'_, CloudBridgeState>,
+    seconds: Option<u64>,
+) -> Result<u64, String> {
+    extend_assist(
+        &state.client,
+        &state.inner,
+        &app,
+        seconds.unwrap_or(EXTEND_STEP_SECS),
+    )
+    .await
 }
 
-async fn extend_assist(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, seconds: u64) -> Result<u64, String> {
+async fn extend_assist(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    seconds: u64,
+) -> Result<u64, String> {
     let seconds = seconds.clamp(60, 4 * 3600);
     let device = device_of(inner)?;
     let assist_id = {
         let guard = inner.lock().map_err(|e| e.to_string())?;
-        guard.assist.as_ref().map(|a| a.assist_id.clone()).ok_or_else(|| "No remote assist session is running.".to_string())?
+        guard
+            .assist
+            .as_ref()
+            .map(|a| a.assist_id.clone())
+            .ok_or_else(|| "No remote assist session is running.".to_string())?
     };
-    let response = device_post(client, &device, &format!("/assist/sessions/{assist_id}/extend"), json!({"seconds": seconds})).await?;
+    let response = device_post(
+        client,
+        &device,
+        &format!("/assist/sessions/{assist_id}/extend"),
+        json!({"seconds": seconds}),
+    )
+    .await?;
     let extended: ExtendResponse = json_response(response).await?;
     let mut guard = inner.lock().map_err(|e| e.to_string())?;
     let Some(assist) = guard.assist.as_mut() else {
@@ -717,17 +958,32 @@ async fn extend_assist(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>
         assist.max_duration_seconds = total;
     } else {
         // Server did not echo the cap: mirror its rule (elapsed + seconds).
-        let elapsed = SystemTime::now().duration_since(assist.created_at).unwrap_or_default().as_secs();
+        let elapsed = SystemTime::now()
+            .duration_since(assist.created_at)
+            .unwrap_or_default()
+            .as_secs();
         assist.max_duration_seconds = elapsed + seconds;
     }
-    let expires_at = system_time_seconds(Some(assist.created_at + Duration::from_secs(assist.max_duration_seconds))).unwrap_or(0);
+    let expires_at = system_time_seconds(Some(
+        assist.created_at + Duration::from_secs(assist.max_duration_seconds),
+    ))
+    .unwrap_or(0);
     drop(guard);
     let _ = app.emit("assist-changed", ());
     Ok(expires_at)
 }
 
-pub fn assist_set_follow_active_tab(state: State<'_, CloudBridgeState>, follow: bool) -> Result<(), String> {
-    if let Some(assist) = state.inner.lock().map_err(|e| e.to_string())?.assist.as_mut() {
+pub fn assist_set_follow_active_tab(
+    state: State<'_, CloudBridgeState>,
+    follow: bool,
+) -> Result<(), String> {
+    if let Some(assist) = state
+        .inner
+        .lock()
+        .map_err(|e| e.to_string())?
+        .assist
+        .as_mut()
+    {
         assist.follow_active_tab = follow;
     }
     Ok(())
@@ -750,7 +1006,10 @@ async fn set_role(
             .as_ref()
             .map(|a| guard.terminal_size(&a.local_session_id))
             .unwrap_or((80, 24));
-        let assist = guard.assist.as_mut().ok_or_else(|| "No remote assist session is running.".to_string())?;
+        let assist = guard
+            .assist
+            .as_mut()
+            .ok_or_else(|| "No remote assist session is running.".to_string())?;
         let was_pending = assist
             .guests
             .get(connection_id)
@@ -773,20 +1032,29 @@ async fn set_role(
             let current: Vec<String> = assist
                 .guests
                 .iter()
-                .filter(|(id, g)| id.as_str() != connection_id && matches!(g.state, GuestState::Controller { .. }))
+                .filter(|(id, g)| {
+                    id.as_str() != connection_id && matches!(g.state, GuestState::Controller { .. })
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             for other in current {
                 if let Some(guest) = assist.guests.get_mut(&other) {
                     guest.state = GuestState::Viewer;
-                    frames.push((other.clone(), guest.cipher.clone(), json!({"kind": "CONTROL_REVOKE", "reason": "replaced"})));
+                    frames.push((
+                        other.clone(),
+                        guest.cipher.clone(),
+                        json!({"kind": "CONTROL_REVOKE", "reason": "replaced"}),
+                    ));
                 }
             }
             assist.fence += 1;
         }
         let fence = assist.fence;
         let (had_control, cipher) = {
-            let guest = assist.guests.get_mut(connection_id).ok_or_else(|| "Unknown guest.".to_string())?;
+            let guest = assist
+                .guests
+                .get_mut(connection_id)
+                .ok_or_else(|| "Unknown guest.".to_string())?;
             let had_control = matches!(guest.state, GuestState::Controller { .. });
             guest.state = target.clone();
             guest.control_requested = false;
@@ -803,48 +1071,109 @@ async fn set_role(
             }
             GuestState::Viewer if had_control => {
                 assist.fence += 1;
-                frames.push((connection_id.to_string(), cipher.clone(), json!({"kind": "CONTROL_REVOKE", "reason": "revoked"})));
+                frames.push((
+                    connection_id.to_string(),
+                    cipher.clone(),
+                    json!({"kind": "CONTROL_REVOKE", "reason": "revoked"}),
+                ));
                 event = Some("control_revoked");
             }
             _ => {}
         }
-        let guest = assist.guests.get(connection_id).ok_or_else(|| "Unknown guest.".to_string())?;
+        let guest = assist
+            .guests
+            .get(connection_id)
+            .ok_or_else(|| "Unknown guest.".to_string())?;
         let state_frame = state_frame(assist, guest, size);
-        (assist.assist_id.clone(), cipher, (frames, state_frame), event, size, Arc::clone(&assist.ring))
+        (
+            assist.assist_id.clone(),
+            cipher,
+            (frames, state_frame),
+            event,
+            size,
+            Arc::clone(&assist.ring),
+        )
     };
     let (extra_frames, state_frame) = frames;
     for (id, peer_cipher, frame) in &extra_frames {
         let _ = send_to_guest(client, inner, &assist_id, id, peer_cipher, frame).await;
     }
-    let _ = send_to_guest(client, inner, &assist_id, connection_id, &cipher, &state_frame).await;
+    let _ = send_to_guest(
+        client,
+        inner,
+        &assist_id,
+        connection_id,
+        &cipher,
+        &state_frame,
+    )
+    .await;
     if from_pending {
         let snapshot = snapshot_frame(&ring, size);
         let _ = send_to_guest(client, inner, &assist_id, connection_id, &cipher, &snapshot).await;
     }
     if let Some(kind) = event {
-        report_event(client.clone(), Arc::clone(inner), assist_id, kind, connection_id.to_string(), json!({}));
+        report_event(
+            client.clone(),
+            Arc::clone(inner),
+            assist_id,
+            kind,
+            connection_id.to_string(),
+            json!({}),
+        );
     }
     let _ = app.emit("assist-changed", ());
     Ok(())
 }
 
-async fn deny_guest(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, connection_id: &str, reason: &str) -> Result<(), String> {
+async fn deny_guest(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    connection_id: &str,
+    reason: &str,
+) -> Result<(), String> {
     let (assist_id, removed) = {
         let mut guard = inner.lock().map_err(|e| e.to_string())?;
-        let assist = guard.assist.as_mut().ok_or_else(|| "No remote assist session is running.".to_string())?;
+        let assist = guard
+            .assist
+            .as_mut()
+            .ok_or_else(|| "No remote assist session is running.".to_string())?;
         let removed = assist.guests.remove(connection_id);
         assist.pending_pake.remove(connection_id);
-        if removed.as_ref().is_some_and(|g| matches!(g.state, GuestState::Controller { .. })) {
+        if removed
+            .as_ref()
+            .is_some_and(|g| matches!(g.state, GuestState::Controller { .. }))
+        {
             assist.fence += 1;
         }
         (assist.assist_id.clone(), removed)
     };
     if let Some(guest) = removed {
-        let frame = json!({"kind": "ASSIST_STATE", "state": "denied", "role": "viewer", "reason": reason});
-        let _ = send_to_guest(client, inner, &assist_id, connection_id, &guest.cipher, &frame).await;
-        let kind = if guest.is_active() { "guest_kicked" } else { "guest_denied" };
+        let frame =
+            json!({"kind": "ASSIST_STATE", "state": "denied", "role": "viewer", "reason": reason});
+        let _ = send_to_guest(
+            client,
+            inner,
+            &assist_id,
+            connection_id,
+            &guest.cipher,
+            &frame,
+        )
+        .await;
+        let kind = if guest.is_active() {
+            "guest_kicked"
+        } else {
+            "guest_denied"
+        };
         // The server closes the relay connection for us.
-        report_event(client.clone(), Arc::clone(inner), assist_id, kind, connection_id.to_string(), json!({}));
+        report_event(
+            client.clone(),
+            Arc::clone(inner),
+            assist_id,
+            kind,
+            connection_id.to_string(),
+            json!({}),
+        );
     }
     let _ = app.emit("assist-changed", ());
     Ok(())
@@ -866,8 +1195,15 @@ pub(crate) async fn handle_frame(
     frame: &serde_json::Value,
 ) -> bool {
     let kind = frame.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    let session_id = frame.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
-    let assist_id = match inner.lock().ok().and_then(|g| g.assist.as_ref().map(|a| a.assist_id.clone())) {
+    let session_id = frame
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let assist_id = match inner
+        .lock()
+        .ok()
+        .and_then(|g| g.assist.as_ref().map(|a| a.assist_id.clone()))
+    {
         Some(id) => id,
         None => return matches!(kind, "ASSIST_INIT" | "PAKE_A" | "PAKE_CONFIRM"),
     };
@@ -878,13 +1214,26 @@ pub(crate) async fn handle_frame(
     } else if session_id != assist_id {
         return false;
     }
-    let connection_id = frame.get("connection_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let connection_id = frame
+        .get("connection_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     match kind {
         "ASSIST_INIT" => {
             // A guest was admitted by the relay; nothing to do until PAKE_A.
-            let version = frame.get("protocol_version").and_then(|v| v.as_u64()).unwrap_or(0);
+            let version = frame
+                .get("protocol_version")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             if version != u64::from(PROTOCOL_VERSION) {
-                let _ = send_frame(client, inner, &assist_id, json!({"kind": "PAKE_FAILED", "connection_id": connection_id})).await;
+                let _ = send_frame(
+                    client,
+                    inner,
+                    &assist_id,
+                    json!({"kind": "PAKE_FAILED", "connection_id": connection_id}),
+                )
+                .await;
             }
             true
         }
@@ -897,7 +1246,8 @@ pub(crate) async fn handle_frame(
             true
         }
         "E2EE_FRAME" => {
-            handle_guest_envelope(client, inner, port, app, &assist_id, &connection_id, frame).await;
+            handle_guest_envelope(client, inner, port, app, &assist_id, &connection_id, frame)
+                .await;
             true
         }
         "E2EE_CLOSE" => {
@@ -905,7 +1255,11 @@ pub(crate) async fn handle_frame(
             true
         }
         "SESSION_UNSHARE" | "SESSION_END" => {
-            let reason = frame.get("reason").and_then(|v| v.as_str()).unwrap_or("server_ended").to_string();
+            let reason = frame
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("server_ended")
+                .to_string();
             let _ = stop_assist(client, inner, port, app, reason, false).await;
             true
         }
@@ -932,15 +1286,33 @@ fn has_room_for(assist: &AssistHost, connection_id: &str) -> bool {
     }
 }
 
-async fn handle_pake_a(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, assist_id: &str, connection_id: &str, frame: &serde_json::Value) {
+async fn handle_pake_a(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    assist_id: &str,
+    connection_id: &str,
+    frame: &serde_json::Value,
+) {
     let failed = json!({"kind": "PAKE_FAILED", "connection_id": connection_id});
-    let version = frame.get("protocol_version").and_then(|v| v.as_u64()).unwrap_or(0);
+    let version = frame
+        .get("protocol_version")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let pa = decode_b64(frame.get("pa"));
     let outcome = {
         let Ok(mut guard) = inner.lock() else { return };
-        let Some(assist) = guard.assist.as_mut() else { return };
-        let join_closed = now_secs() >= system_time_seconds(Some(assist.join_expires_at)).unwrap_or(0) && assist.guests.is_empty();
-        if assist.locked || version != u64::from(PROTOCOL_VERSION) || join_closed || !has_room_for(assist, connection_id) {
+        let Some(assist) = guard.assist.as_mut() else {
+            return;
+        };
+        let join_closed = now_secs()
+            >= system_time_seconds(Some(assist.join_expires_at)).unwrap_or(0)
+            && assist.guests.is_empty();
+        if assist.locked
+            || version != u64::from(PROTOCOL_VERSION)
+            || join_closed
+            || !has_room_for(assist, connection_id)
+        {
             None
         } else {
             let host = assist::host_pake(&assist.w, assist_id, connection_id).ok();
@@ -952,7 +1324,10 @@ async fn handle_pake_a(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>
                             let confirm = URL_SAFE_NO_PAD.encode(keys.own_confirmation());
                             assist.pending_pake.insert(
                                 connection_id.to_string(),
-                                PendingPake { keys, started_at: SystemTime::now() },
+                                PendingPake {
+                                    keys,
+                                    started_at: SystemTime::now(),
+                                },
                             );
                             Some(json!({"kind": "PAKE_B", "connection_id": connection_id,
                                 "pb": URL_SAFE_NO_PAD.encode(share), "confirm_b": confirm}))
@@ -976,13 +1351,27 @@ async fn handle_pake_a(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>
         }
         None => {
             let _ = send_frame(client, inner, assist_id, failed).await;
-            report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "pake_failed", connection_id.to_string(), json!({}));
+            report_event(
+                client.clone(),
+                Arc::clone(inner),
+                assist_id.to_string(),
+                "pake_failed",
+                connection_id.to_string(),
+                json!({}),
+            );
             check_lock(client, inner, app, assist_id).await;
         }
     }
 }
 
-async fn handle_pake_confirm(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, assist_id: &str, connection_id: &str, frame: &serde_json::Value) {
+async fn handle_pake_confirm(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    assist_id: &str,
+    connection_id: &str,
+    frame: &serde_json::Value,
+) {
     let confirm = decode_b64(frame.get("confirm_a"));
     let admitted = {
         let Ok(mut guard) = inner.lock() else { return };
@@ -991,9 +1380,15 @@ async fn handle_pake_confirm(client: &reqwest::Client, inner: &Arc<Mutex<BridgeI
             .as_ref()
             .map(|a| guard.terminal_size(&a.local_session_id))
             .unwrap_or((80, 24));
-        let Some(assist) = guard.assist.as_mut() else { return };
-        let Some(PendingPake { keys, .. }) = assist.pending_pake.remove(connection_id) else { return };
-        let ok = confirm.as_deref().is_some_and(|c| keys.verify_peer_confirmation(c));
+        let Some(assist) = guard.assist.as_mut() else {
+            return;
+        };
+        let Some(PendingPake { keys, .. }) = assist.pending_pake.remove(connection_id) else {
+            return;
+        };
+        let ok = confirm
+            .as_deref()
+            .is_some_and(|c| keys.verify_peer_confirmation(c));
         if !ok {
             assist.failed_attempts += 1;
             None
@@ -1003,7 +1398,10 @@ async fn handle_pake_confirm(client: &reqwest::Client, inner: &Arc<Mutex<BridgeI
             let state = if assist.policy.approval_required {
                 GuestState::PendingApproval
             } else if assist.policy.control == ControlPolicy::AutoGrant
-                && !assist.guests.values().any(|g| matches!(g.state, GuestState::Controller { .. }))
+                && !assist
+                    .guests
+                    .values()
+                    .any(|g| matches!(g.state, GuestState::Controller { .. }))
             {
                 assist.fence += 1;
                 GuestState::Controller {
@@ -1023,7 +1421,9 @@ async fn handle_pake_confirm(client: &reqwest::Client, inner: &Arc<Mutex<BridgeI
                 hello_seen: false,
             };
             let state_frame = state_frame(assist, &guest, size);
-            let snapshot = guest.is_active().then(|| snapshot_frame(&assist.ring, size));
+            let snapshot = guest
+                .is_active()
+                .then(|| snapshot_frame(&assist.ring, size));
             let cipher = guest.cipher.clone();
             assist.guests.insert(connection_id.to_string(), guest);
             Some((cipher, state_frame, snapshot))
@@ -1031,16 +1431,45 @@ async fn handle_pake_confirm(client: &reqwest::Client, inner: &Arc<Mutex<BridgeI
     };
     match admitted {
         Some((cipher, state_frame, snapshot)) => {
-            let _ = send_to_guest(client, inner, assist_id, connection_id, &cipher, &state_frame).await;
+            let _ = send_to_guest(
+                client,
+                inner,
+                assist_id,
+                connection_id,
+                &cipher,
+                &state_frame,
+            )
+            .await;
             if let Some(snapshot) = snapshot {
-                let _ = send_to_guest(client, inner, assist_id, connection_id, &cipher, &snapshot).await;
+                let _ = send_to_guest(client, inner, assist_id, connection_id, &cipher, &snapshot)
+                    .await;
             }
-            report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "guest_admitted", connection_id.to_string(), json!({"client": "unknown"}));
+            report_event(
+                client.clone(),
+                Arc::clone(inner),
+                assist_id.to_string(),
+                "guest_admitted",
+                connection_id.to_string(),
+                json!({"client": "unknown"}),
+            );
             let _ = app.emit("assist-changed", ());
         }
         None => {
-            let _ = send_frame(client, inner, assist_id, json!({"kind": "PAKE_FAILED", "connection_id": connection_id})).await;
-            report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "pake_failed", connection_id.to_string(), json!({}));
+            let _ = send_frame(
+                client,
+                inner,
+                assist_id,
+                json!({"kind": "PAKE_FAILED", "connection_id": connection_id}),
+            )
+            .await;
+            report_event(
+                client.clone(),
+                Arc::clone(inner),
+                assist_id.to_string(),
+                "pake_failed",
+                connection_id.to_string(),
+                json!({}),
+            );
             check_lock(client, inner, app, assist_id).await;
         }
     }
@@ -1048,22 +1477,36 @@ async fn handle_pake_confirm(client: &reqwest::Client, inner: &Arc<Mutex<BridgeI
 
 /// Three failed guesses end the session locally and tell the server (which
 /// independently locks after the same count).
-async fn check_lock(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, assist_id: &str) {
+async fn check_lock(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    assist_id: &str,
+) {
     let lock = inner
         .lock()
         .ok()
-        .and_then(|mut g| g.assist.as_mut().map(|a| {
-            if a.failed_attempts >= MAX_FAILED_ATTEMPTS && !a.locked {
-                a.locked = true;
-                true
-            } else {
-                false
-            }
-        }))
+        .and_then(|mut g| {
+            g.assist.as_mut().map(|a| {
+                if a.failed_attempts >= MAX_FAILED_ATTEMPTS && !a.locked {
+                    a.locked = true;
+                    true
+                } else {
+                    false
+                }
+            })
+        })
         .unwrap_or(false);
     if lock {
         let _ = app.emit("assist-locked", ());
-        report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "locked", String::new(), json!({}));
+        report_event(
+            client.clone(),
+            Arc::clone(inner),
+            assist_id.to_string(),
+            "locked",
+            String::new(),
+            json!({}),
+        );
         // Leave the state in place briefly so the UI can show "locked";
         // housekeeping tears it down.
     }
@@ -1078,19 +1521,33 @@ async fn handle_guest_envelope(
     connection_id: &str,
     frame: &serde_json::Value,
 ) {
-    let cipher = inner
-        .lock()
-        .ok()
-        .and_then(|g| g.assist.as_ref().and_then(|a| a.guests.get(connection_id).map(|guest| guest.cipher.clone())));
+    let cipher = inner.lock().ok().and_then(|g| {
+        g.assist.as_ref().and_then(|a| {
+            a.guests
+                .get(connection_id)
+                .map(|guest| guest.cipher.clone())
+        })
+    });
     let Some(cipher) = cipher else { return };
     let Ok(inner_frame) = cipher.decrypt(assist_id, connection_id, DIRECTION_GUEST, frame) else {
         return;
     };
-    let kind = inner_frame.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let kind = inner_frame
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if kind != "ASSIST_HELLO" {
-        let active = inner.lock().ok()
-            .and_then(|guard| guard.assist.as_ref()
-                .and_then(|assist| assist.guests.get(connection_id).map(|guest| guest.is_active())))
+        let active = inner
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.assist.as_ref().and_then(|assist| {
+                    assist
+                        .guests
+                        .get(connection_id)
+                        .map(|guest| guest.is_active())
+                })
+            })
             .unwrap_or(false);
         if !active {
             return;
@@ -1100,8 +1557,12 @@ async fn handle_guest_envelope(
         "ASSIST_HELLO" => {
             let knock = {
                 let Ok(mut guard) = inner.lock() else { return };
-                let Some(assist) = guard.assist.as_mut() else { return };
-                let Some(guest) = assist.guests.get_mut(connection_id) else { return };
+                let Some(assist) = guard.assist.as_mut() else {
+                    return;
+                };
+                let Some(guest) = assist.guests.get_mut(connection_id) else {
+                    return;
+                };
                 guest.client = inner_frame
                     .get("client")
                     .and_then(|v| v.as_str())
@@ -1133,9 +1594,13 @@ async fn handle_guest_envelope(
         "CONTROL_REQUEST" => {
             let action = {
                 let Ok(mut guard) = inner.lock() else { return };
-                let Some(assist) = guard.assist.as_mut() else { return };
+                let Some(assist) = guard.assist.as_mut() else {
+                    return;
+                };
                 let policy = assist.policy.control;
-                let Some(guest) = assist.guests.get_mut(connection_id) else { return };
+                let Some(guest) = assist.guests.get_mut(connection_id) else {
+                    return;
+                };
                 if !guest.is_active() || policy == ControlPolicy::ViewOnly {
                     None
                 } else if policy == ControlPolicy::AutoGrant {
@@ -1159,8 +1624,19 @@ async fn handle_guest_envelope(
             };
             match action {
                 Some((true, _)) => {
-                    let expires = Some(SystemTime::now() + Duration::from_secs(DEFAULT_CONTROL_SECS));
-                    let _ = set_role(client, inner, app, connection_id, GuestState::Controller { expires_at: expires }, false).await;
+                    let expires =
+                        Some(SystemTime::now() + Duration::from_secs(DEFAULT_CONTROL_SECS));
+                    let _ = set_role(
+                        client,
+                        inner,
+                        app,
+                        connection_id,
+                        GuestState::Controller {
+                            expires_at: expires,
+                        },
+                        false,
+                    )
+                    .await;
                 }
                 Some((false, knock)) => {
                     let _ = app.emit("assist-guest-knock", knock);
@@ -1168,7 +1644,8 @@ async fn handle_guest_envelope(
                 }
                 None => {
                     let frame = json!({"kind": "CONTROL_REVOKE", "reason": "view_only"});
-                    let _ = send_to_guest(client, inner, assist_id, connection_id, &cipher, &frame).await;
+                    let _ = send_to_guest(client, inner, assist_id, connection_id, &cipher, &frame)
+                        .await;
                 }
             }
         }
@@ -1178,13 +1655,19 @@ async fn handle_guest_envelope(
         "INPUT" => {
             let validated = {
                 let Ok(mut guard) = inner.lock() else { return };
-                let Some(assist) = guard.assist.as_mut() else { return };
+                let Some(assist) = guard.assist.as_mut() else {
+                    return;
+                };
                 let fence = assist.fence;
                 let local = assist.local_session_id.clone();
                 let protocol = assist.protocol;
-                let Some(guest) = assist.guests.get_mut(connection_id) else { return };
+                let Some(guest) = assist.guests.get_mut(connection_id) else {
+                    return;
+                };
                 let live = match guest.state {
-                    GuestState::Controller { expires_at } => expires_at.is_none_or(|t| t > SystemTime::now()),
+                    GuestState::Controller { expires_at } => {
+                        expires_at.is_none_or(|t| t > SystemTime::now())
+                    }
                     _ => false,
                 };
                 if !live || inner_frame.get("fence").and_then(|v| v.as_u64()) != Some(fence) {
@@ -1195,7 +1678,18 @@ async fn handle_guest_envelope(
                         .and_then(|v| v.as_str())
                         .and_then(|hex| decode_hex(hex).ok())
                         .filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_TX_BYTES);
-                    data.map(|bytes| (local, protocol, bytes, fence, inner_frame.get("input_seq").and_then(|v| v.as_u64()).unwrap_or(0)))
+                    data.map(|bytes| {
+                        (
+                            local,
+                            protocol,
+                            bytes,
+                            fence,
+                            inner_frame
+                                .get("input_seq")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
+                        )
+                    })
                 }
             };
             let Some((local, protocol, bytes, fence, input_seq)) = validated else {
@@ -1220,10 +1714,18 @@ async fn handle_guest_envelope(
     }
 }
 
-async fn handle_guest_close(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, assist_id: &str, connection_id: &str) {
+async fn handle_guest_close(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    assist_id: &str,
+    connection_id: &str,
+) {
     let (removed, abandoned) = {
         let Ok(mut guard) = inner.lock() else { return };
-        let Some(assist) = guard.assist.as_mut() else { return };
+        let Some(assist) = guard.assist.as_mut() else {
+            return;
+        };
         // A guest that got PAKE_B and vanished without confirming almost
         // certainly saw its own confirmation check fail (wrong code) — with
         // the host sending cB first, that is the only way a guessing guest
@@ -1233,17 +1735,34 @@ async fn handle_guest_close(client: &reqwest::Client, inner: &Arc<Mutex<BridgeIn
             assist.failed_attempts += 1;
         }
         let removed = assist.guests.remove(connection_id);
-        if removed.as_ref().is_some_and(|g| matches!(g.state, GuestState::Controller { .. })) {
+        if removed
+            .as_ref()
+            .is_some_and(|g| matches!(g.state, GuestState::Controller { .. }))
+        {
             assist.fence += 1;
         }
         (removed.is_some(), abandoned)
     };
     if abandoned {
-        report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "pake_failed", connection_id.to_string(), json!({}));
+        report_event(
+            client.clone(),
+            Arc::clone(inner),
+            assist_id.to_string(),
+            "pake_failed",
+            connection_id.to_string(),
+            json!({}),
+        );
         check_lock(client, inner, app, assist_id).await;
     }
     if removed {
-        report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "guest_left", connection_id.to_string(), json!({}));
+        report_event(
+            client.clone(),
+            Arc::clone(inner),
+            assist_id.to_string(),
+            "guest_left",
+            connection_id.to_string(),
+            json!({}),
+        );
         let _ = app.emit("assist-changed", ());
     }
 }
@@ -1252,16 +1771,26 @@ async fn handle_guest_close(client: &reqwest::Client, inner: &Arc<Mutex<BridgeIn
 /// stop holding a guest slot. Counted like an abandoned handshake: the
 /// usual reason a guest never confirms is that its check of our
 /// confirmation failed, i.e. it guessed the code wrong.
-async fn expire_stalled_handshakes(client: &reqwest::Client, inner: &Arc<Mutex<BridgeInner>>, app: &ServiceContext, assist_id: &str) {
+async fn expire_stalled_handshakes(
+    client: &reqwest::Client,
+    inner: &Arc<Mutex<BridgeInner>>,
+    app: &ServiceContext,
+    assist_id: &str,
+) {
     let expired: Vec<String> = {
         let Ok(mut guard) = inner.lock() else { return };
-        let Some(assist) = guard.assist.as_mut().filter(|a| a.assist_id == assist_id) else { return };
+        let Some(assist) = guard.assist.as_mut().filter(|a| a.assist_id == assist_id) else {
+            return;
+        };
         let deadline = Duration::from_secs(PAKE_TIMEOUT_SECS);
         let now = SystemTime::now();
         let expired: Vec<String> = assist
             .pending_pake
             .iter()
-            .filter(|(_, pending)| now.duration_since(pending.started_at).is_ok_and(|age| age > deadline))
+            .filter(|(_, pending)| {
+                now.duration_since(pending.started_at)
+                    .is_ok_and(|age| age > deadline)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for connection_id in &expired {
@@ -1274,8 +1803,21 @@ async fn expire_stalled_handshakes(client: &reqwest::Client, inner: &Arc<Mutex<B
         return;
     }
     for connection_id in expired {
-        let _ = send_frame(client, inner, assist_id, json!({"kind": "PAKE_FAILED", "connection_id": connection_id})).await;
-        report_event(client.clone(), Arc::clone(inner), assist_id.to_string(), "pake_failed", connection_id, json!({}));
+        let _ = send_frame(
+            client,
+            inner,
+            assist_id,
+            json!({"kind": "PAKE_FAILED", "connection_id": connection_id}),
+        )
+        .await;
+        report_event(
+            client.clone(),
+            Arc::clone(inner),
+            assist_id.to_string(),
+            "pake_failed",
+            connection_id,
+            json!({}),
+        );
     }
     check_lock(client, inner, app, assist_id).await;
     let _ = app.emit("assist-changed", ());
@@ -1288,38 +1830,60 @@ async fn expire_stalled_handshakes(client: &reqwest::Client, inner: &Arc<Mutex<B
 fn spawn_output_pump(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, assist_id: String) {
     crate::runtime().spawn(async move {
         while let Some((ring, notify, targets, size)) = inner.lock().ok().and_then(|guard| {
-            guard.assist.as_ref().filter(|a| a.assist_id == assist_id).map(|a| {
-                (
-                    Arc::clone(&a.ring),
-                    Arc::clone(&a.output_notify),
-                    a.active_ciphers(),
-                    guard.terminal_size(&a.local_session_id),
-                )
-            })
+            guard
+                .assist
+                .as_ref()
+                .filter(|a| a.assist_id == assist_id)
+                .map(|a| {
+                    (
+                        Arc::clone(&a.ring),
+                        Arc::clone(&a.output_notify),
+                        a.active_ciphers(),
+                        guard.terminal_size(&a.local_session_id),
+                    )
+                })
         }) {
-            let next = ring
-                .lock()
-                .ok()
-                .and_then(|ring| ring.chunks.iter().find(|(seq, _)| *seq > ring.delivered_seq).cloned());
+            let next = ring.lock().ok().and_then(|ring| {
+                ring.chunks
+                    .iter()
+                    .find(|(seq, _)| *seq > ring.delivered_seq)
+                    .cloned()
+            });
             let Some((seq, bytes)) = next else {
                 notify.notified().await;
                 continue;
             };
-            let expected = ring.lock().map(|ring| ring.delivered_seq + 1).unwrap_or(seq);
+            let expected = ring
+                .lock()
+                .map(|ring| ring.delivered_seq + 1)
+                .unwrap_or(seq);
             if seq != expected {
                 let snapshot = snapshot_frame(&ring, size);
-                let snapshot_seq = snapshot.get("snapshot_seq").and_then(|v| v.as_u64()).unwrap_or(seq);
+                let snapshot_seq = snapshot
+                    .get("snapshot_seq")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(seq);
                 for (connection_id, cipher) in &targets {
-                    let _ = send_to_guest(&client, &inner, &assist_id, connection_id, cipher, &snapshot).await;
+                    let _ = send_to_guest(
+                        &client,
+                        &inner,
+                        &assist_id,
+                        connection_id,
+                        cipher,
+                        &snapshot,
+                    )
+                    .await;
                 }
                 if let Ok(mut ring) = ring.lock() {
                     ring.delivered_seq = snapshot_seq;
                 };
                 continue;
             }
-            let output = json!({"kind": "OUTPUT", "output_seq": seq, "data_hex": encode_hex(&bytes)});
+            let output =
+                json!({"kind": "OUTPUT", "output_seq": seq, "data_hex": encode_hex(&bytes)});
             for (connection_id, cipher) in &targets {
-                let _ = send_to_guest(&client, &inner, &assist_id, connection_id, cipher, &output).await;
+                let _ = send_to_guest(&client, &inner, &assist_id, connection_id, cipher, &output)
+                    .await;
             }
             if let Ok(mut ring) = ring.lock() {
                 ring.delivered_seq = ring.delivered_seq.max(seq);
@@ -1329,7 +1893,12 @@ fn spawn_output_pump(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, as
 }
 
 /// Expire pending approvals and control grants; tear down a locked session.
-fn spawn_housekeeping(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>, app: ServiceContext, assist_id: String) {
+fn spawn_housekeeping(
+    client: reqwest::Client,
+    inner: Arc<Mutex<BridgeInner>>,
+    app: ServiceContext,
+    assist_id: String,
+) {
     crate::runtime().spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(HOUSEKEEPING_SECS)).await;
@@ -1379,11 +1948,16 @@ mod tests {
     #[test]
     fn iso_deadline_parses_to_epoch_seconds() {
         assert_eq!(parse_iso_seconds("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_iso_seconds("2026-08-23T12:00:00Z"), Some(1_787_486_400));
-        assert_eq!(parse_iso_seconds("2026-08-23T12:00:00.123456Z"), Some(1_787_486_400));
+        assert_eq!(
+            parse_iso_seconds("2026-08-23T12:00:00Z"),
+            Some(1_787_486_400)
+        );
+        assert_eq!(
+            parse_iso_seconds("2026-08-23T12:00:00.123456Z"),
+            Some(1_787_486_400)
+        );
         assert_eq!(parse_iso_seconds("garbage"), None);
     }
-
 
     // ── end-to-end host handshake with a simulated guest ───────────────────
 
@@ -1401,13 +1975,22 @@ mod tests {
         async fn contains(&self, _protocol: SessionProtocol, _session_id: &str) -> bool {
             true
         }
-        fn subscribe_rx(&self, session_id: &str, mut sink: Box<dyn FnMut(&TerminalEvent) + Send>) -> SubscriptionToken {
+        fn subscribe_rx(
+            &self,
+            session_id: &str,
+            mut sink: Box<dyn FnMut(&TerminalEvent) + Send>,
+        ) -> SubscriptionToken {
             self.hub.subscribe(session_id, move |event| sink(event))
         }
         fn unsubscribe_rx(&self, subscription: &SubscriptionToken) {
             self.hub.unsubscribe(subscription);
         }
-        async fn write_tx(&self, _protocol: SessionProtocol, _session_id: &str, bytes: &[u8]) -> Result<(), String> {
+        async fn write_tx(
+            &self,
+            _protocol: SessionProtocol,
+            _session_id: &str,
+            bytes: &[u8],
+        ) -> Result<(), String> {
             self.written.lock().unwrap().push(bytes.to_vec());
             Ok(())
         }
@@ -1444,7 +2027,12 @@ mod tests {
         let w = assist::derive_w(&secret, ASSIST_ID);
         let output_notify = Arc::new(tokio::sync::Notify::new());
         let (subscription, ring) = subscribe_ring(&port, LOCAL_ID, &output_notify);
-        state.inner.lock().unwrap().terminal_sizes.insert(LOCAL_ID.into(), (120, 40));
+        state
+            .inner
+            .lock()
+            .unwrap()
+            .terminal_sizes
+            .insert(LOCAL_ID.into(), (120, 40));
         state.inner.lock().unwrap().assist = Some(AssistHost {
             assist_id: ASSIST_ID.into(),
             route_code: "BCDF".into(),
@@ -1487,7 +2075,14 @@ mod tests {
     impl Harness {
         async fn feed(&self, frame: serde_json::Value) {
             let handle = self.app.context.clone();
-            handle_frame(&self.state.client, &self.state.inner, &self.port, &handle, &frame).await;
+            handle_frame(
+                &self.state.client,
+                &self.state.inner,
+                &self.port,
+                &handle,
+                &frame,
+            )
+            .await;
         }
 
         async fn next_frame(&mut self) -> serde_json::Value {
@@ -1505,13 +2100,15 @@ mod tests {
         /// returns the guest cipher when the host accepted it.
         async fn join(&mut self, connection_id: &str, secret: &str) -> Option<PeerCipher> {
             self.feed(json!({"kind": "ASSIST_INIT", "session_id": ASSIST_ID,
-                "connection_id": connection_id, "protocol_version": 1})).await;
+                "connection_id": connection_id, "protocol_version": 1}))
+                .await;
             let w = assist::derive_w(secret, ASSIST_ID);
             let guest = assist::guest_pake(&w, ASSIST_ID, connection_id).unwrap();
             let share = *guest.share();
             self.feed(json!({"kind": "PAKE_A", "session_id": ASSIST_ID,
                 "connection_id": connection_id, "protocol_version": 1,
-                "pa": Self::b64(&share)})).await;
+                "pa": Self::b64(&share)}))
+                .await;
             let reply = self.next_frame().await;
             let frame = &reply["frame"];
             if frame["kind"] == "PAKE_FAILED" {
@@ -1519,29 +2116,47 @@ mod tests {
             }
             assert_eq!(frame["kind"], "PAKE_B");
             assert_eq!(frame["connection_id"], connection_id);
-            let pb = URL_SAFE_NO_PAD.decode(frame["pb"].as_str().unwrap()).unwrap();
+            let pb = URL_SAFE_NO_PAD
+                .decode(frame["pb"].as_str().unwrap())
+                .unwrap();
             let keys = guest.finish(&pb).unwrap();
-            let confirm_b = URL_SAFE_NO_PAD.decode(frame["confirm_b"].as_str().unwrap()).unwrap();
+            let confirm_b = URL_SAFE_NO_PAD
+                .decode(frame["confirm_b"].as_str().unwrap())
+                .unwrap();
             if !keys.verify_peer_confirmation(&confirm_b) {
                 return None;
             }
             self.feed(json!({"kind": "PAKE_CONFIRM", "session_id": ASSIST_ID,
                 "connection_id": connection_id,
-                "confirm_a": Self::b64(keys.own_confirmation())})).await;
+                "confirm_a": Self::b64(keys.own_confirmation())}))
+                .await;
             let key = assist::session_key(&keys, ASSIST_ID, connection_id);
             Some(PeerCipher::new(*key))
         }
 
-        async fn next_plain(&mut self, connection_id: &str, cipher: &PeerCipher) -> serde_json::Value {
+        async fn next_plain(
+            &mut self,
+            connection_id: &str,
+            cipher: &PeerCipher,
+        ) -> serde_json::Value {
             let envelope = self.next_frame().await;
             let frame = &envelope["frame"];
             assert_eq!(frame["kind"], "E2EE_FRAME", "got {frame}");
             assert_eq!(frame["connection_id"], connection_id);
-            cipher.decrypt(ASSIST_ID, connection_id, DIRECTION_HOST, frame).unwrap()
+            cipher
+                .decrypt(ASSIST_ID, connection_id, DIRECTION_HOST, frame)
+                .unwrap()
         }
 
-        async fn send_plain(&self, connection_id: &str, cipher: &PeerCipher, inner: serde_json::Value) {
-            let mut envelope = cipher.encrypt(ASSIST_ID, connection_id, DIRECTION_GUEST, &inner).unwrap();
+        async fn send_plain(
+            &self,
+            connection_id: &str,
+            cipher: &PeerCipher,
+            inner: serde_json::Value,
+        ) {
+            let mut envelope = cipher
+                .encrypt(ASSIST_ID, connection_id, DIRECTION_GUEST, &inner)
+                .unwrap();
             envelope["session_id"] = json!(ASSIST_ID);
             self.feed(envelope).await;
         }
@@ -1552,7 +2167,10 @@ mod tests {
         crate::runtime().block_on(async {
             let mut h = harness(ControlPolicy::AutoGrant, false);
             let secret = h.secret.clone();
-            let cipher = h.join("guest-1", &secret).await.expect("correct code is admitted");
+            let cipher = h
+                .join("guest-1", &secret)
+                .await
+                .expect("correct code is admitted");
 
             // ASSIST_STATE (auto-grant → controller) then the snapshot with the real grid.
             let state = h.next_plain("guest-1", &cipher).await;
@@ -1569,8 +2187,21 @@ mod tests {
             assert_eq!(snapshot["cols"], 120);
 
             // HELLO updates the guest label; the status view reflects it.
-            h.send_plain("guest-1", &cipher, json!({"kind": "ASSIST_HELLO", "client": "web", "display_name": "Ada"})).await;
-            let view = h.state.inner.lock().unwrap().assist.as_ref().unwrap().status_view();
+            h.send_plain(
+                "guest-1",
+                &cipher,
+                json!({"kind": "ASSIST_HELLO", "client": "web", "display_name": "Ada"}),
+            )
+            .await;
+            let view = h
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .assist
+                .as_ref()
+                .unwrap()
+                .status_view();
             assert_eq!(view.guests.len(), 1);
             assert_eq!(view.guests[0].display_name, "Ada");
             assert_eq!(view.guests[0].client, "web");
@@ -1578,14 +2209,24 @@ mod tests {
             assert_eq!(view.guests[0].fingerprint, fingerprint);
 
             // Live output reaches the guest through the pump.
-            spawn_output_pump(h.state.client.clone(), Arc::clone(&h.state.inner), ASSIST_ID.into());
-            h.hub.publish(LOCAL_ID, &TerminalEvent::Output(b"hello guest".to_vec()));
+            spawn_output_pump(
+                h.state.client.clone(),
+                Arc::clone(&h.state.inner),
+                ASSIST_ID.into(),
+            );
+            h.hub
+                .publish(LOCAL_ID, &TerminalEvent::Output(b"hello guest".to_vec()));
             let output = h.next_plain("guest-1", &cipher).await;
             assert_eq!(output["kind"], "OUTPUT");
             assert_eq!(output["data_hex"], encode_hex(b"hello guest"));
 
             // INPUT with the current fence is written to the local session and acked.
-            h.send_plain("guest-1", &cipher, json!({"kind": "INPUT", "fence": 1, "input_seq": 1, "data_hex": "6c730a"})).await;
+            h.send_plain(
+                "guest-1",
+                &cipher,
+                json!({"kind": "INPUT", "fence": 1, "input_seq": 1, "data_hex": "6c730a"}),
+            )
+            .await;
             let ack = h.next_plain("guest-1", &cipher).await;
             assert_eq!(ack["kind"], "INPUT_ACK");
             assert_eq!(ack["byte_count"], 3);
@@ -1593,24 +2234,47 @@ mod tests {
 
             // Stale fence / revoked control: dropped silently.
             let handle = h.app.context.clone();
-            set_role(&h.state.client, &h.state.inner, &handle, "guest-1", GuestState::Viewer, false).await.unwrap();
+            set_role(
+                &h.state.client,
+                &h.state.inner,
+                &handle,
+                "guest-1",
+                GuestState::Viewer,
+                false,
+            )
+            .await
+            .unwrap();
             let revoke = h.next_plain("guest-1", &cipher).await;
             assert_eq!(revoke["kind"], "CONTROL_REVOKE");
             let state = h.next_plain("guest-1", &cipher).await;
             assert_eq!(state["role"], "viewer");
-            h.send_plain("guest-1", &cipher, json!({"kind": "INPUT", "fence": 1, "input_seq": 2, "data_hex": "41"})).await;
-            h.send_plain("guest-1", &cipher, json!({"kind": "INPUT", "fence": 2, "input_seq": 3, "data_hex": "41"})).await;
+            h.send_plain(
+                "guest-1",
+                &cipher,
+                json!({"kind": "INPUT", "fence": 1, "input_seq": 2, "data_hex": "41"}),
+            )
+            .await;
+            h.send_plain(
+                "guest-1",
+                &cipher,
+                json!({"kind": "INPUT", "fence": 2, "input_seq": 3, "data_hex": "41"}),
+            )
+            .await;
             assert_eq!(h.written.lock().unwrap().len(), 1);
 
             // A viewer asking for control under auto-grant gets it back.
-            h.send_plain("guest-1", &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
+            h.send_plain("guest-1", &cipher, json!({"kind": "CONTROL_REQUEST"}))
+                .await;
             let grant = h.next_plain("guest-1", &cipher).await;
             assert_eq!(grant["kind"], "CONTROL_GRANT");
             let fence = grant["fence"].as_u64().unwrap();
             assert!(fence >= 3);
 
             // Guest leaving advances the fence and clears it from the view.
-            h.feed(json!({"kind": "E2EE_CLOSE", "session_id": ASSIST_ID, "connection_id": "guest-1"})).await;
+            h.feed(
+                json!({"kind": "E2EE_CLOSE", "session_id": ASSIST_ID, "connection_id": "guest-1"}),
+            )
+            .await;
             let guard = h.state.inner.lock().unwrap();
             let assist = guard.assist.as_ref().unwrap();
             assert!(assist.guests.is_empty());
@@ -1623,7 +2287,11 @@ mod tests {
         crate::runtime().block_on(async {
             let mut h = harness(ControlPolicy::OnRequest, false);
             let secret = h.secret.clone();
-            let wrong = if secret.starts_with('B') { "CCCCCCCC" } else { "BBBBBBBB" };
+            let wrong = if secret.starts_with('B') {
+                "CCCCCCCC"
+            } else {
+                "BBBBBBBB"
+            };
             for attempt in 1..=3 {
                 // A wrong guess fails the guest's check of cB first (the host
                 // sends its confirmation with PAKE_B); the guest then just
@@ -1631,7 +2299,10 @@ mod tests {
                 // failed attempt when the relay reports the close.
                 let cid = format!("bad-{attempt}");
                 assert!(h.join(&cid, wrong).await.is_none());
-                h.feed(json!({"kind": "E2EE_CLOSE", "session_id": ASSIST_ID, "connection_id": cid})).await;
+                h.feed(
+                    json!({"kind": "E2EE_CLOSE", "session_id": ASSIST_ID, "connection_id": cid}),
+                )
+                .await;
             }
             {
                 let guard = h.state.inner.lock().unwrap();
@@ -1643,10 +2314,27 @@ mod tests {
             // Locked: even the right code is refused at PAKE_A now, and a
             // confirmation for a connection that never got PAKE_B is ignored.
             assert!(h.join("late", &secret).await.is_none());
-            h.feed(json!({"kind": "PAKE_CONFIRM", "session_id": ASSIST_ID, "connection_id": "late",
-                "confirm_a": Harness::b64(&[0_u8; 32])})).await;
-            assert!(tokio::time::timeout(Duration::from_millis(200), h.outbound.recv()).await.is_err());
-            assert_eq!(h.state.inner.lock().unwrap().assist.as_ref().unwrap().failed_attempts, 3);
+            h.feed(
+                json!({"kind": "PAKE_CONFIRM", "session_id": ASSIST_ID, "connection_id": "late",
+                "confirm_a": Harness::b64(&[0_u8; 32])}),
+            )
+            .await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), h.outbound.recv())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                h.state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .assist
+                    .as_ref()
+                    .unwrap()
+                    .failed_attempts,
+                3
+            );
         });
     }
 
@@ -1684,39 +2372,109 @@ mod tests {
             let state = h.next_plain("guest-2", &cipher).await;
             assert_eq!(state["state"], "pending_approval");
             let handle = h.app.context.clone();
-            assert!(set_role(&h.state.client, &h.state.inner, &handle, "guest-2", GuestState::Viewer, false).await.is_err());
-            h.send_plain("guest-2", &cipher, json!({"kind": "ASSIST_HELLO", "client": "web", "display_name": "Pending"})).await;
-            h.send_plain("guest-2", &cipher, json!({"kind": "CONTROL_RELEASE"})).await;
-            h.send_plain("guest-2", &cipher, json!({"kind": "CONTROL_REQUEST"})).await;
-            h.send_plain("guest-2", &cipher, json!({"kind": "INPUT", "fence": 0, "input_seq": 1, "data_hex": "41"})).await;
+            assert!(set_role(
+                &h.state.client,
+                &h.state.inner,
+                &handle,
+                "guest-2",
+                GuestState::Viewer,
+                false
+            )
+            .await
+            .is_err());
+            h.send_plain(
+                "guest-2",
+                &cipher,
+                json!({"kind": "ASSIST_HELLO", "client": "web", "display_name": "Pending"}),
+            )
+            .await;
+            h.send_plain("guest-2", &cipher, json!({"kind": "CONTROL_RELEASE"}))
+                .await;
+            h.send_plain("guest-2", &cipher, json!({"kind": "CONTROL_REQUEST"}))
+                .await;
+            h.send_plain(
+                "guest-2",
+                &cipher,
+                json!({"kind": "INPUT", "fence": 0, "input_seq": 1, "data_hex": "41"}),
+            )
+            .await;
             {
                 let guard = h.state.inner.lock().unwrap();
                 let guest = &guard.assist.as_ref().unwrap().guests["guest-2"];
-                assert!(matches!(guest.state, GuestState::PendingApproval),
-                    "guest frames must not bypass host approval");
+                assert!(
+                    matches!(guest.state, GuestState::PendingApproval),
+                    "guest frames must not bypass host approval"
+                );
                 assert_eq!(guest.display_name, "Pending");
                 assert!(!guest.control_requested);
             }
             assert!(h.written.lock().unwrap().is_empty());
             // No snapshot and no output before approval.
-            spawn_output_pump(h.state.client.clone(), Arc::clone(&h.state.inner), ASSIST_ID.into());
-            h.hub.publish(LOCAL_ID, &TerminalEvent::Output(b"secret output".to_vec()));
-            assert!(tokio::time::timeout(Duration::from_millis(300), h.outbound.recv()).await.is_err());
+            spawn_output_pump(
+                h.state.client.clone(),
+                Arc::clone(&h.state.inner),
+                ASSIST_ID.into(),
+            );
+            h.hub
+                .publish(LOCAL_ID, &TerminalEvent::Output(b"secret output".to_vec()));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), h.outbound.recv())
+                    .await
+                    .is_err()
+            );
 
             let handle = h.app.context.clone();
-            set_role(&h.state.client, &h.state.inner, &handle, "guest-2", GuestState::Viewer, true).await.unwrap();
+            set_role(
+                &h.state.client,
+                &h.state.inner,
+                &handle,
+                "guest-2",
+                GuestState::Viewer,
+                true,
+            )
+            .await
+            .unwrap();
             let state = h.next_plain("guest-2", &cipher).await;
-            assert_eq!((state["state"].as_str(), state["role"].as_str()), (Some("active"), Some("viewer")));
+            assert_eq!(
+                (state["state"].as_str(), state["role"].as_str()),
+                (Some("active"), Some("viewer"))
+            );
             let snapshot = h.next_plain("guest-2", &cipher).await;
             assert_eq!(snapshot["kind"], "TERMINAL_SNAPSHOT");
             assert_eq!(snapshot["data_hex"], encode_hex(b"secret output"));
 
             // Denying a pending guest is only valid while pending.
-            assert!(set_role(&h.state.client, &h.state.inner, &handle, "guest-2", GuestState::Viewer, true).await.is_err());
-            deny_guest(&h.state.client, &h.state.inner, &handle, "guest-2", "kicked").await.unwrap();
+            assert!(set_role(
+                &h.state.client,
+                &h.state.inner,
+                &handle,
+                "guest-2",
+                GuestState::Viewer,
+                true
+            )
+            .await
+            .is_err());
+            deny_guest(
+                &h.state.client,
+                &h.state.inner,
+                &handle,
+                "guest-2",
+                "kicked",
+            )
+            .await
+            .unwrap();
             let denied = h.next_plain("guest-2", &cipher).await;
             assert_eq!(denied["state"], "denied");
-            assert!(h.state.inner.lock().unwrap().assist.as_ref().unwrap().guests.is_empty());
+            assert!(h
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .assist
+                .as_ref()
+                .unwrap()
+                .guests
+                .is_empty());
         });
     }
 
@@ -1730,37 +2488,57 @@ mod tests {
 
         /// First half of a join: PAKE_A only. Returns the guest's PAKE state
         /// when the host answered with PAKE_B, None on PAKE_FAILED.
-        async fn start_join(&mut self, connection_id: &str) -> Option<(crate::pake::Spake2Keys, Vec<u8>)> {
+        async fn start_join(
+            &mut self,
+            connection_id: &str,
+        ) -> Option<(crate::pake::Spake2Keys, Vec<u8>)> {
             let w = assist::derive_w(&self.secret, ASSIST_ID);
             let guest = assist::guest_pake(&w, ASSIST_ID, connection_id).unwrap();
             self.feed(json!({"kind": "PAKE_A", "session_id": ASSIST_ID,
                 "connection_id": connection_id, "protocol_version": 1,
-                "pa": Self::b64(guest.share())})).await;
+                "pa": Self::b64(guest.share())}))
+                .await;
             let reply = self.next_frame().await;
             let frame = &reply["frame"];
             assert_eq!(frame["connection_id"], connection_id);
             if frame["kind"] == "PAKE_FAILED" {
                 return None;
             }
-            let pb = URL_SAFE_NO_PAD.decode(frame["pb"].as_str().unwrap()).unwrap();
+            let pb = URL_SAFE_NO_PAD
+                .decode(frame["pb"].as_str().unwrap())
+                .unwrap();
             let keys = guest.finish(&pb).unwrap();
-            let confirm_b = URL_SAFE_NO_PAD.decode(frame["confirm_b"].as_str().unwrap()).unwrap();
+            let confirm_b = URL_SAFE_NO_PAD
+                .decode(frame["confirm_b"].as_str().unwrap())
+                .unwrap();
             Some((keys, confirm_b))
         }
 
         async fn finish_join(&mut self, connection_id: &str, keys: &crate::pake::Spake2Keys) {
             self.feed(json!({"kind": "PAKE_CONFIRM", "session_id": ASSIST_ID,
                 "connection_id": connection_id,
-                "confirm_a": Self::b64(keys.own_confirmation())})).await;
+                "confirm_a": Self::b64(keys.own_confirmation())}))
+                .await;
         }
 
         /// Discard frames already queued for guests (state, snapshot…).
         async fn drain(&mut self) {
-            while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(100), self.outbound.recv()).await {}
+            while let Ok(Some(_)) =
+                tokio::time::timeout(Duration::from_millis(100), self.outbound.recv()).await
+            {
+            }
         }
 
         fn guest_count(&self) -> usize {
-            self.state.inner.lock().unwrap().assist.as_ref().unwrap().guests.len()
+            self.state
+                .inner
+                .lock()
+                .unwrap()
+                .assist
+                .as_ref()
+                .unwrap()
+                .guests
+                .len()
         }
     }
 
@@ -1770,8 +2548,14 @@ mod tests {
             let mut h = harness(ControlPolicy::OnRequest, false);
             h.set_capacity(true, 1);
             // Two guests race: both send PAKE_A before either confirms.
-            let (first, _) = h.start_join("racer-1").await.expect("first guest gets PAKE_B");
-            assert!(h.start_join("racer-2").await.is_none(), "single-use share admitted a second handshake");
+            let (first, _) = h
+                .start_join("racer-1")
+                .await
+                .expect("first guest gets PAKE_B");
+            assert!(
+                h.start_join("racer-2").await.is_none(),
+                "single-use share admitted a second handshake"
+            );
             h.finish_join("racer-1", &first).await;
             assert_eq!(h.guest_count(), 1);
         });
@@ -1784,13 +2568,17 @@ mod tests {
             h.set_capacity(false, 2);
             let (a, _) = h.start_join("g-a").await.unwrap();
             let (b, _) = h.start_join("g-b").await.unwrap();
-            assert!(h.start_join("g-c").await.is_none(), "third concurrent handshake exceeded max_guests");
+            assert!(
+                h.start_join("g-c").await.is_none(),
+                "third concurrent handshake exceeded max_guests"
+            );
             h.finish_join("g-a", &a).await;
             h.finish_join("g-b", &b).await;
             assert_eq!(h.guest_count(), 2);
             h.drain().await;
             // A slot freed by a guest leaving is available again.
-            h.feed(json!({"kind": "E2EE_CLOSE", "session_id": ASSIST_ID, "connection_id": "g-a"})).await;
+            h.feed(json!({"kind": "E2EE_CLOSE", "session_id": ASSIST_ID, "connection_id": "g-a"}))
+                .await;
             assert!(h.start_join("g-d").await.is_some());
         });
     }
@@ -1804,7 +2592,13 @@ mod tests {
             // Age the handshake past its deadline and run housekeeping.
             {
                 let mut guard = h.state.inner.lock().unwrap();
-                let pending = guard.assist.as_mut().unwrap().pending_pake.get_mut("staller").unwrap();
+                let pending = guard
+                    .assist
+                    .as_mut()
+                    .unwrap()
+                    .pending_pake
+                    .get_mut("staller")
+                    .unwrap();
                 pending.started_at -= Duration::from_secs(PAKE_TIMEOUT_SECS + 1);
             }
             let handle = h.app.context.clone();
@@ -1849,19 +2643,31 @@ mod tests {
                 {
                     let mut count = deletes_seen.lock().unwrap();
                     *count += 1;
-                    if *count == 1 { 503 } else { 200 }
+                    if *count == 1 {
+                        503
+                    } else {
+                        200
+                    }
                 } else {
                     404
                 };
-                let _ = request.respond(tiny_http::Response::from_string("{}").with_status_code(status));
+                let _ = request
+                    .respond(tiny_http::Response::from_string("{}").with_status_code(status));
             }
         });
         crate::runtime().block_on(async {
             let h = harness_at(ControlPolicy::OnRequest, false, &base_url);
             let handle = h.app.context.clone();
-            let error = stop_assist(&h.state.client, &h.state.inner, &h.port, &handle, "host_ended".into(), true)
-                .await
-                .expect_err("the failed DELETE is reported");
+            let error = stop_assist(
+                &h.state.client,
+                &h.state.inner,
+                &h.port,
+                &handle,
+                "host_ended".into(),
+                true,
+            )
+            .await
+            .expect_err("the failed DELETE is reported");
             assert!(error.contains("retrying"), "{error}");
             // Locally the share is over at once: no output, no guests.
             assert!(h.state.inner.lock().unwrap().assist.is_none());
@@ -1872,7 +2678,11 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            assert_eq!(*deletes.lock().unwrap(), 2, "the server end was not retried");
+            assert_eq!(
+                *deletes.lock().unwrap(),
+                2,
+                "the server end was not retried"
+            );
         });
     }
 
@@ -1888,34 +2698,78 @@ mod tests {
             for mut request in server.incoming_requests() {
                 let mut body = String::new();
                 let _ = std::io::Read::read_to_string(&mut request.as_reader(), &mut body);
-                seen_by_server.lock().unwrap().push((request.url().to_string(), body.clone()));
+                seen_by_server
+                    .lock()
+                    .unwrap()
+                    .push((request.url().to_string(), body.clone()));
                 let payload: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                let response = if request.url().ends_with("/assist/sessions/assist-test-1/extend") {
+                let response = if request
+                    .url()
+                    .ends_with("/assist/sessions/assist-test-1/extend")
+                {
                     let seconds = payload["seconds"].as_u64().unwrap_or(0);
-                    tiny_http::Response::from_string(json!({"assist_id": ASSIST_ID, "max_duration_seconds": 5 + seconds}).to_string()).with_status_code(200)
+                    tiny_http::Response::from_string(
+                        json!({"assist_id": ASSIST_ID, "max_duration_seconds": 5 + seconds})
+                            .to_string(),
+                    )
+                    .with_status_code(200)
                 } else {
                     tiny_http::Response::from_string("{}").with_status_code(404)
                 };
-                let _ = request.respond(response.with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap()));
+                let _ = request.respond(
+                    response.with_header(
+                        tiny_http::Header::from_bytes(
+                            &b"Content-Type"[..],
+                            &b"application/json"[..],
+                        )
+                        .unwrap(),
+                    ),
+                );
             }
         });
         crate::runtime().block_on(async {
             let h = harness_at(ControlPolicy::OnRequest, false, &base_url);
-            let before = h.state.inner.lock().unwrap().assist.as_ref().unwrap().status_view();
-            assert_eq!(before.expires_at, before.created_at + DEFAULT_MAX_DURATION_SECS);
+            let before = h
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .assist
+                .as_ref()
+                .unwrap()
+                .status_view();
+            assert_eq!(
+                before.expires_at,
+                before.created_at + DEFAULT_MAX_DURATION_SECS
+            );
             let handle = h.app.context.clone();
-            let deadline = extend_assist(&h.state.client, &h.state.inner, &handle, 3600).await.expect("extend succeeds");
-            let after = h.state.inner.lock().unwrap().assist.as_ref().unwrap().status_view();
+            let deadline = extend_assist(&h.state.client, &h.state.inner, &handle, 3600)
+                .await
+                .expect("extend succeeds");
+            let after = h
+                .state
+                .inner
+                .lock()
+                .unwrap()
+                .assist
+                .as_ref()
+                .unwrap()
+                .status_view();
             assert_eq!(deadline, after.expires_at);
             assert_eq!(after.expires_at, after.created_at + 5 + 3600);
             {
                 let seen = seen.lock().unwrap();
                 assert_eq!(seen.len(), 1);
                 assert!(seen[0].0.ends_with("/extend"), "{}", seen[0].0);
-                assert_eq!(serde_json::from_str::<serde_json::Value>(&seen[0].1).unwrap()["seconds"], 3600);
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&seen[0].1).unwrap()["seconds"],
+                    3600
+                );
             }
             // Out-of-range requests are clamped, never rejected locally.
-            let deadline = extend_assist(&h.state.client, &h.state.inner, &handle, 10).await.expect("clamped extend");
+            let deadline = extend_assist(&h.state.client, &h.state.inner, &handle, 10)
+                .await
+                .expect("clamped extend");
             assert_eq!(deadline, after.created_at + 5 + 60);
         });
     }

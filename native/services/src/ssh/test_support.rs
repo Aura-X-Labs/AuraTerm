@@ -31,7 +31,9 @@ where
         ..Default::default()
     });
     let task = tokio::spawn(async move {
-        let Ok((stream, _)) = listener.accept().await else { return };
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
         if let Ok(session) = server::run_stream(config, stream, handler).await {
             let _ = session.await;
         }

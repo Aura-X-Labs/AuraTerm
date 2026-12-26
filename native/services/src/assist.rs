@@ -7,7 +7,6 @@
 //! 8-character *secret* segment generated on the host that is never sent
 //! anywhere — both sides prove knowledge of it to each other with SPAKE2.
 
-
 use crate::pake::{reduce_wide, Role, Spake2, Spake2Keys};
 use pbkdf2::pbkdf2_hmac_array;
 use rand::Rng;
@@ -81,7 +80,8 @@ pub fn parse_code(input: &str) -> Result<AssistCode, String> {
 /// per-session salt, reduced modulo the P-256 group order.
 pub fn derive_w(secret: &str, assist_id: &str) -> Zeroizing<[u8; 32]> {
     let salt = format!("{PBKDF2_SALT_PREFIX}{assist_id}");
-    let wide: [u8; 64] = pbkdf2_hmac_array::<Sha256, 64>(secret.as_bytes(), salt.as_bytes(), PBKDF2_ROUNDS);
+    let wide: [u8; 64] =
+        pbkdf2_hmac_array::<Sha256, 64>(secret.as_bytes(), salt.as_bytes(), PBKDF2_ROUNDS);
     let wide = Zeroizing::new(wide);
     reduce_wide(&wide)
 }
@@ -96,14 +96,24 @@ pub fn host_identity(assist_id: &str, connection_id: &str) -> Vec<u8> {
 
 /// Start the host (role B) side of the handshake for one guest connection.
 pub fn host_pake(w: &[u8; 32], assist_id: &str, connection_id: &str) -> Result<Spake2, String> {
-    Spake2::new(Role::B, w, &guest_identity(assist_id, connection_id), &host_identity(assist_id, connection_id))
-        .map_err(|e| e.to_string())
+    Spake2::new(
+        Role::B,
+        w,
+        &guest_identity(assist_id, connection_id),
+        &host_identity(assist_id, connection_id),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Start the guest (role A) side of the handshake.
 pub fn guest_pake(w: &[u8; 32], assist_id: &str, connection_id: &str) -> Result<Spake2, String> {
-    Spake2::new(Role::A, w, &guest_identity(assist_id, connection_id), &host_identity(assist_id, connection_id))
-        .map_err(|e| e.to_string())
+    Spake2::new(
+        Role::A,
+        w,
+        &guest_identity(assist_id, connection_id),
+        &host_identity(assist_id, connection_id),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// AES-256-GCM key for the E2EE envelope on this connection.
@@ -142,7 +152,10 @@ mod tests {
         assert_eq!(code.secret.as_str(), "GHJKLMNP");
         assert_eq!(code.formatted(), "BCDF-GHJK-LMNP");
         assert_eq!(parse_code(" bcdfghjklmnp ").unwrap().route, "BCDF");
-        assert_eq!(parse_code("BCDF GHJK LMNP").unwrap().formatted(), "BCDF-GHJK-LMNP");
+        assert_eq!(
+            parse_code("BCDF GHJK LMNP").unwrap().formatted(),
+            "BCDF-GHJK-LMNP"
+        );
         assert!(parse_code("BCDF-GHJK-LMN").is_err());
         assert!(parse_code("BCDF-GHJK-LMNO").is_err()); // O is not in the alphabet
         assert!(parse_code("BCDF-GHJK-LMN1").is_err());
@@ -167,8 +180,14 @@ mod tests {
 
         let w = derive_w(&code.secret, &assist_id);
         assert_eq!(w.to_vec(), hex(&field("w")));
-        assert_eq!(guest_identity(&assist_id, &connection_id), field("identity_a").into_bytes());
-        assert_eq!(host_identity(&assist_id, &connection_id), field("identity_b").into_bytes());
+        assert_eq!(
+            guest_identity(&assist_id, &connection_id),
+            field("identity_a").into_bytes()
+        );
+        assert_eq!(
+            host_identity(&assist_id, &connection_id),
+            field("identity_b").into_bytes()
+        );
 
         let guest = Spake2::with_scalar(
             Role::A,
@@ -193,8 +212,14 @@ mod tests {
         let guest_keys = guest.finish(&pb).unwrap();
         let host_keys = host.finish(&pa).unwrap();
         assert_eq!(guest_keys.transcript().to_vec(), hex(&field("tt")));
-        assert_eq!(guest_keys.own_confirmation().to_vec(), hex(&field("confirm_a")));
-        assert_eq!(host_keys.own_confirmation().to_vec(), hex(&field("confirm_b")));
+        assert_eq!(
+            guest_keys.own_confirmation().to_vec(),
+            hex(&field("confirm_a"))
+        );
+        assert_eq!(
+            host_keys.own_confirmation().to_vec(),
+            hex(&field("confirm_b"))
+        );
         assert!(host_keys.verify_peer_confirmation(guest_keys.own_confirmation()));
         assert!(guest_keys.verify_peer_confirmation(host_keys.own_confirmation()));
         assert_eq!(

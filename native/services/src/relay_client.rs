@@ -18,13 +18,13 @@ use crate::cloud_bridge::{
 use crate::e2ee::{sas_fingerprint, PeerCipher, DIRECTION_AGENT, DIRECTION_BROWSER};
 use crate::relay_provider::SAS_LABEL;
 use crate::remote_tab::{self, FrameClass, RemoteTabs, TabProtocol, TabStateEvent};
+use crate::{ServiceContext, State};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hkdf::Hkdf;
 use p256::{ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint, PublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
-use crate::{ServiceContext, State};
 
 fn classify_relay_frame(kind: &str) -> FrameClass {
     match kind {
@@ -145,7 +145,9 @@ async fn api_error(response: reqwest::Response) -> String {
         _ => format!(
             "AuraXLab refused the request ({}): {}",
             status,
-            body.get("message").and_then(|v| v.as_str()).unwrap_or("unknown error")
+            body.get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown error")
         ),
     }
 }
@@ -153,11 +155,16 @@ async fn api_error(response: reqwest::Response) -> String {
 /// List the account's other devices (label, presence, policy, attachable
 /// shared sessions), authenticated with this device's credential.
 #[crate::command]
-pub async fn relay_list_devices(state: State<'_, CloudBridgeState>) -> Result<Vec<RelayDeviceEntry>, String> {
+pub async fn relay_list_devices(
+    state: State<'_, CloudBridgeState>,
+) -> Result<Vec<RelayDeviceEntry>, String> {
     let device = enrolled_device(state.inner())?;
     let response = state
         .client
-        .get(format!("{}/api/v1/auraterm/console/relay/devices", device.base_url))
+        .get(format!(
+            "{}/api/v1/auraterm/console/relay/devices",
+            device.base_url
+        ))
         .header("Authorization", format!("Bearer {}", device.credential))
         .send()
         .await
@@ -182,7 +189,13 @@ pub async fn relay_connect(
 ) -> Result<RelayJoinView, String> {
     let device = enrolled_device(bridge.inner())?;
     connect_session(
-        &app, &bridge.client, state.inner(), &device, id, device_id, session_id,
+        &app,
+        &bridge.client,
+        state.inner(),
+        &device,
+        id,
+        device_id,
+        session_id,
         want_control.unwrap_or(false),
     )
     .await
@@ -215,11 +228,15 @@ pub(crate) async fn attach_once(
     // ── our half of the E2EE handshake, minted before the grant so the
     // ticket binds to exactly this key ────────────────────────────────────
     let own_secret = EphemeralSecret::random(&mut rand::rngs::OsRng);
-    let own_public = URL_SAFE_NO_PAD.encode(own_secret.public_key().to_encoded_point(false).as_bytes());
+    let own_public =
+        URL_SAFE_NO_PAD.encode(own_secret.public_key().to_encoded_point(false).as_bytes());
 
     // ── challenge + identity-signed grant request ─────────────────────────
     let response = http
-        .post(format!("{}/api/v1/auraterm/console/connect-challenge", device.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/connect-challenge",
+            device.base_url
+        ))
         .header("Authorization", &bearer)
         .json(&json!({}))
         .send()
@@ -242,7 +259,10 @@ pub(crate) async fn attach_once(
     // device. Binding it here would buy nothing and break old proofs.
     let proof = ed25519_sign_b64(&device.identity_key, &context)?;
     let response = http
-        .post(format!("{}/api/v1/auraterm/console/relay/grants", device.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/relay/grants",
+            device.base_url
+        ))
         .header("Authorization", &bearer)
         .json(&json!({
             "target_device_id": target_device_id, "mode": "attach",
@@ -269,7 +289,9 @@ pub(crate) async fn attach_once(
         let frame = remote_tab::recv_text(&mut stream).await?;
         match frame.get("kind").and_then(|v| v.as_str()) {
             Some("E2EE_READY") => break frame,
-            Some("SESSION_END") => return Err("The shared session ended before the handshake.".into()),
+            Some("SESSION_END") => {
+                return Err("The shared session ended before the handshake.".into())
+            }
             _ => continue,
         }
     };
@@ -299,12 +321,15 @@ pub(crate) async fn attach_once(
     }
 
     // ── shared-secret derivation, mirroring the provider exactly ──────────
-    let cipher = derive_browser_cipher(&grant.session_id, &connection_id, own_secret, &agent_public)?;
+    let cipher =
+        derive_browser_cipher(&grant.session_id, &connection_id, own_secret, &agent_public)?;
     let fingerprint = sas_fingerprint(&cipher.key, SAS_LABEL);
 
     // ── hand the keyed connection to the shared remote-tab plumbing ───────
     // Refused when the user closed the tab while this attach was in flight.
-    state.tabs.insert(&id, &grant.session_id, &connection_id, cipher, outbound)?;
+    state
+        .tabs
+        .insert(&id, &grant.session_id, &connection_id, cipher, outbound)?;
     state.tabs.emit_state(
         app,
         TabStateEvent {
@@ -416,7 +441,9 @@ fn spawn_reconnect_watch(
     end_rx: tokio::sync::oneshot::Receiver<remote_tab::TabEnd>,
 ) {
     crate::runtime().spawn(async move {
-        let Ok(mut last_end) = end_rx.await else { return };
+        let Ok(mut last_end) = end_rx.await else {
+            return;
+        };
         let mut attempts: u32 = 0;
         loop {
             if last_end.deliberate {
@@ -452,8 +479,8 @@ fn spawn_reconnect_watch(
                     reason: Some("reconnecting".into()),
                 },
             );
-            let backoff = (RECONNECT_BACKOFF_BASE_MS * 2_u64.pow(attempts - 1))
-                .min(RECONNECT_BACKOFF_MAX_MS);
+            let backoff =
+                (RECONNECT_BACKOFF_BASE_MS * 2_u64.pow(attempts - 1)).min(RECONNECT_BACKOFF_MAX_MS);
             tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
             if state.tabs.is_closed(&id) {
                 break;
@@ -502,7 +529,8 @@ pub(crate) fn derive_browser_cipher(
     let agent_bytes = URL_SAFE_NO_PAD
         .decode(agent_public_b64)
         .map_err(|_| "invalid agent E2EE public key".to_string())?;
-    let agent = PublicKey::from_sec1_bytes(&agent_bytes).map_err(|_| "invalid agent E2EE public key".to_string())?;
+    let agent = PublicKey::from_sec1_bytes(&agent_bytes)
+        .map_err(|_| "invalid agent E2EE public key".to_string())?;
     let shared = own_secret.diffie_hellman(&agent);
     let mut key = [0_u8; 32];
     let info = format!("auraxlab-console|e2ee-v1|{session_id}|{connection_id}");
@@ -515,20 +543,38 @@ pub(crate) fn derive_browser_cipher(
 /// Keystrokes from a relay tab; dropped locally unless the provider granted
 /// control and announced a fence (`RemoteTabs::write_input`).
 #[crate::command]
-pub async fn write_relay_input(state: State<'_, RelayClientState>, id: String, data: String) -> Result<(), String> {
+pub async fn write_relay_input(
+    state: State<'_, RelayClientState>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
     state.inner().tabs.write_input(&id, &data).await
 }
 
 #[crate::command]
-pub async fn relay_request_control(state: State<'_, RelayClientState>, id: String) -> Result<(), String> {
-    state.inner().tabs.send(&id, json!({"kind": "CONTROL_REQUEST"})).await
+pub async fn relay_request_control(
+    state: State<'_, RelayClientState>,
+    id: String,
+) -> Result<(), String> {
+    state
+        .inner()
+        .tabs
+        .send(&id, json!({"kind": "CONTROL_REQUEST"}))
+        .await
 }
 
 #[crate::command]
-pub async fn relay_release_control(state: State<'_, RelayClientState>, id: String) -> Result<(), String> {
+pub async fn relay_release_control(
+    state: State<'_, RelayClientState>,
+    id: String,
+) -> Result<(), String> {
     // Stop sending immediately; the provider confirms with CONTROL_REVOKE.
     state.inner().tabs.set_role(&id, "viewer");
-    state.inner().tabs.send(&id, json!({"kind": "CONTROL_RELEASE"})).await
+    state
+        .inner()
+        .tabs
+        .send(&id, json!({"kind": "CONTROL_RELEASE"}))
+        .await
 }
 
 #[derive(Deserialize)]
@@ -565,7 +611,10 @@ pub async fn relay_open(
     let bearer = format!("Bearer {}", device.credential);
 
     let response = http
-        .post(format!("{}/api/v1/auraterm/console/connect-challenge", device.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/connect-challenge",
+            device.base_url
+        ))
         .header("Authorization", &bearer)
         .json(&json!({}))
         .send()
@@ -587,7 +636,10 @@ pub async fn relay_open(
     );
     let proof = ed25519_sign_b64(&device.identity_key, &context)?;
     let response = http
-        .post(format!("{}/api/v1/auraterm/console/relay/opens", device.base_url))
+        .post(format!(
+            "{}/api/v1/auraterm/console/relay/opens",
+            device.base_url
+        ))
         .header("Authorization", &bearer)
         .json(&json!({
             "target_device_id": device_id, "open_kind": kind,
@@ -676,13 +728,22 @@ mod tests {
         async fn contains(&self, _protocol: SessionProtocol, _session_id: &str) -> bool {
             true
         }
-        fn subscribe_rx(&self, session_id: &str, mut sink: Box<dyn FnMut(&TerminalEvent) + Send>) -> SubscriptionToken {
+        fn subscribe_rx(
+            &self,
+            session_id: &str,
+            mut sink: Box<dyn FnMut(&TerminalEvent) + Send>,
+        ) -> SubscriptionToken {
             self.hub.subscribe(session_id, move |event| sink(event))
         }
         fn unsubscribe_rx(&self, subscription: &SubscriptionToken) {
             self.hub.unsubscribe(subscription);
         }
-        async fn write_tx(&self, _protocol: SessionProtocol, _session_id: &str, _bytes: &[u8]) -> Result<(), String> {
+        async fn write_tx(
+            &self,
+            _protocol: SessionProtocol,
+            _session_id: &str,
+            _bytes: &[u8],
+        ) -> Result<(), String> {
             Ok(())
         }
     }
@@ -694,12 +755,20 @@ mod tests {
 
     fn provider_identity_public() -> String {
         use ed25519_dalek::SigningKey;
-        URL_SAFE_NO_PAD.encode(SigningKey::from_bytes(&PROVIDER_SEED).verifying_key().to_bytes())
+        URL_SAFE_NO_PAD.encode(
+            SigningKey::from_bytes(&PROVIDER_SEED)
+                .verifying_key()
+                .to_bytes(),
+        )
     }
 
     /// Minimal AuraXLab: answers connect-challenge and relay/grants,
     /// capturing the consumer's E2EE public key for the fake provider.
-    fn fake_auraxlab(relay_url: String, identity_public: String, captured_key: Arc<Mutex<Option<String>>>) -> String {
+    fn fake_auraxlab(
+        relay_url: String,
+        identity_public: String,
+        captured_key: Arc<Mutex<Option<String>>>,
+    ) -> String {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", server.server_addr().to_ip().unwrap());
         std::thread::spawn(move || {
@@ -718,21 +787,30 @@ mod tests {
                         assert!(payload["proof"].as_str().is_some_and(|p| !p.is_empty()));
                         *captured_key.lock().unwrap() =
                             payload["e2ee_public_key"].as_str().map(str::to_string);
-                        (201, json!({
-                            "session_id": SESSION_ID, "ticket": "tick-relay",
-                            "relay_url": relay_url, "role": "relay_viewer",
-                            "expires_at": "2026-01-01T00:00:00Z",
-                            "provider_device_id": PROVIDER_DEVICE,
-                            "provider_label": "Office desktop",
-                            "provider_identity_public_key": identity_public,
-                        }))
+                        (
+                            201,
+                            json!({
+                                "session_id": SESSION_ID, "ticket": "tick-relay",
+                                "relay_url": relay_url, "role": "relay_viewer",
+                                "expires_at": "2026-01-01T00:00:00Z",
+                                "provider_device_id": PROVIDER_DEVICE,
+                                "provider_label": "Office desktop",
+                                "provider_identity_public_key": identity_public,
+                            }),
+                        )
                     }
                     other => panic!("unexpected request: {other}"),
                 };
                 let _ = request.respond(
                     tiny_http::Response::from_string(response.to_string())
                         .with_status_code(status)
-                        .with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap()),
+                        .with_header(
+                            tiny_http::Header::from_bytes(
+                                &b"Content-Type"[..],
+                                &b"application/json"[..],
+                            )
+                            .unwrap(),
+                        ),
                 );
             }
         });
@@ -840,13 +918,20 @@ mod tests {
         crate::runtime().block_on(async {
             let captured = Arc::new(Mutex::new(None));
             let relay_url = fake_relay_provider(Arc::clone(&captured)).await;
-            let origin = fake_auraxlab(relay_url, provider_identity_public(), Arc::clone(&captured));
+            let origin =
+                fake_auraxlab(relay_url, provider_identity_public(), Arc::clone(&captured));
             let app = crate::testsupport::Fixture::new();
             let state = RelayClientState::default();
             let device = test_device(&origin);
             let joined = connect_session(
-                &app.context, &reqwest::Client::new(), &state, &device,
-                "tab-relay".into(), PROVIDER_DEVICE.into(), SESSION_ID.into(), false,
+                &app.context,
+                &reqwest::Client::new(),
+                &state,
+                &device,
+                "tab-relay".into(),
+                PROVIDER_DEVICE.into(),
+                SESSION_ID.into(),
+                false,
             )
             .await
             .expect("attach succeeds");
@@ -854,7 +939,7 @@ mod tests {
             assert_eq!(joined.connection_id, CONNECTION_ID);
             assert_eq!(joined.provider_label, "Office desktop");
             assert_eq!(joined.fingerprint.len(), 9); // XXXX-XXXX
-            // The kick ends the tab; the registry empties itself.
+                                                     // The kick ends the tab; the registry empties itself.
             wait_for(|| state.tabs.is_empty(), "RELAY_CLOSE teardown").await;
         });
     }
@@ -864,14 +949,27 @@ mod tests {
         crate::runtime().block_on(async {
             let captured = Arc::new(Mutex::new(None));
             let accepted = Arc::new(AtomicUsize::new(0));
-            let relay_url = fake_relay_provider_with(Arc::clone(&captured), false, false, Arc::clone(&accepted)).await;
-            let origin = fake_auraxlab(relay_url, provider_identity_public(), Arc::clone(&captured));
+            let relay_url = fake_relay_provider_with(
+                Arc::clone(&captured),
+                false,
+                false,
+                Arc::clone(&accepted),
+            )
+            .await;
+            let origin =
+                fake_auraxlab(relay_url, provider_identity_public(), Arc::clone(&captured));
             let app = crate::testsupport::Fixture::new();
             let state = app.context.state::<RelayClientState>();
             let device = test_device(&origin);
             connect_session(
-                &app.context, &reqwest::Client::new(), state.inner(), &device,
-                "tab-closed".into(), PROVIDER_DEVICE.into(), SESSION_ID.into(), false,
+                &app.context,
+                &reqwest::Client::new(),
+                state.inner(),
+                &device,
+                "tab-closed".into(),
+                PROVIDER_DEVICE.into(),
+                SESSION_ID.into(),
+                false,
             )
             .await
             .expect("attach succeeds");
@@ -880,10 +978,18 @@ mod tests {
             // Longer than the first reconnect backoff: a revived tab would
             // have opened a second relay connection by now.
             tokio::time::sleep(Duration::from_millis(RECONNECT_BACKOFF_BASE_MS + 1200)).await;
-            assert_eq!(accepted.load(Ordering::SeqCst), 1, "closed tab was reconnected");
+            assert_eq!(
+                accepted.load(Ordering::SeqCst),
+                1,
+                "closed tab was reconnected"
+            );
             assert!(!state.tabs.contains("tab-closed"));
             // The watch finished the ending, which settles the closed mark.
-            wait_for(|| !state.tabs.is_closed("tab-closed"), "closed mark cleared").await;
+            wait_for(
+                || !state.tabs.is_closed("tab-closed"),
+                "closed mark cleared",
+            )
+            .await;
         });
     }
 
@@ -892,19 +998,36 @@ mod tests {
         crate::runtime().block_on(async {
             let captured = Arc::new(Mutex::new(None));
             let accepted = Arc::new(AtomicUsize::new(0));
-            let relay_url = fake_relay_provider_with(Arc::clone(&captured), false, true, Arc::clone(&accepted)).await;
-            let origin = fake_auraxlab(relay_url, provider_identity_public(), Arc::clone(&captured));
+            let relay_url =
+                fake_relay_provider_with(Arc::clone(&captured), false, true, Arc::clone(&accepted))
+                    .await;
+            let origin =
+                fake_auraxlab(relay_url, provider_identity_public(), Arc::clone(&captured));
             let app = crate::testsupport::Fixture::new();
             let state = app.context.state::<RelayClientState>();
             let device = test_device(&origin);
             connect_session(
-                &app.context, &reqwest::Client::new(), state.inner(), &device,
-                "tab-flaky".into(), PROVIDER_DEVICE.into(), SESSION_ID.into(), false,
+                &app.context,
+                &reqwest::Client::new(),
+                state.inner(),
+                &device,
+                "tab-flaky".into(),
+                PROVIDER_DEVICE.into(),
+                SESSION_ID.into(),
+                false,
             )
             .await
             .expect("attach succeeds");
-            wait_for(|| accepted.load(Ordering::SeqCst) == 2, "reconnect after a drop").await;
-            wait_for(|| state.tabs.contains("tab-flaky"), "tab back in the registry").await;
+            wait_for(
+                || accepted.load(Ordering::SeqCst) == 2,
+                "reconnect after a drop",
+            )
+            .await;
+            wait_for(
+                || state.tabs.contains("tab-flaky"),
+                "tab back in the registry",
+            )
+            .await;
             state.tabs.close("tab-flaky").unwrap();
         });
     }
@@ -923,15 +1046,23 @@ mod tests {
             // The grant response names a different identity key than the
             // one that signs E2EE_READY: the consumer must walk away.
             let wrong_identity = URL_SAFE_NO_PAD.encode(
-                ed25519_dalek::SigningKey::from_bytes(&[8_u8; 32]).verifying_key().to_bytes(),
+                ed25519_dalek::SigningKey::from_bytes(&[8_u8; 32])
+                    .verifying_key()
+                    .to_bytes(),
             );
             let origin = fake_auraxlab(relay_url, wrong_identity, Arc::clone(&captured));
             let app = crate::testsupport::Fixture::new();
             let state = RelayClientState::default();
             let device = test_device(&origin);
             let error = connect_session(
-                &app.context, &reqwest::Client::new(), &state, &device,
-                "tab-bad".into(), PROVIDER_DEVICE.into(), SESSION_ID.into(), false,
+                &app.context,
+                &reqwest::Client::new(),
+                &state,
+                &device,
+                "tab-bad".into(),
+                PROVIDER_DEVICE.into(),
+                SESSION_ID.into(),
+                false,
             )
             .await
             .expect_err("identity mismatch must refuse the connection");
@@ -945,9 +1076,12 @@ mod tests {
     #[test]
     fn browser_and_agent_derivations_agree() {
         let own_secret = EphemeralSecret::random(&mut rand::rngs::OsRng);
-        let own_public = URL_SAFE_NO_PAD.encode(own_secret.public_key().to_encoded_point(false).as_bytes());
-        let (agent_cipher, agent_public) = derive_peer_cipher("session-1", "connection-1", &own_public).unwrap();
-        let browser_cipher = derive_browser_cipher("session-1", "connection-1", own_secret, &agent_public).unwrap();
+        let own_public =
+            URL_SAFE_NO_PAD.encode(own_secret.public_key().to_encoded_point(false).as_bytes());
+        let (agent_cipher, agent_public) =
+            derive_peer_cipher("session-1", "connection-1", &own_public).unwrap();
+        let browser_cipher =
+            derive_browser_cipher("session-1", "connection-1", own_secret, &agent_public).unwrap();
         assert_eq!(agent_cipher.key, browser_cipher.key);
         assert_eq!(
             sas_fingerprint(&agent_cipher.key, SAS_LABEL),
@@ -955,8 +1089,12 @@ mod tests {
         );
         // A frame the provider encrypts decrypts on the consumer side.
         let frame = json!({"kind": "RELAY_STATE", "state": "active"});
-        let envelope = agent_cipher.encrypt("session-1", "connection-1", DIRECTION_AGENT, &frame).unwrap();
-        let inner = browser_cipher.decrypt("session-1", "connection-1", DIRECTION_AGENT, &envelope).unwrap();
+        let envelope = agent_cipher
+            .encrypt("session-1", "connection-1", DIRECTION_AGENT, &frame)
+            .unwrap();
+        let inner = browser_cipher
+            .decrypt("session-1", "connection-1", DIRECTION_AGENT, &envelope)
+            .unwrap();
         assert_eq!(inner, frame);
     }
 
@@ -969,11 +1107,23 @@ mod tests {
         let signing = SigningKey::from_bytes(&seed);
         let seed_b64 = URL_SAFE_NO_PAD.encode(seed);
         let public = signing.verifying_key().to_bytes();
-        let context = e2ee_context("device-1", "session-1", "connection-1", "peer-pub", "agent-pub");
+        let context = e2ee_context(
+            "device-1",
+            "session-1",
+            "connection-1",
+            "peer-pub",
+            "agent-pub",
+        );
         let proof = ed25519_sign_b64(&seed_b64, &context).unwrap();
         let signature = URL_SAFE_NO_PAD.decode(&proof).unwrap();
         assert!(ed25519_verify(&public, context.as_bytes(), &signature));
-        let tampered = e2ee_context("device-2", "session-1", "connection-1", "peer-pub", "agent-pub");
+        let tampered = e2ee_context(
+            "device-2",
+            "session-1",
+            "connection-1",
+            "peer-pub",
+            "agent-pub",
+        );
         assert!(!ed25519_verify(&public, tampered.as_bytes(), &signature));
     }
 }

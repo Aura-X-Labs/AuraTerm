@@ -1,19 +1,19 @@
+use crate::ServiceContext;
 use serde::Serialize;
 use std::collections::HashMap;
-use tempfile::NamedTempFile as File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::{ServiceContext};
+use tempfile::NamedTempFile as File;
 use zmodem2::{Action, Event, FileInfo, Position, Receiver, Sender};
 
 #[path = "zmodem/detector.rs"]
 mod detector;
-use detector::{Detector, Direction};
 #[cfg(test)]
 use detector::{find_signature, longest_signature_prefix_suffix};
+use detector::{Detector, Direction};
 const PROGRESS_STEP: u64 = 64 * 1024;
 const MAX_BROWSER_UPLOAD: usize = 256 * 1024 * 1024;
 /// How long a transfer may go without a byte from the remote before it is
@@ -56,7 +56,11 @@ struct StreamSession {
 
 impl Default for StreamSession {
     fn default() -> Self {
-        Self { detector: Detector::default(), transfer: None, last_activity: Instant::now() }
+        Self {
+            detector: Detector::default(),
+            transfer: None,
+            last_activity: Instant::now(),
+        }
     }
 }
 
@@ -147,7 +151,9 @@ impl ZmodemState {
     }
 
     pub fn active(&self, id: &str) -> bool {
-        self.sessions.lock().is_ok_and(|sessions| sessions.get(id).is_some_and(|s| s.transfer.is_some()))
+        self.sessions
+            .lock()
+            .is_ok_and(|sessions| sessions.get(id).is_some_and(|s| s.transfer.is_some()))
     }
 
     pub fn reset_session(&self, id: &str) {
@@ -538,8 +544,12 @@ fn drive_receiver(
                 // Drop unfinished files on timeout, disconnect, or cancellation.
                 {
                     let file = transfer.file.take().ok_or("Missing Zmodem download")?;
-                    let path = transfer.local_path.as_ref().ok_or("Missing Zmodem destination")?;
-                    file.persist_noclobber(path).map_err(|error| format!("Failed to publish Zmodem download: {error}"))?;
+                    let path = transfer
+                        .local_path
+                        .as_ref()
+                        .ok_or("Missing Zmodem destination")?;
+                    file.persist_noclobber(path)
+                        .map_err(|error| format!("Failed to publish Zmodem download: {error}"))?;
                 }
                 emit_event(
                     app,
@@ -667,7 +677,7 @@ fn unique_path(directory: &Path, file_name: &str) -> PathBuf {
     directory.join(format!("{stem}-{}", uuid::Uuid::new_v4()))
 }
 
-fn download_directory(app:&ServiceContext)->PathBuf {
+fn download_directory(app: &ServiceContext) -> PathBuf {
     app.config_dir().join("downloads")
 }
 
@@ -681,7 +691,11 @@ pub fn zmodem_start_send(
     state.start_send(&app, &id, file_name, data)
 }
 
-pub fn zmodem_cancel(app: ServiceContext, state: crate::State<'_, ZmodemState>, id: String) -> Vec<u8> {
+pub fn zmodem_cancel(
+    app: ServiceContext,
+    state: crate::State<'_, ZmodemState>,
+    id: String,
+) -> Vec<u8> {
     state.cancel(&app, &id)
 }
 
@@ -707,13 +721,19 @@ mod tests {
         let now = Instant::now();
         {
             let mut sessions = state.sessions.lock().unwrap();
-            sessions.insert("stalled".into(), awaiting_upload(now - IDLE_TIMEOUT - Duration::from_secs(1)));
+            sessions.insert(
+                "stalled".into(),
+                awaiting_upload(now - IDLE_TIMEOUT - Duration::from_secs(1)),
+            );
             sessions.insert("busy".into(), awaiting_upload(now - Duration::from_secs(5)));
             // No transfer running: nothing to time out, however old.
-            sessions.insert("idle-shell".into(), StreamSession {
-                last_activity: now - IDLE_TIMEOUT * 10,
-                ..StreamSession::default()
-            });
+            sessions.insert(
+                "idle-shell".into(),
+                StreamSession {
+                    last_activity: now - IDLE_TIMEOUT * 10,
+                    ..StreamSession::default()
+                },
+            );
         }
 
         let expired = state.take_idle(now);

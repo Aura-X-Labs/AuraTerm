@@ -15,14 +15,16 @@
 //! file** (together with `encryption::{encrypt,decrypt}_sync_blob`) once every
 //! client in the field has migrated.
 
-use crate::cloud_sync::{self, RemoteContent, SyncConfig, SyncOutcome, SyncResult, ERR_NOT_SIGNED_IN};
+use crate::cloud_sync::{
+    self, RemoteContent, SyncConfig, SyncOutcome, SyncResult, ERR_NOT_SIGNED_IN,
+};
 use crate::connections::SavedConnection;
 use crate::encryption::{self, MasterPasswordState, StoredCredential};
 
+use crate::{ServiceContext, State};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use crate::{ServiceContext, State};
 use zeroize::Zeroizing;
 
 /// Schema 1 bundle as written by the passphrase-era engine. Credentials were
@@ -39,7 +41,8 @@ pub(crate) struct LegacyBundle {
 
 pub(crate) fn decode_legacy_bundle(blob: &[u8], passphrase: &str) -> Result<LegacyBundle, String> {
     let plaintext = Zeroizing::new(encryption::decrypt_sync_blob(blob, passphrase)?);
-    let bundle: LegacyBundle = serde_json::from_slice(&plaintext).map_err(|e| format!("Corrupt sync bundle: {e}"))?;
+    let bundle: LegacyBundle =
+        serde_json::from_slice(&plaintext).map_err(|e| format!("Corrupt sync bundle: {e}"))?;
     if bundle.schema != 1 {
         return Err(format!("Unexpected legacy bundle schema {}", bundle.schema));
     }
@@ -60,14 +63,17 @@ pub async fn cloud_sync_migrate_legacy(
     let store = cloud_sync::AppStore::new(&app, &master_state);
 
     let Some(remote) = cloud_sync::auraxlab_pull(&config.auraxlab).await? else {
-        return Err("Your AuraXLab account has no synced data yet; nothing to migrate.".to_string());
+        return Err(
+            "Your AuraXLab account has no synced data yet; nothing to migrate.".to_string(),
+        );
     };
     let mut result = SyncResult::default();
     let blob = match remote.content {
         RemoteContent::LegacyBlob(blob) => blob,
         RemoteContent::Payload(_) => {
             result.outcome = SyncOutcome::AlreadyMigrated;
-            result.message = "The cloud copy is already in the new format; nothing to migrate.".to_string();
+            result.message =
+                "The cloud copy is already in the new format; nothing to migrate.".to_string();
             return Ok(result);
         }
     };
@@ -78,10 +84,20 @@ pub async fn cloud_sync_migrate_legacy(
             return Err("Enter the old sync passphrase, or choose to overwrite the cloud copy with this device's data.".to_string());
         }
         let bundle = decode_legacy_bundle(&blob, &passphrase)?;
-        cloud_sync::apply_tier1(&store, &config, bundle.bookmarks, bundle.settings.as_ref(), bundle.known_hosts, false, &mut result).await?;
+        cloud_sync::apply_tier1(
+            &store,
+            &config,
+            bundle.bookmarks,
+            bundle.settings.as_ref(),
+            bundle.known_hosts,
+            false,
+            &mut result,
+        )
+        .await?;
         if !bundle.credentials.is_empty() {
             if encryption::credentials_accessible(&app, &master_state) {
-                result.credentials_synced = cloud_sync::merge_plain_credentials(&store, bundle.credentials)?;
+                result.credentials_synced =
+                    cloud_sync::merge_plain_credentials(&store, bundle.credentials)?;
             } else {
                 result.credentials_skipped = Some(cloud_sync::skip::MASTER_LOCKED.to_string());
             }
@@ -92,9 +108,15 @@ pub async fn cloud_sync_migrate_legacy(
     // concurrent write from another device still conflicts.
     cloud_sync::push_current_state(&store, &mut config, remote.version, None, &mut result).await?;
     (result.outcome, result.message) = if overwrite {
-        (SyncOutcome::MigrationOverwrote, "Replaced the old cloud copy with this device's data.".to_string())
+        (
+            SyncOutcome::MigrationOverwrote,
+            "Replaced the old cloud copy with this device's data.".to_string(),
+        )
     } else {
-        (SyncOutcome::Migrated, "Migrated the cloud copy to the new format.".to_string())
+        (
+            SyncOutcome::Migrated,
+            "Migrated the cloud copy to the new format.".to_string(),
+        )
     };
     Ok(result)
 }

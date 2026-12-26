@@ -1,6 +1,6 @@
+use crate::ServiceContext;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use crate::{ServiceContext};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,8 +224,12 @@ impl Default for AiConfig {
     }
 }
 
-fn default_ai_provider() -> String { "anthropic".to_string() }
-fn default_ai_model() -> String { "claude-opus-4-8".to_string() }
+fn default_ai_provider() -> String {
+    "anthropic".to_string()
+}
+fn default_ai_model() -> String {
+    "claude-opus-4-8".to_string()
+}
 
 /// Live Relay provider policy (design `docs/plans/live-sync-design.md` §5.8):
 /// whether *this* machine may be reached from the account's other AuraTerm
@@ -380,13 +384,24 @@ pub struct Settings {
     pub live_relay: LiveRelaySettings,
 }
 
-fn default_true() -> bool { true }
-fn default_global_scope() -> String { "global".to_string() }
-fn default_rule_cooldown() -> u64 { 1000 }
-fn default_log_save_path() -> String { crate::distribution::default_log_dir_tilde() }
-fn default_log_file_name_template() -> String { "{session}_{timestamp}".to_string() }
-fn default_zmodem_download_path() -> String { crate::distribution::default_download_dir_tilde() }
-
+fn default_true() -> bool {
+    true
+}
+fn default_global_scope() -> String {
+    "global".to_string()
+}
+fn default_rule_cooldown() -> u64 {
+    1000
+}
+fn default_log_save_path() -> String {
+    crate::distribution::default_log_dir_tilde()
+}
+fn default_log_file_name_template() -> String {
+    "{session}_{timestamp}".to_string()
+}
+fn default_zmodem_download_path() -> String {
+    crate::distribution::default_download_dir_tilde()
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -453,7 +468,9 @@ fn read_settings(path: &std::path::Path) -> Result<Settings, String> {
 }
 
 pub fn save_settings(app: ServiceContext, mut settings: Settings) -> Result<(), String> {
-    let _guard = SETTINGS_WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     save_settings_at(&settings_path(&app)?, &mut settings)
 }
 
@@ -474,7 +491,9 @@ fn copy_security_fields(target: &mut Settings, source: &Settings) {
 
 /// Only backend password commands may change the encryption metadata.
 pub fn save_security_settings(app: ServiceContext, security: &Settings) -> Result<(), String> {
-    let _guard = SETTINGS_WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut saved = get_settings(app.clone())?;
     copy_security_fields(&mut saved, security);
     write_settings(&app, &saved)
@@ -486,7 +505,9 @@ static SETTINGS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Records the main window's bounds, keeping every other setting as saved.
 pub fn save_window_bounds(app: &ServiceContext, bounds: WindowBounds) -> Result<(), String> {
-    let _guard = SETTINGS_WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut settings = get_settings(app.clone())?;
     settings.window_bounds = Some(bounds);
     write_settings(app, &settings)
@@ -523,12 +544,13 @@ fn merge_json(base: serde_json::Value, patch: serde_json::Value) -> serde_json::
 #[cfg(test)]
 mod tests {
     use super::Settings;
-    use std::{collections::BTreeSet, fs};
     use serde_json::json;
+    use std::{collections::BTreeSet, fs};
 
     #[test]
     fn stale_settings_cannot_replace_backend_security_fields() {
-        let path = std::env::temp_dir().join(format!("auraterm-settings-{}.json", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("auraterm-settings-{}.json", uuid::Uuid::new_v4()));
         for enabled in [true, false] {
             let saved = Settings {
                 master_password_hash: enabled.then(|| "new-hash".to_string()),
@@ -549,8 +571,14 @@ mod tests {
             let actual = super::read_settings(&path).unwrap();
             assert_eq!(actual.master_password_hash, saved.master_password_hash);
             assert_eq!(actual.master_password_salt, saved.master_password_salt);
-            assert_eq!(actual.credentials_initialized, saved.credentials_initialized);
-            assert_eq!(actual.remember_master_password, saved.remember_master_password);
+            assert_eq!(
+                actual.credentials_initialized,
+                saved.credentials_initialized
+            );
+            assert_eq!(
+                actual.remember_master_password,
+                saved.remember_master_password
+            );
             assert_eq!(actual.font_size, 22);
         }
         fs::remove_file(path).unwrap();
@@ -558,7 +586,8 @@ mod tests {
 
     #[test]
     fn settings_save_preserves_unreadable_file() {
-        let path = std::env::temp_dir().join(format!("auraterm-settings-{}.json", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("auraterm-settings-{}.json", uuid::Uuid::new_v4()));
         fs::write(&path, "broken settings").unwrap();
         let result = super::save_settings_at(&path, &mut Settings::default());
         let contents = fs::read_to_string(&path).unwrap();
@@ -590,7 +619,7 @@ mod tests {
         payload["inputHistory"] = json!(["ls", "pwd"]);
 
         let settings: Settings = serde_json::from_value(payload)
-        .expect("settings should deserialize from legacy camelCase shape");
+            .expect("settings should deserialize from legacy camelCase shape");
 
         assert_eq!(settings.input_history, vec!["ls", "pwd"]);
     }
@@ -606,21 +635,29 @@ mod tests {
             .expect("settings should deserialize a collapsed input bar");
         assert_eq!(settings.input_bar_height, Some(0.0));
 
-        let reserialized = serde_json::to_value(settings)
-            .expect("settings should serialize back to JSON");
+        let reserialized =
+            serde_json::to_value(settings).expect("settings should serialize back to JSON");
         assert_eq!(reserialized["inputBarHeight"], json!(0.0));
     }
 
     #[test]
     fn settings_default_log_template_matches_legacy_default() {
-        assert_eq!(Settings::default().log_file_name_template, "{session}_{timestamp}");
+        assert_eq!(
+            Settings::default().log_file_name_template,
+            "{session}_{timestamp}"
+        );
     }
 
     #[test]
     fn settings_schema_keys_match_legacy_profile() {
         let legacy_keys = legacy_settings_keys();
         let mut backend_keys = serialized_settings_keys(&Settings::default());
-        for key in ["masterPasswordHash", "masterPasswordSalt", "credentialsInitialized", "rememberMasterPassword"] {
+        for key in [
+            "masterPasswordHash",
+            "masterPasswordSalt",
+            "credentialsInitialized",
+            "rememberMasterPassword",
+        ] {
             backend_keys.remove(key);
         }
 
@@ -638,12 +675,25 @@ mod tests {
             .expect("round-tripped settings should serialize to JSON");
 
         assert_eq!(serialized, reserialized);
-        let mut keys = reserialized.as_object().expect("round-trip JSON should be an object").keys().cloned().collect::<BTreeSet<_>>();
-        for key in ["masterPasswordHash", "masterPasswordSalt", "credentialsInitialized", "rememberMasterPassword"] {
+        let mut keys = reserialized
+            .as_object()
+            .expect("round-trip JSON should be an object")
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for key in [
+            "masterPasswordHash",
+            "masterPasswordSalt",
+            "credentialsInitialized",
+            "rememberMasterPassword",
+        ] {
             keys.remove(key);
         }
         assert_eq!(keys, legacy_keys);
         assert_eq!(reserialized["inputHistory"], json!([]));
-        assert_eq!(reserialized["logFileNameTemplate"], json!("{session}_{timestamp}"));
+        assert_eq!(
+            reserialized["logFileNameTemplate"],
+            json!("{session}_{timestamp}")
+        );
     }
 }

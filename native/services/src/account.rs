@@ -6,9 +6,9 @@
 //! account subject.
 
 use crate::{cloud_bridge, cloud_sync};
+use crate::{ServiceContext, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::{ServiceContext, State};
 
 pub const AURAXLAB_ORIGIN: &str = "https://auraxlab.com";
 
@@ -81,7 +81,11 @@ fn response_error(status: reqwest::StatusCode, body: &str) -> String {
         .unwrap_or_else(|| format!("AuraXLab returned {status}"))
 }
 
-async fn read_state(app: &ServiceContext, bridge: &cloud_bridge::CloudBridgeState, refresh_profile: bool) -> Result<AuraXLabAccountState, String> {
+async fn read_state(
+    app: &ServiceContext,
+    bridge: &cloud_bridge::CloudBridgeState,
+    refresh_profile: bool,
+) -> Result<AuraXLabAccountState, String> {
     cloud_bridge::restore(app, bridge)?;
     let mut sync = cloud_sync::local_sync_account(app)?;
     // Scoped credentials are only issued to confirmed accounts. A profile
@@ -102,13 +106,19 @@ async fn read_state(app: &ServiceContext, bridge: &cloud_bridge::CloudBridgeStat
     let sync_subject = sync.as_ref().map(|a| a.subject.as_str());
     let device_subject = device.enrolled.then_some(device.account_subject.as_str());
     let relation = consistency(sync_subject, device_subject);
-    let account_subject = sync.as_ref().map(|a| a.subject.clone()).filter(|value| !value.is_empty());
+    let account_subject = sync
+        .as_ref()
+        .map(|a| a.subject.clone())
+        .filter(|value| !value.is_empty());
 
     Ok(AuraXLabAccountState {
         signed_in: sync.is_some(),
         account_subject,
         email: sync.as_ref().map(|a| a.email.clone()).unwrap_or_default(),
-        username: sync.as_ref().map(|a| a.username.clone()).unwrap_or_default(),
+        username: sync
+            .as_ref()
+            .map(|a| a.username.clone())
+            .unwrap_or_default(),
         confirmed,
         sync_credential_set: sync.is_some(),
         consistency: relation.to_string(),
@@ -140,7 +150,10 @@ pub async fn auraxlab_account_refresh(
     read_state(&app, &bridge, true).await
 }
 
-pub async fn auraxlab_account_restore(app: ServiceContext, bridge: State<'_, cloud_bridge::CloudBridgeState>) -> Result<AuraXLabAccountState, String> {
+pub async fn auraxlab_account_restore(
+    app: ServiceContext,
+    bridge: State<'_, cloud_bridge::CloudBridgeState>,
+) -> Result<AuraXLabAccountState, String> {
     let current = read_state(&app, &bridge, false).await?;
     if current.consistency == "consistent" {
         cloud_bridge::connect(&app, &bridge).await?;
@@ -167,9 +180,9 @@ pub async fn auraxlab_account_login(
     let current_device = cloud_bridge::account_snapshot(&bridge)?;
     let needs_enrollment = enable_console
         && (!current_device.enrolled
-            || old_sync
-                .as_ref()
-                .is_none_or(|account| account.subject.is_empty() || account.subject != current_device.account_subject));
+            || old_sync.as_ref().is_none_or(|account| {
+                account.subject.is_empty() || account.subject != current_device.account_subject
+            }));
 
     let enrollment = if needs_enrollment {
         Some(cloud_bridge::begin_enrollment(&bridge, device_label.clone(), platform).await?)
@@ -180,7 +193,10 @@ pub async fn auraxlab_account_login(
         .as_ref()
         .map(|value| json!({"user_code": value.user_code, "fingerprint": value.fingerprint}));
     let response = cloud_sync::http_client()?
-        .post(format!("{}/api/v1/auraterm/account/login", auraxlab_origin()))
+        .post(format!(
+            "{}/api/v1/auraterm/account/login",
+            auraxlab_origin()
+        ))
         .basic_auth(email.trim(), Some(&password))
         .json(&json!({"device_label": device_label, "enrollment": enrollment_json}))
         .send()
@@ -191,8 +207,12 @@ pub async fn auraxlab_account_login(
     if !status.is_success() {
         return Err(format!("Sign-in failed: {}", response_error(status, &body)));
     }
-    let login: LoginResponse = serde_json::from_str(&body).map_err(|e| format!("Invalid AuraXLab account response: {e}"))?;
-    if !login.account.confirmed || login.sync_credential.scope != "sync" || !login.sync_credential.secret.starts_with("axsync_") {
+    let login: LoginResponse = serde_json::from_str(&body)
+        .map_err(|e| format!("Invalid AuraXLab account response: {e}"))?;
+    if !login.account.confirmed
+        || login.sync_credential.scope != "sync"
+        || !login.sync_credential.secret.starts_with("axsync_")
+    {
         cloud_sync::revoke_sync_credential(&login.sync_credential.secret).await;
         return Err("AuraXLab returned an invalid account login response.".to_string());
     }
@@ -243,7 +263,11 @@ pub async fn auraxlab_account_login(
 /// Forget the account on this device: stop sharing, drop the Cloud Console
 /// enrollment and the saved sync credential. `revoke` is the credential to
 /// revoke server-side first, when the server still holds it.
-async fn sign_out_locally(app: &ServiceContext, bridge: &cloud_bridge::CloudBridgeState, revoke: Option<&str>) -> Result<(), String> {
+async fn sign_out_locally(
+    app: &ServiceContext,
+    bridge: &cloud_bridge::CloudBridgeState,
+    revoke: Option<&str>,
+) -> Result<(), String> {
     let _ = cloud_bridge::pause(bridge).await;
     let unbind_result = cloud_bridge::unbind(app, bridge).await;
     if let Some(token) = revoke {
@@ -256,9 +280,17 @@ async fn sign_out_locally(app: &ServiceContext, bridge: &cloud_bridge::CloudBrid
 }
 
 #[crate::command]
-pub async fn auraxlab_account_logout(app: ServiceContext, bridge: State<'_, cloud_bridge::CloudBridgeState>) -> Result<AuraXLabAccountState, String> {
+pub async fn auraxlab_account_logout(
+    app: ServiceContext,
+    bridge: State<'_, cloud_bridge::CloudBridgeState>,
+) -> Result<AuraXLabAccountState, String> {
     let sync = cloud_sync::local_sync_account(&app)?;
-    sign_out_locally(&app, &bridge, sync.as_ref().map(|account| account.token.as_str())).await?;
+    sign_out_locally(
+        &app,
+        &bridge,
+        sync.as_ref().map(|account| account.token.as_str()),
+    )
+    .await?;
     read_state(&app, &bridge, false).await
 }
 
@@ -293,7 +325,10 @@ pub async fn auraxlab_account_enable_console(
 }
 
 #[crate::command]
-pub async fn auraxlab_account_pause_console(app: ServiceContext, bridge: State<'_, cloud_bridge::CloudBridgeState>) -> Result<AuraXLabAccountState, String> {
+pub async fn auraxlab_account_pause_console(
+    app: ServiceContext,
+    bridge: State<'_, cloud_bridge::CloudBridgeState>,
+) -> Result<AuraXLabAccountState, String> {
     cloud_bridge::pause(&bridge).await?;
     read_state(&app, &bridge, false).await
 }

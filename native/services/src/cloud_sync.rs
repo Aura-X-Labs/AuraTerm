@@ -74,6 +74,7 @@ use crate::encryption::{self, CredentialStore, MasterPasswordState, StoredCreden
 use crate::settings;
 use crate::sync_merge::{merge_settings, three_way, Held};
 
+use crate::{ServiceContext, State};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -81,7 +82,6 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::time::Duration;
-use crate::{ServiceContext, State};
 use zeroize::Zeroizing;
 
 /// Encrypted, device-local sync configuration (the account credential lives here).
@@ -95,11 +95,14 @@ pub(crate) const MASS_DELETE_THRESHOLD: usize = 9;
 pub(crate) const PAYLOAD_SCHEMA: u32 = 2;
 
 /// Stable sign-in errors shared by sync providers.
-pub(crate) const ERR_SIGN_IN: &str = "Sign in to your AuraXLab account again — the saved credential is no longer valid.";
-pub(crate) const ERR_LEGACY_VAULT: &str = "The cloud copy still uses the old sync passphrase format; migrate it once from Sync settings.";
+pub(crate) const ERR_SIGN_IN: &str =
+    "Sign in to your AuraXLab account again — the saved credential is no longer valid.";
+pub(crate) const ERR_LEGACY_VAULT: &str =
+    "The cloud copy still uses the old sync passphrase format; migrate it once from Sync settings.";
 pub(crate) const ERR_NOT_SIGNED_IN: &str = "Sign in to your AuraXLab account first.";
 /// Another device uploaded since the copy this push was based on (HTTP 409).
-pub(crate) const ERR_CONFLICT: &str = "The server has newer data than this device. Pull first, then push again.";
+pub(crate) const ERR_CONFLICT: &str =
+    "The server has newer data than this device. Pull first, then push again.";
 
 /// Emitted to every window after a sync wrote synced settings to disk; the
 /// payload is the synced subset as it now stands (`settings-synced`).
@@ -203,7 +206,9 @@ fn read_config_file(
     let encrypted = fs::read(path).map_err(|e| format!("Failed to read sync config: {e}"))?;
     let key = load_key()?;
     let Ok(plaintext) = encryption::decrypt_data(&encrypted, &key).map(Zeroizing::new) else {
-        return Ok(ConfigFile::Unreadable("Sync config is corrupt or was written on another device".to_string()));
+        return Ok(ConfigFile::Unreadable(
+            "Sync config is corrupt or was written on another device".to_string(),
+        ));
     };
     Ok(match serde_json::from_slice(&plaintext) {
         Ok(config) => ConfigFile::Readable(config),
@@ -216,7 +221,8 @@ fn read_config_file(
 fn set_aside_unreadable_config(path: &std::path::Path) -> Result<(), String> {
     let mut aside = path.as_os_str().to_owned();
     aside.push(".unreadable");
-    fs::rename(path, &aside).map_err(|e| format!("Failed to set aside the unreadable sync config: {e}"))
+    fs::rename(path, &aside)
+        .map_err(|e| format!("Failed to set aside the unreadable sync config: {e}"))
 }
 
 pub(crate) fn load_config(app: &ServiceContext) -> Result<SyncConfig, String> {
@@ -246,7 +252,10 @@ fn load_config_for_account_change(app: &ServiceContext) -> Result<SyncConfig, St
     }
 }
 
-fn migrate_loaded_config(app: &ServiceContext, mut config: SyncConfig) -> Result<SyncConfig, String> {
+fn migrate_loaded_config(
+    app: &ServiceContext,
+    mut config: SyncConfig,
+) -> Result<SyncConfig, String> {
     let mut changed = migrate_legacy_auraxlab_config(&mut config);
     changed |= migrate_removed_providers(&mut config);
     if changed {
@@ -256,12 +265,19 @@ fn migrate_loaded_config(app: &ServiceContext, mut config: SyncConfig) -> Result
 }
 
 pub(crate) fn save_config(app: &ServiceContext, config: &SyncConfig) -> Result<(), String> {
-    let plaintext = Zeroizing::new(serde_json::to_vec(config).map_err(|e| format!("Failed to serialize sync config: {e}"))?);
-    write_device_file(app, &sync_config_path(app)?, &plaintext).map_err(|e| format!("Failed to write sync config: {e}"))
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec(config).map_err(|e| format!("Failed to serialize sync config: {e}"))?,
+    );
+    write_device_file(app, &sync_config_path(app)?, &plaintext)
+        .map_err(|e| format!("Failed to write sync config: {e}"))
 }
 
 /// Encrypt `plaintext` under the device-local key and write it, owner-only.
-fn write_device_file(app: &ServiceContext, path: &std::path::Path, plaintext: &[u8]) -> Result<(), String> {
+fn write_device_file(
+    app: &ServiceContext,
+    path: &std::path::Path,
+    plaintext: &[u8],
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -285,8 +301,11 @@ fn load_base(app: &ServiceContext) -> Option<SyncBase> {
 }
 
 fn save_base(app: &ServiceContext, base: &SyncBase) -> Result<(), String> {
-    let plaintext = Zeroizing::new(serde_json::to_vec(base).map_err(|e| format!("Failed to serialize sync base: {e}"))?);
-    write_device_file(app, &sync_base_path(app)?, &plaintext).map_err(|e| format!("Failed to write sync base: {e}"))
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec(base).map_err(|e| format!("Failed to serialize sync base: {e}"))?,
+    );
+    write_device_file(app, &sync_base_path(app)?, &plaintext)
+        .map_err(|e| format!("Failed to write sync base: {e}"))
 }
 
 /// The base describes one account's cloud copy; it goes when the sign-in does.
@@ -312,7 +331,11 @@ fn forget_remote(config: &mut SyncConfig) {
 fn migrate_removed_providers(config: &mut SyncConfig) -> bool {
     match config.provider.as_str() {
         "github" | "gitee" | "webdav" => {
-            config.provider = if is_signed_in(config) { "auraxlab".to_string() } else { String::new() };
+            config.provider = if is_signed_in(config) {
+                "auraxlab".to_string()
+            } else {
+                String::new()
+            };
             forget_remote(config);
             config.legacy_provider_notice = true;
             true
@@ -353,7 +376,11 @@ pub struct SyncConfigView {
 }
 
 impl SyncConfigView {
-    fn from_config(config: &SyncConfig, credentials_mode: &'static str, master_unlocked: bool) -> Self {
+    fn from_config(
+        config: &SyncConfig,
+        credentials_mode: &'static str,
+        master_unlocked: bool,
+    ) -> Self {
         Self {
             provider: config.provider.clone(),
             include_settings: config.include_settings,
@@ -508,7 +535,11 @@ pub struct SyncConflict {
 
 impl SyncConflict {
     fn new(kind: ConflictKind, name: impl Into<String>) -> Self {
-        Self { kind, name: name.into(), item: None }
+        Self {
+            kind,
+            name: name.into(),
+            item: None,
+        }
     }
 
     fn label(&self) -> String {
@@ -719,7 +750,11 @@ impl SyncStore for AppStore<'_> {
 
     fn write_credentials(&self, items: Vec<StoredCredential>) -> Result<(), String> {
         let secret = encryption::resolve_secret(self.app, self.master_state)?;
-        encryption::save_encrypted_credentials(self.app, &CredentialStore { credentials: items }, &secret)
+        encryption::save_encrypted_credentials(
+            self.app,
+            &CredentialStore { credentials: items },
+            &secret,
+        )
     }
 
     fn save_config(&self, config: &SyncConfig) -> Result<(), String> {
@@ -736,7 +771,10 @@ impl SyncStore for AppStore<'_> {
 }
 
 /// Seal `credentials` into a tier-2 envelope under the master password.
-fn seal_envelope(credentials: &[StoredCredential], password: &str) -> Result<CredentialsEnvelope, String> {
+fn seal_envelope(
+    credentials: &[StoredCredential],
+    password: &str,
+) -> Result<CredentialsEnvelope, String> {
     let plaintext = Zeroizing::new(serde_json::to_vec(credentials).map_err(|e| e.to_string())?);
     let blob = encryption::encrypt_credentials_envelope(&plaintext, password)?;
     Ok(CredentialsEnvelope {
@@ -746,7 +784,9 @@ fn seal_envelope(credentials: &[StoredCredential], password: &str) -> Result<Cre
 }
 
 /// Seal the local credential store into a tier-2 envelope, or say why not.
-fn seal_credentials(store: &impl SyncStore) -> Result<Result<CredentialsEnvelope, &'static str>, String> {
+fn seal_credentials(
+    store: &impl SyncStore,
+) -> Result<Result<CredentialsEnvelope, &'static str>, String> {
     let password = match store.envelope_key()? {
         Ok(password) => password,
         Err(reason) => return Ok(Err(reason)),
@@ -756,7 +796,10 @@ fn seal_credentials(store: &impl SyncStore) -> Result<Result<CredentialsEnvelope
 
 /// Assemble this device's tier-1 state into a payload, honoring the include
 /// flags. The credentials envelope is the caller's to add.
-async fn build_tier1_payload(store: &impl SyncStore, config: &SyncConfig) -> Result<SyncPayload, String> {
+async fn build_tier1_payload(
+    store: &impl SyncStore,
+    config: &SyncConfig,
+) -> Result<SyncPayload, String> {
     let mut payload = SyncPayload {
         schema: PAYLOAD_SCHEMA,
         exported_at: now_ms(),
@@ -812,14 +855,19 @@ fn carry_over(outgoing: &mut SyncPayload, remote: &SyncPayload, config: &SyncCon
 /// before anything can be inferred from it.
 fn tier1_differs(outgoing: &SyncPayload, remote: &SyncPayload) -> bool {
     fn by_id(items: &[SavedConnection]) -> Option<HashMap<&str, Value>> {
-        let map: HashMap<&str, Value> = items.iter().map(|c| Some((c.id.as_str(), serde_json::to_value(c).ok()?))).collect::<Option<_>>()?;
+        let map: HashMap<&str, Value> = items
+            .iter()
+            .map(|c| Some((c.id.as_str(), serde_json::to_value(c).ok()?)))
+            .collect::<Option<_>>()?;
         (map.len() == items.len()).then_some(map)
     }
     match (by_id(&outgoing.bookmarks), by_id(&remote.bookmarks)) {
         (Some(ours), Some(theirs)) if ours == theirs => {}
         _ => return true,
     }
-    outgoing.lineage != remote.lineage || outgoing.settings != remote.settings || outgoing.known_hosts != remote.known_hosts
+    outgoing.lineage != remote.lineage
+        || outgoing.settings != remote.settings
+        || outgoing.known_hosts != remote.known_hosts
 }
 
 /// Whether two credential lists hold different entries, in any order.
@@ -862,7 +910,10 @@ pub(crate) async fn apply_tier1(
 }
 
 /// Merge decrypted credentials into the local store by connection id.
-pub(crate) fn merge_plain_credentials(store: &impl SyncStore, incoming: Vec<StoredCredential>) -> Result<usize, String> {
+pub(crate) fn merge_plain_credentials(
+    store: &impl SyncStore,
+    incoming: Vec<StoredCredential>,
+) -> Result<usize, String> {
     if incoming.is_empty() {
         return Ok(0);
     }
@@ -879,7 +930,10 @@ pub(crate) fn merge_plain_credentials(store: &impl SyncStore, incoming: Vec<Stor
 fn merge_credentials(local: &mut Vec<StoredCredential>, incoming: Vec<StoredCredential>) -> usize {
     let mut changed = 0usize;
     for credential in incoming {
-        match local.iter().position(|c| c.connection_id == credential.connection_id) {
+        match local
+            .iter()
+            .position(|c| c.connection_id == credential.connection_id)
+        {
             Some(pos) if local[pos] == credential => {}
             Some(pos) => {
                 local[pos] = credential;
@@ -895,12 +949,19 @@ fn merge_credentials(local: &mut Vec<StoredCredential>, incoming: Vec<StoredCred
 }
 
 /// Decrypt a tier-2 envelope, or say with a [`skip`] code why it cannot be read.
-fn open_envelope(envelope: &CredentialsEnvelope, password: &str) -> Result<Vec<StoredCredential>, &'static str> {
+fn open_envelope(
+    envelope: &CredentialsEnvelope,
+    password: &str,
+) -> Result<Vec<StoredCredential>, &'static str> {
     if envelope.format != encryption::CRED_ENVELOPE_FORMAT {
         return Err(skip::CORRUPT);
     }
-    let blob = STANDARD.decode(envelope.blob.trim()).map_err(|_| skip::CORRUPT)?;
-    if encryption::credentials_envelope_version(&blob).is_some_and(|version| version > encryption::ENVELOPE_MAX_VERSION) {
+    let blob = STANDARD
+        .decode(envelope.blob.trim())
+        .map_err(|_| skip::CORRUPT)?;
+    if encryption::credentials_envelope_version(&blob)
+        .is_some_and(|version| version > encryption::ENVELOPE_MAX_VERSION)
+    {
         return Err(skip::NEWER_FORMAT);
     }
     let plaintext = match encryption::decrypt_credentials_envelope(&blob, password) {
@@ -913,7 +974,11 @@ fn open_envelope(envelope: &CredentialsEnvelope, password: &str) -> Result<Vec<S
 
 /// Open the tier-2 envelope and merge it, or record why it was skipped. A
 /// skipped or unreadable envelope never fails the tier-1 merge (design §9).
-fn apply_credentials_envelope(store: &impl SyncStore, envelope: &CredentialsEnvelope, result: &mut SyncResult) -> Result<(), String> {
+fn apply_credentials_envelope(
+    store: &impl SyncStore,
+    envelope: &CredentialsEnvelope,
+    result: &mut SyncResult,
+) -> Result<(), String> {
     if envelope.format != encryption::CRED_ENVELOPE_FORMAT {
         result.credentials_skipped = Some(skip::CORRUPT.to_string());
         return Ok(());
@@ -954,7 +1019,11 @@ fn reconcile_credentials(
     bookmarks: &BookmarkChanges,
     result: &mut SyncResult,
 ) -> Result<CredentialsPlan, String> {
-    let carried = CredentialsPlan { envelope: remote.cloned(), changed: false, merged: false };
+    let carried = CredentialsPlan {
+        envelope: remote.cloned(),
+        changed: false,
+        merged: false,
+    };
     if !config.include_credentials {
         return Ok(carried);
     }
@@ -979,7 +1048,11 @@ fn reconcile_credentials(
             // An envelope this device cannot read is replaced by its own, as
             // before: a changed master password must be able to move on.
             result.credentials_skipped = Some(reason.to_string());
-            return Ok(CredentialsPlan { envelope: Some(seal_envelope(&ours, &password)?), changed: true, merged: true });
+            return Ok(CredentialsPlan {
+                envelope: Some(seal_envelope(&ours, &password)?),
+                changed: true,
+                merged: true,
+            });
         }
     };
     // The base is usually the very envelope the cloud copy still holds.
@@ -989,22 +1062,52 @@ fn reconcile_credentials(
         (None, _) => None,
     };
 
-    let mut merged = three_way(before.as_deref(), ours.clone(), theirs.clone(), &bookmarks.held);
+    let mut merged = three_way(
+        before.as_deref(),
+        ours.clone(),
+        theirs.clone(),
+        &bookmarks.held,
+    );
     // A bookmark this sync deleted takes its credential along, on both sides.
-    merged.local.retain(|c| !bookmarks.removed.contains(&c.connection_id));
-    merged.upload.retain(|c| !bookmarks.removed.contains(&c.connection_id) && !bookmarks.dropped.contains(&c.connection_id));
+    merged
+        .local
+        .retain(|c| !bookmarks.removed.contains(&c.connection_id));
+    merged.upload.retain(|c| {
+        !bookmarks.removed.contains(&c.connection_id)
+            && !bookmarks.dropped.contains(&c.connection_id)
+    });
     for id in &merged.conflicts {
-        result.conflicts.push(SyncConflict::new(ConflictKind::Credentials, bookmarks.names.get(id).unwrap_or(id)));
+        result.conflicts.push(SyncConflict::new(
+            ConflictKind::Credentials,
+            bookmarks.names.get(id).unwrap_or(id),
+        ));
     }
 
-    let changed_here = merged.local.iter().filter(|c| !ours.contains(c)).count() + ours.iter().filter(|c| !merged.local.iter().any(|m| m.connection_id == c.connection_id)).count();
+    let changed_here = merged.local.iter().filter(|c| !ours.contains(c)).count()
+        + ours
+            .iter()
+            .filter(|c| {
+                !merged
+                    .local
+                    .iter()
+                    .any(|m| m.connection_id == c.connection_id)
+            })
+            .count();
     let changed = credentials_differ(&merged.upload, &theirs);
-    let envelope = if changed { Some(seal_envelope(&merged.upload, &password)?) } else { remote.cloned() };
+    let envelope = if changed {
+        Some(seal_envelope(&merged.upload, &password)?)
+    } else {
+        remote.cloned()
+    };
     if changed_here > 0 {
         result.credentials_synced += changed_here;
         store.write_credentials(merged.local)?;
     }
-    Ok(CredentialsPlan { envelope, changed, merged: true })
+    Ok(CredentialsPlan {
+        envelope,
+        changed,
+        merged: true,
+    })
 }
 
 /// What the bookmark merge decided, for the sections that follow it.
@@ -1050,7 +1153,10 @@ fn reconcile_bookmarks(
             held.local_deletes = merged.dropped.iter().cloned().collect();
         }
         if !held.is_empty() {
-            result.deletes_held = Some(HeldDeletes { local: held.local_deletes.len(), remote: held.remote_deletes.len() });
+            result.deletes_held = Some(HeldDeletes {
+                local: held.local_deletes.len(),
+                remote: held.remote_deletes.len(),
+            });
             merged = three_way(base, local.clone(), theirs.to_vec(), &held);
         }
     }
@@ -1058,15 +1164,36 @@ fn reconcile_bookmarks(
     if serde_json::to_value(&local).ok() != serde_json::to_value(&merged.local).ok() {
         store.write_bookmarks(&merged.local)?;
     }
-    let names: HashMap<String, String> = merged.local.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+    let names: HashMap<String, String> = merged
+        .local
+        .iter()
+        .map(|c| (c.id.clone(), c.name.clone()))
+        .collect();
     result.bookmarks_added += merged.added;
     result.bookmarks_updated += merged.updated;
     result.bookmarks_removed += merged.removed.len();
-    result.conflicts.extend(merged.conflicts.iter().map(|id| SyncConflict::new(ConflictKind::Bookmark, names.get(id).unwrap_or(id))));
+    result.conflicts.extend(
+        merged
+            .conflicts
+            .iter()
+            .map(|id| SyncConflict::new(ConflictKind::Bookmark, names.get(id).unwrap_or(id))),
+    );
 
     let mut next_base = merged.upload.clone();
-    next_base.extend(base.unwrap_or_default().iter().filter(|c| held.remote_deletes.contains(&c.id)).cloned());
-    Ok(BookmarkChanges { upload: merged.upload, base: next_base, held, removed: merged.removed, dropped: merged.dropped, names })
+    next_base.extend(
+        base.unwrap_or_default()
+            .iter()
+            .filter(|c| held.remote_deletes.contains(&c.id))
+            .cloned(),
+    );
+    Ok(BookmarkChanges {
+        upload: merged.upload,
+        base: next_base,
+        held,
+        removed: merged.removed,
+        dropped: merged.dropped,
+        names,
+    })
 }
 
 /// What merging the cloud copy decided for the upload and the next base.
@@ -1088,12 +1215,30 @@ async fn reconcile(
 ) -> Result<Reconciled, String> {
     let mut known = bookmark_ids(&store.bookmarks()?);
     known.extend(bookmark_ids(&theirs.bookmarks));
-    known.extend(bookmark_ids(base.map(|b| b.bookmarks.as_slice()).unwrap_or_default()));
-    let bookmarks = reconcile_bookmarks(store, &theirs.bookmarks, base.map(|b| b.bookmarks.as_slice()), confirm_deletes, result)?;
+    known.extend(bookmark_ids(
+        base.map(|b| b.bookmarks.as_slice()).unwrap_or_default(),
+    ));
+    let bookmarks = reconcile_bookmarks(
+        store,
+        &theirs.bookmarks,
+        base.map(|b| b.bookmarks.as_slice()),
+        confirm_deletes,
+        result,
+    )?;
 
     if let (true, Some(remote)) = (config.include_settings, &theirs.settings) {
-        let merged = merge_settings(base.and_then(|b| b.settings.as_ref()), &store.settings_subset()?, remote);
-        result.conflicts.extend(merged.conflicts.into_iter().map(|c| SyncConflict { kind: ConflictKind::Setting, name: c.key, item: c.item }));
+        let merged = merge_settings(
+            base.and_then(|b| b.settings.as_ref()),
+            &store.settings_subset()?,
+            remote,
+        );
+        result
+            .conflicts
+            .extend(merged.conflicts.into_iter().map(|c| SyncConflict {
+                kind: ConflictKind::Setting,
+                name: c.key,
+                item: c.item,
+            }));
         if !merged.apply.is_empty() {
             result.settings_applied |= store.apply_settings_subset(&Value::Object(merged.apply))?;
         }
@@ -1104,14 +1249,26 @@ async fn reconcile(
         result.known_hosts_added += store.import_known_hosts(theirs.known_hosts.clone()).await?;
     }
 
-    let credentials = reconcile_credentials(store, config, theirs.credentials.as_ref(), base.and_then(|b| b.credentials.as_ref()), &bookmarks, result)?;
+    let credentials = reconcile_credentials(
+        store,
+        config,
+        theirs.credentials.as_ref(),
+        base.and_then(|b| b.credentials.as_ref()),
+        &bookmarks,
+        result,
+    )?;
     prune_orphan_credentials(store, &known)?;
     result.pulled = true;
-    Ok(Reconciled { bookmarks, credentials })
+    Ok(Reconciled {
+        bookmarks,
+        credentials,
+    })
 }
 
 /// Ids of `items`, for [`prune_orphan_credentials`].
-fn bookmark_ids<'a>(items: impl IntoIterator<Item = &'a SavedConnection>) -> std::collections::HashSet<String> {
+fn bookmark_ids<'a>(
+    items: impl IntoIterator<Item = &'a SavedConnection>,
+) -> std::collections::HashSet<String> {
     items.into_iter().map(|c| c.id.clone()).collect()
 }
 
@@ -1124,12 +1281,16 @@ fn bookmark_ids<'a>(items: impl IntoIterator<Item = &'a SavedConnection>) -> std
 /// credential is written just before its entry) is never mistaken for one.
 /// A store that cannot be read right now (master password locked,
 /// undecryptable) is left exactly as it is.
-fn prune_orphan_credentials(store: &impl SyncStore, known: &std::collections::HashSet<String>) -> Result<(), String> {
+fn prune_orphan_credentials(
+    store: &impl SyncStore,
+    known: &std::collections::HashSet<String>,
+) -> Result<(), String> {
     let Ok(credentials) = store.credentials() else {
         return Ok(());
     };
     let here = bookmark_ids(&store.bookmarks()?);
-    let orphan = |c: &StoredCredential| known.contains(&c.connection_id) && !here.contains(&c.connection_id);
+    let orphan =
+        |c: &StoredCredential| known.contains(&c.connection_id) && !here.contains(&c.connection_id);
     if !credentials.iter().any(orphan) {
         return Ok(());
     }
@@ -1137,11 +1298,25 @@ fn prune_orphan_credentials(store: &impl SyncStore, known: &std::collections::Ha
 }
 
 /// Merge a downloaded payload into local state.
-async fn apply_payload(store: &impl SyncStore, config: &SyncConfig, payload: SyncPayload, replace: bool) -> Result<SyncResult, String> {
+async fn apply_payload(
+    store: &impl SyncStore,
+    config: &SyncConfig,
+    payload: SyncPayload,
+    replace: bool,
+) -> Result<SyncResult, String> {
     let mut result = SyncResult::default();
     let mut known = bookmark_ids(&store.bookmarks()?);
     known.extend(bookmark_ids(&payload.bookmarks));
-    apply_tier1(store, config, payload.bookmarks, payload.settings.as_ref(), payload.known_hosts, replace, &mut result).await?;
+    apply_tier1(
+        store,
+        config,
+        payload.bookmarks,
+        payload.settings.as_ref(),
+        payload.known_hosts,
+        replace,
+        &mut result,
+    )
+    .await?;
     if config.include_credentials {
         if let Some(envelope) = &payload.credentials {
             apply_credentials_envelope(store, envelope, &mut result)?;
@@ -1162,10 +1337,18 @@ struct MergeOutcome {
 
 /// Union by id; the incoming (remote) copy wins on a conflict. With `replace`,
 /// the remote set becomes authoritative wholesale.
-fn merge_bookmarks(local: Vec<SavedConnection>, remote: Vec<SavedConnection>, replace: bool) -> MergeOutcome {
+fn merge_bookmarks(
+    local: Vec<SavedConnection>,
+    remote: Vec<SavedConnection>,
+    replace: bool,
+) -> MergeOutcome {
     if replace {
         let added = remote.len();
-        return MergeOutcome { items: remote, added, updated: 0 };
+        return MergeOutcome {
+            items: remote,
+            added,
+            updated: 0,
+        };
     }
     let mut items = local;
     let mut added = 0usize;
@@ -1181,13 +1364,21 @@ fn merge_bookmarks(local: Vec<SavedConnection>, remote: Vec<SavedConnection>, re
             added += 1;
         }
     }
-    MergeOutcome { items, added, updated }
+    MergeOutcome {
+        items,
+        added,
+        updated,
+    }
 }
 
 fn parse_payload(text: &str) -> Result<SyncPayload, String> {
-    let payload: SyncPayload = serde_json::from_str(text).map_err(|e| format!("Corrupt sync payload: {e}"))?;
+    let payload: SyncPayload =
+        serde_json::from_str(text).map_err(|e| format!("Corrupt sync payload: {e}"))?;
     if payload.schema != PAYLOAD_SCHEMA {
-        return Err(format!("Unsupported sync payload schema {} (upgrade AuraTerm)", payload.schema));
+        return Err(format!(
+            "Unsupported sync payload schema {} (upgrade AuraTerm)",
+            payload.schema
+        ));
     }
     Ok(payload)
 }
@@ -1232,7 +1423,8 @@ fn json_message(body: &Value, status: StatusCode) -> String {
 }
 
 fn version_string(body: &Value) -> Option<String> {
-    body.get("version").map(|v| v.to_string().trim_matches('"').to_string())
+    body.get("version")
+        .map(|v| v.to_string().trim_matches('"').to_string())
 }
 
 fn normalize_base_url(raw: &str) -> String {
@@ -1250,7 +1442,9 @@ fn is_official_auraxlab_url(raw: &str) -> bool {
 fn migrate_legacy_auraxlab_config(config: &mut SyncConfig) -> bool {
     let legacy = config.auraxlab.legacy_base_url.clone();
     let mut changed = !legacy.is_empty();
-    if !is_official_auraxlab_url(&legacy) || (!config.auraxlab.token.is_empty() && !config.auraxlab.token.starts_with("axsync_")) {
+    if !is_official_auraxlab_url(&legacy)
+        || (!config.auraxlab.token.is_empty() && !config.auraxlab.token.starts_with("axsync_"))
+    {
         config.auraxlab.token.clear();
         config.auraxlab.account_subject.clear();
         config.auraxlab.email.clear();
@@ -1281,9 +1475,17 @@ fn auraxlab_vault_url(cfg: &AuraxlabProvider) -> String {
 }
 
 /// `PUT` a `rest-v2` payload. Returns the new server version.
-pub(crate) async fn auraxlab_push(cfg: &AuraxlabProvider, payload_text: &str, base_version: Option<&str>, device_id: &str, device_label: &str) -> Result<Option<String>, String> {
+pub(crate) async fn auraxlab_push(
+    cfg: &AuraxlabProvider,
+    payload_text: &str,
+    base_version: Option<&str>,
+    device_id: &str,
+    device_label: &str,
+) -> Result<Option<String>, String> {
     let base_version = match base_version {
-        Some(version) => version.parse::<i64>().ok()
+        Some(version) => version
+            .parse::<i64>()
+            .ok()
             .filter(|value| *value >= 0 && *value < i64::MAX)
             .ok_or_else(|| "Invalid vault base version; pull before pushing.".to_string())?,
         None => 0,
@@ -1337,17 +1539,25 @@ pub(crate) async fn auraxlab_pull(cfg: &AuraxlabProvider) -> Result<Option<Remot
     }
     let version = version_string(&body);
     if let Some(payload) = body.get("payload").and_then(|v| v.as_str()) {
-        return Ok(Some(RemoteVault { content: RemoteContent::Payload(payload.to_string()), version }));
+        return Ok(Some(RemoteVault {
+            content: RemoteContent::Payload(payload.to_string()),
+            version,
+        }));
     }
     let content = body
         .get("blob")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Server response did not contain synced data.".to_string())?;
-    let data = STANDARD.decode(content.trim()).map_err(|e| format!("Synced data is not valid base64: {e}"))?;
+    let data = STANDARD
+        .decode(content.trim())
+        .map_err(|e| format!("Synced data is not valid base64: {e}"))?;
     if !encryption::is_legacy_sync_blob(&data) {
         return Err("Server response did not contain AuraTerm sync data.".to_string());
     }
-    Ok(Some(RemoteVault { content: RemoteContent::LegacyBlob(data), version }))
+    Ok(Some(RemoteVault {
+        content: RemoteContent::LegacyBlob(data),
+        version,
+    }))
 }
 
 pub(crate) fn ensure_signed_in(config: &SyncConfig) -> Result<(), String> {
@@ -1378,10 +1588,22 @@ impl RemoteCopy {
 
 /// `PUT` the payload on top of `base_version` (or the last known version) and
 /// note the new cloud version. The caller saves the config.
-async fn upload(config: &mut SyncConfig, payload: &SyncPayload, base_version: Option<String>, result: &mut SyncResult) -> Result<(), String> {
+async fn upload(
+    config: &mut SyncConfig,
+    payload: &SyncPayload,
+    base_version: Option<String>,
+    result: &mut SyncResult,
+) -> Result<(), String> {
     let text = serde_json::to_string(payload).map_err(|e| e.to_string())?;
     let base = base_version.or_else(|| config.last_remote_version.clone());
-    let version = auraxlab_push(&config.auraxlab, &text, base.as_deref(), &config.device_id, &config.device_label).await?;
+    let version = auraxlab_push(
+        &config.auraxlab,
+        &text,
+        base.as_deref(),
+        &config.device_id,
+        &config.device_label,
+    )
+    .await?;
     config.last_sync_at = Some(now_ms());
     if version.is_some() {
         config.last_remote_version = version.clone();
@@ -1411,14 +1633,24 @@ pub(crate) async fn push_current_state(
 ) -> Result<(), String> {
     ensure_device_id(config);
     let base = store.base();
-    let continued = carry.and_then(|remote| remote.related(base.as_ref()).filter(|base| base.version.is_some() && base.version == remote.version));
+    let continued = carry.and_then(|remote| {
+        remote
+            .related(base.as_ref())
+            .filter(|base| base.version.is_some() && base.version == remote.version)
+    });
 
     let mut payload = build_tier1_payload(store, config).await?;
-    payload.lineage = Some(continued.and_then(|base| base.lineage.clone()).unwrap_or_else(new_lineage));
+    payload.lineage = Some(
+        continued
+            .and_then(|base| base.lineage.clone())
+            .unwrap_or_else(new_lineage),
+    );
     if config.include_credentials {
         match seal_credentials(store)? {
             Ok(envelope) => payload.credentials = Some(envelope),
-            Err(reason) if result.credentials_skipped.is_none() => result.credentials_skipped = Some(reason.to_string()),
+            Err(reason) if result.credentials_skipped.is_none() => {
+                result.credentials_skipped = Some(reason.to_string())
+            }
             Err(_) => {}
         }
     }
@@ -1432,7 +1664,11 @@ pub(crate) async fn push_current_state(
         lineage: payload.lineage,
         version: result.remote_version.clone(),
         bookmarks: payload.bookmarks,
-        settings: if config.include_settings { payload.settings } else { continued.and_then(|base| base.settings.clone()) },
+        settings: if config.include_settings {
+            payload.settings
+        } else {
+            continued.and_then(|base| base.settings.clone())
+        },
         credentials: sealed.or_else(|| continued.and_then(|base| base.credentials.clone())),
     })?;
     store.save_config(config)
@@ -1446,7 +1682,10 @@ async fn pull_remote_copy(config: &SyncConfig) -> Result<Option<RemoteCopy>, Str
         return Ok(None);
     };
     match remote.content {
-        RemoteContent::Payload(text) => Ok(Some(RemoteCopy { payload: parse_payload(&text)?, version: remote.version })),
+        RemoteContent::Payload(text) => Ok(Some(RemoteCopy {
+            payload: parse_payload(&text)?,
+            version: remote.version,
+        })),
         RemoteContent::LegacyBlob(_) => Err(ERR_LEGACY_VAULT.to_string()),
     }
 }
@@ -1463,25 +1702,45 @@ async fn pull_remote_copy(config: &SyncConfig) -> Result<Option<RemoteCopy>, Str
 /// config only once it holds it.
 pub(crate) async fn exclusive() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
 }
 
 #[crate::command]
-pub fn get_sync_config(app: ServiceContext, master_state: State<'_, MasterPasswordState>) -> Result<SyncConfigView, String> {
+pub fn get_sync_config(
+    app: ServiceContext,
+    master_state: State<'_, MasterPasswordState>,
+) -> Result<SyncConfigView, String> {
     let config = load_config(&app)?;
-    Ok(SyncConfigView::from_config(&config, credentials_mode_label(&app), master_state.is_unlocked()))
+    Ok(SyncConfigView::from_config(
+        &config,
+        credentials_mode_label(&app),
+        master_state.is_unlocked(),
+    ))
 }
 
 #[crate::command]
-pub fn set_sync_config(app: ServiceContext, input: SyncSettingsInput, master_state: State<'_, MasterPasswordState>) -> Result<SyncConfigView, String> {
+pub fn set_sync_config(
+    app: ServiceContext,
+    input: SyncSettingsInput,
+    master_state: State<'_, MasterPasswordState>,
+) -> Result<SyncConfigView, String> {
     let mut config = load_config(&app)?;
     apply_input(&mut config, input);
     ensure_device_id(&mut config);
     if config.device_label.trim().is_empty() {
-        config.device_label = format!("device-{}", &config.device_id[..8.min(config.device_id.len())]);
+        config.device_label = format!(
+            "device-{}",
+            &config.device_id[..8.min(config.device_id.len())]
+        );
     }
     save_config(&app, &config)?;
-    Ok(SyncConfigView::from_config(&config, credentials_mode_label(&app), master_state.is_unlocked()))
+    Ok(SyncConfigView::from_config(
+        &config,
+        credentials_mode_label(&app),
+        master_state.is_unlocked(),
+    ))
 }
 
 /// The user has read the "Gist / WebDAV sync was removed" notice.
@@ -1494,7 +1753,10 @@ pub fn acknowledge_legacy_provider_notice(app: ServiceContext) -> Result<(), Str
     Ok(())
 }
 
-pub async fn cloud_sync_push(app: ServiceContext, master_state: State<'_, MasterPasswordState>) -> Result<SyncResult, String> {
+pub async fn cloud_sync_push(
+    app: ServiceContext,
+    master_state: State<'_, MasterPasswordState>,
+) -> Result<SyncResult, String> {
     let _sync = exclusive().await;
     let mut config = load_config(&app)?;
     ensure_signed_in(&config)?;
@@ -1502,7 +1764,11 @@ pub async fn cloud_sync_push(app: ServiceContext, master_state: State<'_, Master
 }
 
 #[crate::command]
-pub async fn cloud_sync_pull(app: ServiceContext, replace: bool, master_state: State<'_, MasterPasswordState>) -> Result<SyncResult, String> {
+pub async fn cloud_sync_pull(
+    app: ServiceContext,
+    replace: bool,
+    master_state: State<'_, MasterPasswordState>,
+) -> Result<SyncResult, String> {
     let _sync = exclusive().await;
     let mut config = load_config(&app)?;
     ensure_signed_in(&config)?;
@@ -1510,11 +1776,20 @@ pub async fn cloud_sync_pull(app: ServiceContext, replace: bool, master_state: S
 }
 
 #[crate::command]
-pub async fn cloud_sync_now(app: ServiceContext, confirm_deletes: Option<bool>, master_state: State<'_, MasterPasswordState>) -> Result<SyncResult, String> {
+pub async fn cloud_sync_now(
+    app: ServiceContext,
+    confirm_deletes: Option<bool>,
+    master_state: State<'_, MasterPasswordState>,
+) -> Result<SyncResult, String> {
     let _sync = exclusive().await;
     let mut config = load_config(&app)?;
     ensure_signed_in(&config)?;
-    sync_now(&AppStore::new(&app, &master_state), &mut config, confirm_deletes.unwrap_or(false)).await
+    sync_now(
+        &AppStore::new(&app, &master_state),
+        &mut config,
+        confirm_deletes.unwrap_or(false),
+    )
+    .await
 }
 
 /// Upload this device's state without merging the cloud copy first.
@@ -1523,7 +1798,9 @@ async fn push_only(store: &impl SyncStore, config: &mut SyncConfig) -> Result<Sy
     // An explicit legacy replacement is still supported; failed reads are not.
     let (carry, version) = match auraxlab_pull(&config.auraxlab).await? {
         Some(remote) => {
-            let version = remote.version.ok_or_else(|| "Missing remote vault version.".to_string())?;
+            let version = remote
+                .version
+                .ok_or_else(|| "Missing remote vault version.".to_string())?;
             let carry = match remote.content {
                 RemoteContent::Payload(text) => Some(RemoteCopy {
                     payload: parse_payload(&text)?,
@@ -1543,7 +1820,11 @@ async fn push_only(store: &impl SyncStore, config: &mut SyncConfig) -> Result<Sy
 }
 
 /// Download the cloud copy and merge it (or, with `replace`, adopt it).
-async fn pull_only(store: &impl SyncStore, config: &mut SyncConfig, replace: bool) -> Result<SyncResult, String> {
+async fn pull_only(
+    store: &impl SyncStore,
+    config: &mut SyncConfig,
+    replace: bool,
+) -> Result<SyncResult, String> {
     let Some(remote) = pull_remote_copy(config).await? else {
         return Err("Your AuraXLab account has no synced data yet.".to_string());
     };
@@ -1557,7 +1838,8 @@ async fn pull_only(store: &impl SyncStore, config: &mut SyncConfig, replace: boo
     let mut result;
     let (base_bookmarks, envelope_merged) = if replace {
         result = apply_payload(store, config, theirs.clone(), true).await?;
-        let envelope_merged = config.include_credentials && (theirs.credentials.is_none() || result.credentials_skipped.is_none());
+        let envelope_merged = config.include_credentials
+            && (theirs.credentials.is_none() || result.credentials_skipped.is_none());
         (theirs.bookmarks.clone(), envelope_merged)
     } else {
         result = SyncResult::default();
@@ -1567,8 +1849,15 @@ async fn pull_only(store: &impl SyncStore, config: &mut SyncConfig, replace: boo
         // result — plus the held remote deletes, which must stay "gone from
         // the cloud copy" rather than turn into "new here".
         let mut cloud = theirs.bookmarks.clone();
-        let before = related.map(|base| base.bookmarks.as_slice()).unwrap_or_default();
-        cloud.extend(before.iter().filter(|c| merged.bookmarks.held.remote_deletes.contains(&c.id)).cloned());
+        let before = related
+            .map(|base| base.bookmarks.as_slice())
+            .unwrap_or_default();
+        cloud.extend(
+            before
+                .iter()
+                .filter(|c| merged.bookmarks.held.remote_deletes.contains(&c.id))
+                .cloned(),
+        );
         (cloud, merged.credentials.merged)
     };
 
@@ -1578,8 +1867,16 @@ async fn pull_only(store: &impl SyncStore, config: &mut SyncConfig, replace: boo
         lineage: theirs.lineage.clone(),
         version: version.clone(),
         bookmarks: base_bookmarks,
-        settings: if config.include_settings && theirs.settings.is_some() { theirs.settings.clone() } else { kept_settings },
-        credentials: if envelope_merged { theirs.credentials.clone() } else { kept_credentials },
+        settings: if config.include_settings && theirs.settings.is_some() {
+            theirs.settings.clone()
+        } else {
+            kept_settings
+        },
+        credentials: if envelope_merged {
+            theirs.credentials.clone()
+        } else {
+            kept_credentials
+        },
     })?;
     config.last_sync_at = Some(now_ms());
     if version.is_some() {
@@ -1589,9 +1886,15 @@ async fn pull_only(store: &impl SyncStore, config: &mut SyncConfig, replace: boo
 
     result.remote_version = version;
     (result.outcome, result.message) = if replace {
-        (SyncOutcome::Replaced, "Replaced local data with the cloud copy.".to_string())
+        (
+            SyncOutcome::Replaced,
+            "Replaced local data with the cloud copy.".to_string(),
+        )
     } else {
-        (SyncOutcome::Merged, "Merged the cloud copy into local data.".to_string())
+        (
+            SyncOutcome::Merged,
+            "Merged the cloud copy into local data.".to_string(),
+        )
     };
     describe_outcome(&mut result);
     Ok(result)
@@ -1600,17 +1903,29 @@ async fn pull_only(store: &impl SyncStore, config: &mut SyncConfig, replace: boo
 /// Two-way sync: three-way merge the cloud copy into local state, then upload
 /// the result if it says anything the cloud copy does not. `confirm_deletes`
 /// lets a manual run carry out deletes the mass-delete guard held back.
-async fn sync_now(store: &impl SyncStore, config: &mut SyncConfig, confirm_deletes: bool) -> Result<SyncResult, String> {
+async fn sync_now(
+    store: &impl SyncStore,
+    config: &mut SyncConfig,
+    confirm_deletes: bool,
+) -> Result<SyncResult, String> {
     let mut result = SyncResult::default();
     // Another device can upload between the pull and the push (409). By then
     // the local merge is written and the base is not, so the round can simply
     // run again: what was merged already compares equal the second time.
     match sync_round(store, config, confirm_deletes, &mut result).await {
-        Err(error) if error == ERR_CONFLICT => sync_round(store, config, confirm_deletes, &mut result).await?,
+        Err(error) if error == ERR_CONFLICT => {
+            sync_round(store, config, confirm_deletes, &mut result).await?
+        }
         other => other?,
     }
 
-    let merged_anything = result.settings_applied || result.bookmarks_added + result.bookmarks_updated + result.bookmarks_removed + result.known_hosts_added + result.credentials_synced > 0;
+    let merged_anything = result.settings_applied
+        || result.bookmarks_added
+            + result.bookmarks_updated
+            + result.bookmarks_removed
+            + result.known_hosts_added
+            + result.credentials_synced
+            > 0;
     if result.pushed || merged_anything {
         result.message.push_str("Two-way sync complete.");
     } else {
@@ -1622,7 +1937,12 @@ async fn sync_now(store: &impl SyncStore, config: &mut SyncConfig, confirm_delet
     Ok(result)
 }
 
-async fn sync_round(store: &impl SyncStore, config: &mut SyncConfig, confirm_deletes: bool, result: &mut SyncResult) -> Result<(), String> {
+async fn sync_round(
+    store: &impl SyncStore,
+    config: &mut SyncConfig,
+    confirm_deletes: bool,
+    result: &mut SyncResult,
+) -> Result<(), String> {
     // Only "nothing uploaded yet" proceeds straight to the push; every other
     // failure — including a legacy vault — stops here so the cloud copy is
     // never overwritten by mistake.
@@ -1661,8 +1981,16 @@ async fn sync_round(store: &impl SyncStore, config: &mut SyncConfig, confirm_del
         lineage: outgoing.lineage,
         version: result.remote_version.clone(),
         bookmarks: merged.bookmarks.base,
-        settings: if config.include_settings { outgoing.settings } else { related.and_then(|base| base.settings.clone()) },
-        credentials: if merged.credentials.merged { outgoing.credentials } else { related.and_then(|base| base.credentials.clone()) },
+        settings: if config.include_settings {
+            outgoing.settings
+        } else {
+            related.and_then(|base| base.settings.clone())
+        },
+        credentials: if merged.credentials.merged {
+            outgoing.credentials
+        } else {
+            related.and_then(|base| base.credentials.clone())
+        },
     })?;
     store.save_config(config)
 }
@@ -1675,11 +2003,17 @@ fn describe_outcome(result: &mut SyncResult) {
     if !result.conflicts.is_empty() {
         let n = result.conflicts.len();
         let labels: Vec<String> = result.conflicts.iter().map(SyncConflict::label).collect();
-        result.message.push_str(&format!(" {n} conflict{} — cloud copy kept: {}.", if n == 1 { "" } else { "s" }, labels.join(", ")));
+        result.message.push_str(&format!(
+            " {n} conflict{} — cloud copy kept: {}.",
+            if n == 1 { "" } else { "s" },
+            labels.join(", ")
+        ));
     }
     if let Some(held) = &result.deletes_held {
         let n = held.local + held.remote;
-        result.message.push_str(&format!(" {n} bookmark deletions held back — run Sync now from Sync settings to confirm them."));
+        result.message.push_str(&format!(
+            " {n} bookmark deletions held back — run Sync now from Sync settings to confirm them."
+        ));
     }
 }
 
@@ -1688,8 +2022,14 @@ pub async fn cloud_sync_test_connection(app: ServiceContext) -> Result<String, S
     let config = load_config(&app)?;
     ensure_signed_in(&config)?;
     match auraxlab_pull(&config.auraxlab).await? {
-        Some(RemoteVault { content: RemoteContent::Payload(_), .. }) => Ok("Connected — found existing sync data.".to_string()),
-        Some(RemoteVault { content: RemoteContent::LegacyBlob(_), .. }) => Ok("Connected — the cloud copy needs a one-time migration.".to_string()),
+        Some(RemoteVault {
+            content: RemoteContent::Payload(_),
+            ..
+        }) => Ok("Connected — found existing sync data.".to_string()),
+        Some(RemoteVault {
+            content: RemoteContent::LegacyBlob(_),
+            ..
+        }) => Ok("Connected — the cloud copy needs a one-time migration.".to_string()),
         None => Ok("Connected — no data uploaded yet.".to_string()),
     }
 }
@@ -1728,7 +2068,11 @@ pub async fn auraxlab_verify_email_code(email: String, code: String) -> Result<S
     auraxlab_verify_email_code_at(&auraxlab_origin(), email, code).await
 }
 
-async fn auraxlab_verify_email_code_at(base_url: &str, email: String, code: String) -> Result<String, String> {
+async fn auraxlab_verify_email_code_at(
+    base_url: &str,
+    email: String,
+    code: String,
+) -> Result<String, String> {
     let client = http_client()?;
     let url = format!("{}/api/v1/auraterm/sync/email/verify-code", base_url);
     let resp = client
@@ -1743,14 +2087,22 @@ async fn auraxlab_verify_email_code_at(base_url: &str, email: String, code: Stri
     if !status.is_success() {
         return Err(json_message(&body, status));
     }
-    Ok(body.get("message").and_then(|v| v.as_str()).unwrap_or("Email verified.").to_string())
+    Ok(body
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Email verified.")
+        .to_string())
 }
 
 /// Step 3 of sign-up: create the account. The email must already be verified
 /// (steps 1-2); the server creates an already-confirmed account that can sign
 /// in immediately.
 #[crate::command]
-pub async fn auraxlab_register(email: String, username: String, password: String) -> Result<String, String> {
+pub async fn auraxlab_register(
+    email: String,
+    username: String,
+    password: String,
+) -> Result<String, String> {
     let client = http_client()?;
     let url = format!("{}/api/v1/auraterm/sync/register", auraxlab_origin());
     let resp = client
@@ -1802,7 +2154,14 @@ pub(crate) fn local_sync_account(app: &ServiceContext) -> Result<Option<LocalSyn
     }))
 }
 
-pub(crate) fn store_account_login(app: &ServiceContext, subject: &str, email: &str, username: &str, token: &str, device_label: &str) -> Result<(), String> {
+pub(crate) fn store_account_login(
+    app: &ServiceContext,
+    subject: &str,
+    email: &str,
+    username: &str,
+    token: &str,
+    device_label: &str,
+) -> Result<(), String> {
     if subject.trim().is_empty() || !token.starts_with("axsync_") {
         return Err("AuraXLab returned an invalid account credential.".to_string());
     }
@@ -1846,7 +2205,10 @@ pub(crate) async fn revoke_sync_credential(token: &str) {
     }
     if let Ok(client) = http_client() {
         let _ = client
-            .delete(format!("{}/api/v1/auraterm/sync/credentials/current", auraxlab_origin()))
+            .delete(format!(
+                "{}/api/v1/auraterm/sync/credentials/current",
+                auraxlab_origin()
+            ))
             .basic_auth(token, Some(""))
             .send()
             .await;
@@ -1857,7 +2219,10 @@ pub(crate) async fn revoke_sync_credential(token: &str) {
 /// server stores for it (App Store Review Guideline 5.1.1(v)). The saved sync
 /// credential identifies the account; `password` re-authenticates the person,
 /// so a copied credential alone cannot delete it.
-pub(crate) async fn auraxlab_delete_account(cfg: &AuraxlabProvider, password: &str) -> Result<(), String> {
+pub(crate) async fn auraxlab_delete_account(
+    cfg: &AuraxlabProvider,
+    password: &str,
+) -> Result<(), String> {
     let resp = http_client()?
         .post(format!("{}/api/v1/auraterm/account/delete", cfg.endpoint()))
         .basic_auth(&cfg.token, Some(""))
@@ -1870,7 +2235,10 @@ pub(crate) async fn auraxlab_delete_account(cfg: &AuraxlabProvider, password: &s
     match status {
         s if s.is_success() => Ok(()),
         StatusCode::UNAUTHORIZED => Err(ERR_SIGN_IN.to_string()),
-        s => Err(format!("Account deletion failed: {}", json_message(&parse_json(&bytes), s))),
+        s => Err(format!(
+            "Account deletion failed: {}",
+            json_message(&parse_json(&bytes), s)
+        )),
     }
 }
 
@@ -1904,7 +2272,9 @@ pub struct AccountOverview {
 /// Fetch the signed-in account's profile and Cloud Console traffic totals
 /// for the "My Account" view. Requires an AuraXLab sign-in; the stored
 /// credential never leaves the backend.
-pub(crate) async fn fetch_account_overview(app: &ServiceContext) -> Result<AccountOverview, String> {
+pub(crate) async fn fetch_account_overview(
+    app: &ServiceContext,
+) -> Result<AccountOverview, String> {
     let config = load_config(app)?;
     if config.auraxlab.token.is_empty() {
         return Err(ERR_NOT_SIGNED_IN.to_string());
@@ -1939,12 +2309,26 @@ pub(crate) async fn fetch_account_overview(app: &ServiceContext) -> Result<Accou
             .and_then(|v| v.as_str())
             .ok_or_else(|| "AuraXLab did not return an account subject.".to_string())?
             .to_string(),
-        username: body.get("username").and_then(|v| v.as_str()).unwrap_or(&config.auraxlab.username).to_string(),
-        email: body.get("email").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-        confirmed: body.get("confirmed").and_then(|v| v.as_bool()).unwrap_or(false),
+        username: body
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&config.auraxlab.username)
+            .to_string(),
+        email: body
+            .get("email")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        confirmed: body
+            .get("confirmed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         traffic,
     };
-    if config.auraxlab.account_subject != overview.subject || config.auraxlab.email != overview.email || config.auraxlab.username != overview.username {
+    if config.auraxlab.account_subject != overview.subject
+        || config.auraxlab.email != overview.email
+        || config.auraxlab.username != overview.username
+    {
         // The request may finish after the user signs out or switches
         // accounts. Never write the stale snapshot back over newer state.
         let mut current = load_config(app)?;
@@ -2033,10 +2417,16 @@ pub(crate) mod tests {
         let mut local = vec![cred("a", "one"), cred("b", "two")];
 
         // Re-syncing identical data is a no-op.
-        assert_eq!(merge_credentials(&mut local, vec![cred("a", "one"), cred("b", "two")]), 0);
+        assert_eq!(
+            merge_credentials(&mut local, vec![cred("a", "one"), cred("b", "two")]),
+            0
+        );
 
         // One changed, one new; the untouched entry is not counted.
-        let changed = merge_credentials(&mut local, vec![cred("a", "one"), cred("b", "TWO"), cred("c", "three")]);
+        let changed = merge_credentials(
+            &mut local,
+            vec![cred("a", "one"), cred("b", "TWO"), cred("c", "three")],
+        );
         assert_eq!(changed, 2);
         assert_eq!(local.len(), 3);
         assert_eq!(local[1].password.as_deref(), Some("TWO"));
@@ -2056,7 +2446,10 @@ pub(crate) mod tests {
         assert_eq!(json["schema"], 2);
         assert!(json.get("settings").is_none(), "empty settings omitted");
         assert!(json.get("knownHosts").is_none(), "empty knownHosts omitted");
-        assert!(json.get("credentials").is_none(), "absent credentials omitted, never null");
+        assert!(
+            json.get("credentials").is_none(),
+            "absent credentials omitted, never null"
+        );
         let back = parse_payload(&json.to_string()).unwrap();
         assert_eq!(back.bookmarks.len(), 1);
         assert!(back.credentials.is_none());
@@ -2064,24 +2457,37 @@ pub(crate) mod tests {
 
     #[test]
     fn payload_rejects_other_schemas() {
-        let err = parse_payload(r#"{"schema":1,"exportedAt":0,"deviceId":"d","deviceLabel":"l"}"#).unwrap_err();
+        let err = parse_payload(r#"{"schema":1,"exportedAt":0,"deviceId":"d","deviceLabel":"l"}"#)
+            .unwrap_err();
         assert!(err.contains("schema 1"), "got: {err}");
         assert!(parse_payload("{nope").is_err());
     }
 
     #[test]
     fn payload_carries_the_credentials_envelope_opaquely() {
-        let mut payload = SyncPayload { schema: PAYLOAD_SCHEMA, ..Default::default() };
-        payload.credentials = Some(CredentialsEnvelope { format: encryption::CRED_ENVELOPE_FORMAT.into(), blob: "QUJD".into() });
+        let mut payload = SyncPayload {
+            schema: PAYLOAD_SCHEMA,
+            ..Default::default()
+        };
+        payload.credentials = Some(CredentialsEnvelope {
+            format: encryption::CRED_ENVELOPE_FORMAT.into(),
+            blob: "QUJD".into(),
+        });
         let text = serde_json::to_string(&payload).unwrap();
-        assert!(text.contains(r#""credentials":{"format":"AURACRED/1","blob":"QUJD"}"#), "got: {text}");
+        assert!(
+            text.contains(r#""credentials":{"format":"AURACRED/1","blob":"QUJD"}"#),
+            "got: {text}"
+        );
         let back = parse_payload(&text).unwrap();
         assert_eq!(back.credentials.unwrap().blob, "QUJD");
     }
 
     #[test]
     fn config_view_redacts_the_account_credential() {
-        let mut config = SyncConfig { provider: "auraxlab".to_string(), ..Default::default() };
+        let mut config = SyncConfig {
+            provider: "auraxlab".to_string(),
+            ..Default::default()
+        };
         config.auraxlab.token = "axsync_secret".to_string();
         config.auraxlab.username = "alice".to_string();
         let view = SyncConfigView::from_config(&config, "masterPassword", true);
@@ -2154,15 +2560,23 @@ pub(crate) mod tests {
         assert_eq!(config.provider, "");
         assert!(config.legacy_provider_notice);
         assert!(config.last_remote_version.is_none());
-        assert!(!serde_json::to_string(&config).unwrap().contains("ghp_secret"));
+        assert!(!serde_json::to_string(&config)
+            .unwrap()
+            .contains("ghp_secret"));
 
         // Signed in to AuraXLab as well: keep syncing through the account.
-        let mut config = SyncConfig { provider: "webdav".into(), ..Default::default() };
+        let mut config = SyncConfig {
+            provider: "webdav".into(),
+            ..Default::default()
+        };
         config.auraxlab.token = "axsync_x".into();
         assert!(migrate_removed_providers(&mut config));
         assert_eq!(config.provider, "auraxlab");
 
-        let mut config = SyncConfig { provider: "auraxlab".into(), ..Default::default() };
+        let mut config = SyncConfig {
+            provider: "auraxlab".into(),
+            ..Default::default()
+        };
         assert!(!migrate_removed_providers(&mut config));
         assert!(!config.legacy_provider_notice);
     }
@@ -2174,20 +2588,32 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!waiter.is_finished(), "a second sync waits for the first");
         drop(held);
-        tokio::time::timeout(Duration::from_secs(5), waiter).await.expect("runs once the first is done").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("runs once the first is done")
+            .unwrap();
     }
 
     #[test]
     fn an_unreadable_sync_config_is_reported_and_can_be_set_aside() {
-        let dir = std::env::temp_dir().join(format!("auraterm-sync-config-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("auraterm-sync-config-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SYNC_CONFIG_FILE);
         let key = || Ok(Zeroizing::new([7u8; 32]));
 
-        assert!(matches!(read_config_file(&path, key).unwrap(), ConfigFile::Missing));
+        assert!(matches!(
+            read_config_file(&path, key).unwrap(),
+            ConfigFile::Missing
+        ));
 
-        let config = SyncConfig { provider: "auraxlab".into(), device_id: "dev".into(), ..Default::default() };
-        let encrypted = encryption::encrypt_data(&serde_json::to_vec(&config).unwrap(), &[7u8; 32]).unwrap();
+        let config = SyncConfig {
+            provider: "auraxlab".into(),
+            device_id: "dev".into(),
+            ..Default::default()
+        };
+        let encrypted =
+            encryption::encrypt_data(&serde_json::to_vec(&config).unwrap(), &[7u8; 32]).unwrap();
         crate::util::write_private_atomic(&path, &encrypted).unwrap();
         match read_config_file(&path, key).unwrap() {
             ConfigFile::Readable(read) => assert_eq!(read.device_id, "dev"),
@@ -2196,13 +2622,26 @@ pub(crate) mod tests {
 
         // A torn write, or a file this device's key cannot open.
         fs::write(&path, &encrypted[..encrypted.len() / 2]).unwrap();
-        assert!(matches!(read_config_file(&path, key).unwrap(), ConfigFile::Unreadable(_)));
+        assert!(matches!(
+            read_config_file(&path, key).unwrap(),
+            ConfigFile::Unreadable(_)
+        ));
         crate::util::write_private_atomic(&path, &encrypted).unwrap();
-        assert!(matches!(read_config_file(&path, || Ok(Zeroizing::new([8u8; 32]))).unwrap(), ConfigFile::Unreadable(_)));
+        assert!(matches!(
+            read_config_file(&path, || Ok(Zeroizing::new([8u8; 32]))).unwrap(),
+            ConfigFile::Unreadable(_)
+        ));
 
         set_aside_unreadable_config(&path).unwrap();
-        assert!(matches!(read_config_file(&path, key).unwrap(), ConfigFile::Missing));
-        assert_eq!(fs::read(dir.join("sync_config.enc.unreadable")).unwrap(), encrypted, "kept, not deleted");
+        assert!(matches!(
+            read_config_file(&path, key).unwrap(),
+            ConfigFile::Missing
+        ));
+        assert_eq!(
+            fs::read(dir.join("sync_config.enc.unreadable")).unwrap(),
+            encrypted,
+            "kept, not deleted"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2244,14 +2683,15 @@ pub(crate) mod tests {
                 let (status, data, headers) = handler(&method, &url, &body);
                 let mut response = tiny_http::Response::from_data(data).with_status_code(status);
                 for (key, value) in headers {
-                    if let Ok(header) = tiny_http::Header::from_bytes(key.as_bytes(), value.as_bytes()) {
+                    if let Ok(header) =
+                        tiny_http::Header::from_bytes(key.as_bytes(), value.as_bytes())
+                    {
                         response.add_header(header);
                     }
                 }
                 let _ = request.respond(response);
             }
-        })
-        ;
+        });
         base
     }
 
@@ -2276,7 +2716,10 @@ pub(crate) mod tests {
 
     /// `before_put` runs on the stored vault before each upload is checked —
     /// the place to stage another device's upload landing first.
-    fn spawn_vault_mock_with(store: MockVault, before_put: impl Fn(&mut (Option<(String, String)>, i64)) + Send + 'static) -> String {
+    fn spawn_vault_mock_with(
+        store: MockVault,
+        before_put: impl Fn(&mut (Option<(String, String)>, i64)) + Send + 'static,
+    ) -> String {
         spawn_mock(move |method, url, body| {
             if !url.contains("/auraterm/sync/vault") {
                 return (404, b"{}".to_vec(), vec![]);
@@ -2286,21 +2729,46 @@ pub(crate) mod tests {
                 "PUT" => {
                     before_put(&mut g);
                     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-                    let Some(base_version) = v.get("baseVersion").and_then(|x| x.as_i64()).filter(|v| *v >= 0) else {
-                        return (400, br#"{"message":"baseVersion must be a nonnegative integer"}"#.to_vec(), vec![]);
+                    let Some(base_version) = v
+                        .get("baseVersion")
+                        .and_then(|x| x.as_i64())
+                        .filter(|v| *v >= 0)
+                    else {
+                        return (
+                            400,
+                            br#"{"message":"baseVersion must be a nonnegative integer"}"#.to_vec(),
+                            vec![],
+                        );
                     };
                     if base_version != g.1 {
                         let resp = json!({"error": "conflict", "version": g.1});
                         return (409, serde_json::to_vec(&resp).unwrap(), vec![]);
                     }
                     let stored = if v.get("format").and_then(|f| f.as_str()) == Some("v2") {
-                        let payload = v.get("payload").and_then(|x| x.as_str()).unwrap_or_default();
-                        if serde_json::from_str::<Value>(payload).ok().and_then(|p| p.get("schema").and_then(|s| s.as_u64())) != Some(2) {
-                            return (400, br#"{"message":"payload.schema must be 2"}"#.to_vec(), vec![]);
+                        let payload = v
+                            .get("payload")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or_default();
+                        if serde_json::from_str::<Value>(payload)
+                            .ok()
+                            .and_then(|p| p.get("schema").and_then(|s| s.as_u64()))
+                            != Some(2)
+                        {
+                            return (
+                                400,
+                                br#"{"message":"payload.schema must be 2"}"#.to_vec(),
+                                vec![],
+                            );
                         }
                         ("rest-v2".to_string(), payload.to_string())
                     } else {
-                        ("e2e-v1".to_string(), v.get("blob").and_then(|x| x.as_str()).unwrap_or_default().to_string())
+                        (
+                            "e2e-v1".to_string(),
+                            v.get("blob")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                        )
                     };
                     g.0 = Some(stored);
                     g.1 += 1;
@@ -2308,10 +2776,22 @@ pub(crate) mod tests {
                     (200, serde_json::to_vec(&resp).unwrap(), vec![])
                 }
                 "GET" => match &g.0 {
-                    Some((format, content)) if format == "rest-v2" => {
-                        (200, serde_json::to_vec(&json!({"format": format, "payload": content, "version": g.1})).unwrap(), vec![])
-                    }
-                    Some((format, content)) => (200, serde_json::to_vec(&json!({"format": format, "blob": content, "version": g.1})).unwrap(), vec![]),
+                    Some((format, content)) if format == "rest-v2" => (
+                        200,
+                        serde_json::to_vec(
+                            &json!({"format": format, "payload": content, "version": g.1}),
+                        )
+                        .unwrap(),
+                        vec![],
+                    ),
+                    Some((format, content)) => (
+                        200,
+                        serde_json::to_vec(
+                            &json!({"format": format, "blob": content, "version": g.1}),
+                        )
+                        .unwrap(),
+                        vec![],
+                    ),
                     None => (404, b"{}".to_vec(), vec![]),
                 },
                 _ => (405, b"{}".to_vec(), vec![]),
@@ -2337,9 +2817,14 @@ pub(crate) mod tests {
         let store: MockVault = Arc::new(Mutex::new((None, 0)));
         let cfg = mock_provider(spawn_vault_mock(store));
 
-        assert!(auraxlab_pull(&cfg).await.unwrap().is_none(), "empty account pulls as None");
+        assert!(
+            auraxlab_pull(&cfg).await.unwrap().is_none(),
+            "empty account pulls as None"
+        );
 
-        let v1 = auraxlab_push(&cfg, &payload_text("one"), None, "dev", "label").await.unwrap();
+        let v1 = auraxlab_push(&cfg, &payload_text("one"), None, "dev", "label")
+            .await
+            .unwrap();
         assert_eq!(v1.as_deref(), Some("1"));
 
         let pulled = auraxlab_pull(&cfg).await.unwrap().expect("vault exists");
@@ -2350,23 +2835,40 @@ pub(crate) mod tests {
         }
 
         // stale push (baseVersion 0, server is at 1) -> 409 conflict
-        let err = auraxlab_push(&cfg, &payload_text("two"), Some("0"), "dev", "label").await.unwrap_err();
+        let err = auraxlab_push(&cfg, &payload_text("two"), Some("0"), "dev", "label")
+            .await
+            .unwrap_err();
         assert!(err.to_lowercase().contains("pull"), "got: {err}");
 
         // correct push (baseVersion 1) -> v2
-        let v2 = auraxlab_push(&cfg, &payload_text("two"), Some("1"), "dev", "label").await.unwrap();
+        let v2 = auraxlab_push(&cfg, &payload_text("two"), Some("1"), "dev", "label")
+            .await
+            .unwrap();
         assert_eq!(v2.as_deref(), Some("2"));
         for invalid in ["x", "-1", "9223372036854775807"] {
-            let error = auraxlab_push(&cfg, &payload_text("bad"), Some(invalid), "dev", "label").await.unwrap_err();
+            let error = auraxlab_push(&cfg, &payload_text("bad"), Some(invalid), "dev", "label")
+                .await
+                .unwrap_err();
             assert!(error.contains("Invalid vault base version"));
         }
-        assert_eq!(auraxlab_pull(&cfg).await.unwrap().unwrap().version.as_deref(), Some("2"));
+        assert_eq!(
+            auraxlab_pull(&cfg)
+                .await
+                .unwrap()
+                .unwrap()
+                .version
+                .as_deref(),
+            Some("2")
+        );
     }
 
     #[tokio::test]
     async fn integ_auraxlab_legacy_vault_is_detected_not_parsed() {
         let blob = encryption::encrypt_sync_blob(b"{\"bookmarks\":[]}", "old-pass").unwrap();
-        let store: MockVault = Arc::new(Mutex::new((Some(("e2e-v1".into(), STANDARD.encode(&blob))), 3)));
+        let store: MockVault = Arc::new(Mutex::new((
+            Some(("e2e-v1".into(), STANDARD.encode(&blob))),
+            3,
+        )));
         let cfg = mock_provider(spawn_vault_mock(store));
         let pulled = auraxlab_pull(&cfg).await.unwrap().expect("vault exists");
         assert_eq!(pulled.version.as_deref(), Some("3"));
@@ -2378,34 +2880,63 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn integ_auraxlab_401_asks_to_sign_in_again() {
-        let base = spawn_mock(|_, _, _| (401, br#"{"error":"unauthorized","message":"please sign in again"}"#.to_vec(), vec![]));
+        let base = spawn_mock(|_, _, _| {
+            (
+                401,
+                br#"{"error":"unauthorized","message":"please sign in again"}"#.to_vec(),
+                vec![],
+            )
+        });
         let cfg = mock_provider(base);
         assert_eq!(auraxlab_pull(&cfg).await.unwrap_err(), ERR_SIGN_IN);
-        assert_eq!(auraxlab_push(&cfg, &payload_text("x"), None, "d", "l").await.unwrap_err(), ERR_SIGN_IN);
+        assert_eq!(
+            auraxlab_push(&cfg, &payload_text("x"), None, "d", "l")
+                .await
+                .unwrap_err(),
+            ERR_SIGN_IN
+        );
     }
 
     #[tokio::test]
     async fn integ_auraxlab_delete_account_posts_the_password() {
         let base = spawn_mock(|method, url, body| {
             let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            if method == "POST" && url == "/api/v1/auraterm/account/delete" && v["password"] == "hunter22" {
+            if method == "POST"
+                && url == "/api/v1/auraterm/account/delete"
+                && v["password"] == "hunter22"
+            {
                 (200, br#"{"status":"deleted"}"#.to_vec(), vec![])
             } else {
                 (400, br#"{"message":"unexpected request"}"#.to_vec(), vec![])
             }
         });
-        auraxlab_delete_account(&mock_provider(base), "hunter22").await.unwrap();
+        auraxlab_delete_account(&mock_provider(base), "hunter22")
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn integ_auraxlab_delete_account_reports_why_it_failed() {
-        let base = spawn_mock(|_, _, _| (403, br#"{"error":"forbidden","message":"Incorrect password"}"#.to_vec(), vec![]));
+        let base = spawn_mock(|_, _, _| {
+            (
+                403,
+                br#"{"error":"forbidden","message":"Incorrect password"}"#.to_vec(),
+                vec![],
+            )
+        });
         assert_eq!(
-            auraxlab_delete_account(&mock_provider(base), "wrong").await.unwrap_err(),
+            auraxlab_delete_account(&mock_provider(base), "wrong")
+                .await
+                .unwrap_err(),
             "Account deletion failed: Incorrect password"
         );
         let base = spawn_mock(|_, _, _| (401, br#"{"error":"unauthorized"}"#.to_vec(), vec![]));
-        assert_eq!(auraxlab_delete_account(&mock_provider(base), "pw").await.unwrap_err(), ERR_SIGN_IN);
+        assert_eq!(
+            auraxlab_delete_account(&mock_provider(base), "pw")
+                .await
+                .unwrap_err(),
+            ERR_SIGN_IN
+        );
     }
 
     #[tokio::test]
@@ -2419,7 +2950,8 @@ pub(crate) mod tests {
     async fn integ_auraxlab_email_verification_flow() {
         let base = spawn_mock(|method, url, body| {
             if method == "POST" && url.ends_with("/email/request-code") {
-                let resp = json!({"status": "sent", "message": "We emailed you a verification code."});
+                let resp =
+                    json!({"status": "sent", "message": "We emailed you a verification code."});
                 (200, serde_json::to_vec(&resp).unwrap(), vec![])
             } else if method == "POST" && url.ends_with("/email/verify-code") {
                 let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -2427,7 +2959,8 @@ pub(crate) mod tests {
                     let resp = json!({"status": "verified", "message": "Email verified."});
                     (200, serde_json::to_vec(&resp).unwrap(), vec![])
                 } else {
-                    let resp = json!({"error": "bad request", "message": "Incorrect verification code"});
+                    let resp =
+                        json!({"error": "bad request", "message": "Incorrect verification code"});
                     (400, serde_json::to_vec(&resp).unwrap(), vec![])
                 }
             } else {
@@ -2435,13 +2968,22 @@ pub(crate) mod tests {
             }
         });
 
-        let sent = auraxlab_request_email_code_at(&base, "a@b.com".into()).await.unwrap();
+        let sent = auraxlab_request_email_code_at(&base, "a@b.com".into())
+            .await
+            .unwrap();
         assert!(sent.to_lowercase().contains("emailed"), "got: {sent}");
 
-        let verified = auraxlab_verify_email_code_at(&base, "a@b.com".into(), "123456".into()).await.unwrap();
-        assert!(verified.to_lowercase().contains("verified"), "got: {verified}");
+        let verified = auraxlab_verify_email_code_at(&base, "a@b.com".into(), "123456".into())
+            .await
+            .unwrap();
+        assert!(
+            verified.to_lowercase().contains("verified"),
+            "got: {verified}"
+        );
 
-        let err = auraxlab_verify_email_code_at(&base, "a@b.com".into(), "000000".into()).await.unwrap_err();
+        let err = auraxlab_verify_email_code_at(&base, "a@b.com".into(), "000000".into())
+            .await
+            .unwrap_err();
         assert!(err.to_lowercase().contains("incorrect"), "got: {err}");
     }
 
@@ -2463,13 +3005,25 @@ pub(crate) mod tests {
         };
 
         // base our write on the current server version (vault may not exist yet)
-        let base_version = auraxlab_pull(&cfg).await.expect("auraxlab pull").and_then(|remote| remote.version);
-        let pushed = auraxlab_push(&cfg, &payload_text("it-1"), base_version.as_deref(), "it-device", "ci")
+        let base_version = auraxlab_pull(&cfg)
             .await
-            .expect("auraxlab push");
+            .expect("auraxlab pull")
+            .and_then(|remote| remote.version);
+        let pushed = auraxlab_push(
+            &cfg,
+            &payload_text("it-1"),
+            base_version.as_deref(),
+            "it-device",
+            "ci",
+        )
+        .await
+        .expect("auraxlab push");
         assert!(pushed.is_some());
 
-        let pulled = auraxlab_pull(&cfg).await.expect("auraxlab pull").expect("vault exists");
+        let pulled = auraxlab_pull(&cfg)
+            .await
+            .expect("auraxlab pull")
+            .expect("vault exists");
         match pulled.content {
             RemoteContent::Payload(text) => assert!(text.contains("it-1")),
             RemoteContent::LegacyBlob(_) => panic!("server should hand back the v2 payload"),
@@ -2554,11 +3108,20 @@ pub(crate) mod tests {
             *self.bookmark_file.lock().unwrap() = true;
             self.bookmarks.lock().unwrap().retain(|c| c.id != id);
             // Like `delete_connection`: the credential goes with it.
-            self.credentials.lock().unwrap().retain(|c| c.connection_id != id);
+            self.credentials
+                .lock()
+                .unwrap()
+                .retain(|c| c.connection_id != id);
         }
 
         fn bookmark_names(&self) -> Vec<String> {
-            let mut names: Vec<String> = self.bookmarks.lock().unwrap().iter().map(|c| c.name.clone()).collect();
+            let mut names: Vec<String> = self
+                .bookmarks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect();
             names.sort();
             names
         }
@@ -2578,7 +3141,12 @@ pub(crate) mod tests {
         }
 
         fn password(&self, id: &str) -> Option<String> {
-            self.credentials.lock().unwrap().iter().find(|c| c.connection_id == id).and_then(|c| c.password.clone())
+            self.credentials
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|c| c.connection_id == id)
+                .and_then(|c| c.password.clone())
         }
 
         async fn sync(&mut self) -> SyncResult {
@@ -2592,7 +3160,9 @@ pub(crate) mod tests {
 
         async fn sync_with(&mut self, confirm_deletes: bool) -> SyncResult {
             let mut config = self.config.clone();
-            let result = sync_now(&*self, &mut config, confirm_deletes).await.expect("sync succeeds");
+            let result = sync_now(&*self, &mut config, confirm_deletes)
+                .await
+                .expect("sync succeeds");
             self.config = config;
             result
         }
@@ -2636,7 +3206,10 @@ pub(crate) mod tests {
             Ok(self.known_hosts.lock().unwrap().clone())
         }
 
-        async fn import_known_hosts(&self, hosts: HashMap<String, String>) -> Result<usize, String> {
+        async fn import_known_hosts(
+            &self,
+            hosts: HashMap<String, String>,
+        ) -> Result<usize, String> {
             let mut local = self.known_hosts.lock().unwrap();
             let before = local.len();
             for (host, fingerprint) in hosts {
@@ -2646,7 +3219,12 @@ pub(crate) mod tests {
         }
 
         fn envelope_key(&self) -> Result<Result<Zeroizing<String>, &'static str>, String> {
-            Ok(self.envelope_key.lock().unwrap().clone().map(Zeroizing::new))
+            Ok(self
+                .envelope_key
+                .lock()
+                .unwrap()
+                .clone()
+                .map(Zeroizing::new))
         }
 
         fn credentials(&self) -> Result<Vec<StoredCredential>, String> {
@@ -2710,17 +3288,30 @@ pub(crate) mod tests {
     }
 
     fn vault_bookmark_names(vault: &MockVault) -> Vec<String> {
-        let mut names: Vec<String> = vault_payload(vault).bookmarks.iter().map(|c| c.name.clone()).collect();
+        let mut names: Vec<String> = vault_payload(vault)
+            .bookmarks
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
         names.sort();
         names
     }
 
     fn vault_passwords(vault: &MockVault) -> HashMap<String, String> {
-        let envelope = vault_payload(vault).credentials.expect("vault holds a credentials envelope");
+        let envelope = vault_payload(vault)
+            .credentials
+            .expect("vault holds a credentials envelope");
         let blob = STANDARD.decode(envelope.blob).unwrap();
         let plaintext = encryption::decrypt_credentials_envelope(&blob, MASTER).unwrap();
         let list: Vec<StoredCredential> = serde_json::from_slice(&plaintext).unwrap();
-        list.iter().map(|c| (c.connection_id.clone(), c.password.clone().unwrap_or_default())).collect()
+        list.iter()
+            .map(|c| {
+                (
+                    c.connection_id.clone(),
+                    c.password.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
     }
 
     #[tokio::test]
@@ -2733,7 +3324,11 @@ pub(crate) mod tests {
         device.save_bookmark(bookmark("a", "after"));
         device.sync().await;
 
-        assert_eq!(device.bookmark_names(), ["after"], "the pull must not roll the edit back");
+        assert_eq!(
+            device.bookmark_names(),
+            ["after"],
+            "the pull must not roll the edit back"
+        );
         assert_eq!(vault_bookmark_names(&vault), ["after"]);
     }
 
@@ -2748,7 +3343,11 @@ pub(crate) mod tests {
         device.delete_bookmark("b");
         device.sync().await;
 
-        assert_eq!(device.bookmark_names(), ["keep"], "the pull must not bring the bookmark back");
+        assert_eq!(
+            device.bookmark_names(),
+            ["keep"],
+            "the pull must not bring the bookmark back"
+        );
         assert_eq!(vault_bookmark_names(&vault), ["keep"]);
     }
 
@@ -2767,7 +3366,10 @@ pub(crate) mod tests {
 
         assert_eq!(device.setting("fontSize"), Some(json!(16)));
         assert_eq!(device.password("a").as_deref(), Some("new"));
-        assert_eq!(vault_payload(&vault).settings.unwrap()["fontSize"], json!(16));
+        assert_eq!(
+            vault_payload(&vault).settings.unwrap()["fontSize"],
+            json!(16)
+        );
         assert_eq!(vault_passwords(&vault)["a"], "new");
     }
 
@@ -2782,7 +3384,11 @@ pub(crate) mod tests {
 
         let result = device.sync().await;
 
-        assert_eq!(vault_version(&vault), 1, "identical data must not be uploaded again");
+        assert_eq!(
+            vault_version(&vault),
+            1,
+            "identical data must not be uploaded again"
+        );
         assert!(!result.pushed);
         assert!(!result.pulled);
         assert_eq!(result.outcome, SyncOutcome::UpToDate);
@@ -2796,16 +3402,24 @@ pub(crate) mod tests {
         desktop.save_bookmark(bookmark("a", "host"));
         desktop.save_password("a", "pw");
         desktop.sync().await;
-        let sealed = vault_payload(&vault).credentials.expect("desktop uploaded an envelope").blob;
+        let sealed = vault_payload(&vault)
+            .credentials
+            .expect("desktop uploaded an envelope")
+            .blob;
 
         let mut laptop = FakeDevice::new(&base, "laptop");
         laptop.lock(skip::MASTER_LOCKED);
         laptop.save_bookmark(bookmark("b", "other"));
         let result = laptop.sync().await;
 
-        assert_eq!(result.credentials_skipped.as_deref(), Some(skip::MASTER_LOCKED));
+        assert_eq!(
+            result.credentials_skipped.as_deref(),
+            Some(skip::MASTER_LOCKED)
+        );
         assert_eq!(vault_bookmark_names(&vault), ["host", "other"]);
-        let kept = vault_payload(&vault).credentials.expect("the upload must carry the envelope over");
+        let kept = vault_payload(&vault)
+            .credentials
+            .expect("the upload must carry the envelope over");
         assert_eq!(kept.blob, sealed, "carried over verbatim, not re-sealed");
     }
 
@@ -2828,7 +3442,10 @@ pub(crate) mod tests {
         assert_eq!(desktop.bookmark_names(), ["from-desktop", "from-laptop"]);
         assert!(result.pulled);
         assert_eq!(result.bookmarks_added, 1);
-        assert!(!result.pushed, "order alone is not a difference worth uploading");
+        assert!(
+            !result.pushed,
+            "order alone is not a difference worth uploading"
+        );
         assert_eq!(vault_version(&vault), 2);
 
         // And the desktop keeps fast-forwarding from the laptop's upload.
@@ -2871,7 +3488,11 @@ pub(crate) mod tests {
         let mut desktop = FakeDevice::new(&base, "desktop");
         desktop.save_bookmark(bookmark("a", "host"));
         desktop.set_setting("theme", json!("dark"));
-        desktop.known_hosts.lock().unwrap().insert("example.com:22".into(), "SHA256:abc".into());
+        desktop
+            .known_hosts
+            .lock()
+            .unwrap()
+            .insert("example.com:22".into(), "SHA256:abc".into());
         desktop.save_password("a", "pw");
         desktop.sync().await;
 
@@ -2885,9 +3506,16 @@ pub(crate) mod tests {
         let cloud = vault_payload(&vault);
         assert_eq!(cloud.bookmarks.len(), 2);
         assert_eq!(cloud.settings.unwrap()["theme"], json!("dark"));
-        assert_eq!(cloud.known_hosts.get("example.com:22").map(String::as_str), Some("SHA256:abc"));
+        assert_eq!(
+            cloud.known_hosts.get("example.com:22").map(String::as_str),
+            Some("SHA256:abc")
+        );
         assert_eq!(vault_passwords(&vault)["a"], "pw");
-        assert_eq!(laptop.setting("theme"), None, "a section that is off is not applied here either");
+        assert_eq!(
+            laptop.setting("theme"),
+            None,
+            "a section that is off is not applied here either"
+        );
     }
 
     #[tokio::test]
@@ -2903,7 +3531,10 @@ pub(crate) mod tests {
         let mut config = desktop.config.clone();
         let result = push_only(&desktop, &mut config).await.unwrap();
 
-        assert_eq!(result.credentials_skipped.as_deref(), Some(skip::MASTER_LOCKED));
+        assert_eq!(
+            result.credentials_skipped.as_deref(),
+            Some(skip::MASTER_LOCKED)
+        );
         assert_eq!(vault_bookmark_names(&vault), ["renamed"]);
         assert_eq!(vault_passwords(&vault)["a"], "pw");
     }
@@ -2926,7 +3557,10 @@ pub(crate) mod tests {
         desktop.sync().await;
 
         assert_eq!(desktop.bookmark_names(), ["from-desktop", "from-laptop"]);
-        assert_eq!(vault_bookmark_names(&vault), ["from-desktop", "from-laptop"]);
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["from-desktop", "from-laptop"]
+        );
     }
 
     #[tokio::test]
@@ -2942,7 +3576,9 @@ pub(crate) mod tests {
             let mut guard = vault.lock().unwrap();
             let (format, text) = guard.0.clone().unwrap();
             let mut payload = parse_payload(&text).unwrap();
-            let mut blob = STANDARD.decode(&payload.credentials.as_ref().unwrap().blob).unwrap();
+            let mut blob = STANDARD
+                .decode(&payload.credentials.as_ref().unwrap().blob)
+                .unwrap();
             blob[8] = encryption::ENVELOPE_MAX_VERSION + 1;
             payload.credentials.as_mut().unwrap().blob = STANDARD.encode(&blob);
             guard.0 = Some((format, serde_json::to_string(&payload).unwrap()));
@@ -2952,9 +3588,20 @@ pub(crate) mod tests {
         desktop.save_bookmark(bookmark("a", "renamed"));
         let result = desktop.sync().await;
 
-        assert_eq!(result.credentials_skipped.as_deref(), Some(skip::NEWER_FORMAT));
-        assert_eq!(vault_payload(&vault).credentials.unwrap().blob, newer, "not replaced by this device's envelope");
-        assert_eq!(vault_bookmark_names(&vault), ["renamed"], "everything else still syncs");
+        assert_eq!(
+            result.credentials_skipped.as_deref(),
+            Some(skip::NEWER_FORMAT)
+        );
+        assert_eq!(
+            vault_payload(&vault).credentials.unwrap().blob,
+            newer,
+            "not replaced by this device's envelope"
+        );
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["renamed"],
+            "everything else still syncs"
+        );
         assert_eq!(desktop.password("a").as_deref(), Some("changed-here"));
     }
 
@@ -2974,36 +3621,71 @@ pub(crate) mod tests {
         assert_eq!(result.credentials_skipped.as_deref(), Some(skip::MISMATCH));
         assert_eq!(laptop.password("a").as_deref(), Some("laptop-pw"));
         let envelope = vault_payload(&vault).credentials.unwrap();
-        assert!(open_envelope(&envelope, "another-master").is_ok(), "unchanged behavior: the unreadable envelope is replaced");
+        assert!(
+            open_envelope(&envelope, "another-master").is_ok(),
+            "unchanged behavior: the unreadable envelope is replaced"
+        );
     }
 
     #[test]
     fn carry_over_keeps_settings_keys_this_build_does_not_sync() {
-        let config = SyncConfig { include_settings: true, include_known_hosts: true, ..Default::default() };
-        let remote = SyncPayload { settings: Some(json!({"theme": "dark", "fromANewerBuild": 1})), ..Default::default() };
-        let mut outgoing = SyncPayload { settings: Some(json!({"theme": "light"})), ..Default::default() };
+        let config = SyncConfig {
+            include_settings: true,
+            include_known_hosts: true,
+            ..Default::default()
+        };
+        let remote = SyncPayload {
+            settings: Some(json!({"theme": "dark", "fromANewerBuild": 1})),
+            ..Default::default()
+        };
+        let mut outgoing = SyncPayload {
+            settings: Some(json!({"theme": "light"})),
+            ..Default::default()
+        };
 
         carry_over(&mut outgoing, &remote, &config);
 
-        assert_eq!(outgoing.settings, Some(json!({"theme": "light", "fromANewerBuild": 1})));
+        assert_eq!(
+            outgoing.settings,
+            Some(json!({"theme": "light", "fromANewerBuild": 1}))
+        );
     }
 
     #[test]
     fn tier1_difference_ignores_order_and_export_metadata() {
-        let ours = SyncPayload { exported_at: 1, device_id: "x".into(), bookmarks: vec![bookmark("a", "A"), bookmark("b", "B")], ..Default::default() };
-        let theirs = SyncPayload { exported_at: 2, device_id: "y".into(), bookmarks: vec![bookmark("b", "B"), bookmark("a", "A")], ..Default::default() };
+        let ours = SyncPayload {
+            exported_at: 1,
+            device_id: "x".into(),
+            bookmarks: vec![bookmark("a", "A"), bookmark("b", "B")],
+            ..Default::default()
+        };
+        let theirs = SyncPayload {
+            exported_at: 2,
+            device_id: "y".into(),
+            bookmarks: vec![bookmark("b", "B"), bookmark("a", "A")],
+            ..Default::default()
+        };
         assert!(!tier1_differs(&ours, &theirs));
 
-        let renamed = SyncPayload { bookmarks: vec![bookmark("a", "A"), bookmark("b", "renamed")], ..Default::default() };
+        let renamed = SyncPayload {
+            bookmarks: vec![bookmark("a", "A"), bookmark("b", "renamed")],
+            ..Default::default()
+        };
         assert!(tier1_differs(&renamed, &theirs));
-        let fewer = SyncPayload { bookmarks: vec![bookmark("a", "A")], ..Default::default() };
+        let fewer = SyncPayload {
+            bookmarks: vec![bookmark("a", "A")],
+            ..Default::default()
+        };
         assert!(tier1_differs(&fewer, &theirs));
     }
 
     // ---- three-way merge across devices (phase 1) ----
 
     /// Two devices that have synced the same bookmarks.
-    async fn two_synced_devices(base: &str, bookmarks: &[(&str, &str)]) -> (FakeDevice, FakeDevice) {
+    async fn two_synced_devices(
+        base: &str,
+        bookmarks: &[(&str, &str)],
+    ) -> (FakeDevice, FakeDevice) {
         let mut desktop = FakeDevice::new(base, "desktop");
         for (id, name) in bookmarks {
             desktop.save_bookmark(bookmark(id, name));
@@ -3015,25 +3697,37 @@ pub(crate) mod tests {
     }
 
     fn many(prefix: &str, count: usize) -> Vec<(String, String)> {
-        (0..count).map(|i| (format!("{prefix}{i}"), format!("{prefix}-{i}"))).collect()
+        (0..count)
+            .map(|i| (format!("{prefix}{i}"), format!("{prefix}-{i}")))
+            .collect()
     }
 
     #[tokio::test]
     async fn sync_keeps_a_local_edit_made_while_another_device_uploaded() {
         let (vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "host-a"), ("b", "host-b")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "host-a"), ("b", "host-b")]).await;
 
         desktop.save_bookmark(bookmark("a", "renamed-on-desktop"));
         laptop.save_bookmark(bookmark("b", "renamed-on-laptop"));
         laptop.sync().await;
         let result = desktop.sync().await;
 
-        assert_eq!(desktop.bookmark_names(), ["renamed-on-desktop", "renamed-on-laptop"]);
-        assert_eq!(vault_bookmark_names(&vault), ["renamed-on-desktop", "renamed-on-laptop"]);
+        assert_eq!(
+            desktop.bookmark_names(),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
         assert_eq!(result.bookmarks_updated, 1);
         assert!(result.conflicts.is_empty());
         laptop.sync().await;
-        assert_eq!(laptop.bookmark_names(), ["renamed-on-desktop", "renamed-on-laptop"]);
+        assert_eq!(
+            laptop.bookmark_names(),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
     }
 
     #[tokio::test]
@@ -3046,16 +3740,30 @@ pub(crate) mod tests {
         laptop.sync().await;
         let result = desktop.sync().await;
 
-        assert_eq!(desktop.bookmark_names(), ["laptop-name"], "the first upload set the cloud copy");
+        assert_eq!(
+            desktop.bookmark_names(),
+            ["laptop-name"],
+            "the first upload set the cloud copy"
+        );
         assert_eq!(vault_bookmark_names(&vault), ["laptop-name"]);
-        assert_eq!(result.conflicts, [SyncConflict::new(ConflictKind::Bookmark, "laptop-name")]);
-        assert!(result.message.contains("1 conflict — cloud copy kept: laptop-name."), "got: {}", result.message);
+        assert_eq!(
+            result.conflicts,
+            [SyncConflict::new(ConflictKind::Bookmark, "laptop-name")]
+        );
+        assert!(
+            result
+                .message
+                .contains("1 conflict — cloud copy kept: laptop-name."),
+            "got: {}",
+            result.message
+        );
     }
 
     #[tokio::test]
     async fn sync_carries_a_delete_to_the_other_device() {
         let (vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
         laptop.save_password("b", "pw");
 
         desktop.delete_bookmark("b");
@@ -3064,14 +3772,19 @@ pub(crate) mod tests {
 
         assert_eq!(laptop.bookmark_names(), ["keep"]);
         assert_eq!(result.bookmarks_removed, 1);
-        assert_eq!(laptop.password("b"), None, "the deleted bookmark takes its credential along");
+        assert_eq!(
+            laptop.password("b"),
+            None,
+            "the deleted bookmark takes its credential along"
+        );
         assert_eq!(vault_bookmark_names(&vault), ["keep"]);
     }
 
     #[tokio::test]
     async fn a_bookmark_removed_by_sync_takes_its_credential_along_without_credential_sync() {
         let (_vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
         // No master password here: the local store is readable, but this
         // device takes no part in the credentials envelope.
         laptop.lock(skip::LOCAL_KEY_MODE);
@@ -3087,7 +3800,11 @@ pub(crate) mod tests {
         assert_eq!(laptop.bookmark_names(), ["keep"]);
         assert_eq!(laptop.password("b"), None, "no orphaned credential");
         assert_eq!(laptop.password("a").as_deref(), Some("pw-a"));
-        assert_eq!(laptop.password("fresh").as_deref(), Some("pw-fresh"), "only bookmarks the merge saw are cleaned up");
+        assert_eq!(
+            laptop.password("fresh").as_deref(),
+            Some("pw-fresh"),
+            "only bookmarks the merge saw are cleaned up"
+        );
     }
 
     #[tokio::test]
@@ -3109,7 +3826,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_locked_store_is_left_alone_by_the_cleanup() {
         let (_vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
         laptop.save_password("b", "pw-b");
         laptop.credentials_read_error = true;
         laptop.config.include_credentials = false;
@@ -3119,7 +3837,11 @@ pub(crate) mod tests {
         laptop.sync().await;
 
         assert_eq!(laptop.bookmark_names(), ["keep"]);
-        assert_eq!(laptop.credentials.lock().unwrap().len(), 1, "an unreadable store is never rewritten");
+        assert_eq!(
+            laptop.credentials.lock().unwrap().len(),
+            1,
+            "an unreadable store is never rewritten"
+        );
     }
 
     #[tokio::test]
@@ -3163,9 +3885,15 @@ pub(crate) mod tests {
         assert_eq!(desktop.password("a").as_deref(), Some("pw-a-desktop"));
         assert_eq!(desktop.password("b").as_deref(), Some("pw-b-laptop"));
         let cloud = vault_passwords(&vault);
-        assert_eq!((cloud["a"].as_str(), cloud["b"].as_str()), ("pw-a-desktop", "pw-b-laptop"));
+        assert_eq!(
+            (cloud["a"].as_str(), cloud["b"].as_str()),
+            ("pw-a-desktop", "pw-b-laptop")
+        );
         let settings = vault_payload(&vault).settings.unwrap();
-        assert_eq!((&settings["theme"], &settings["fontSize"]), (&json!("light"), &json!(16)));
+        assert_eq!(
+            (&settings["theme"], &settings["fontSize"]),
+            (&json!("light"), &json!(16))
+        );
     }
 
     #[tokio::test]
@@ -3186,8 +3914,20 @@ pub(crate) mod tests {
         laptop.sync().await;
         let result = desktop.sync().await;
 
-        assert_eq!(result.conflicts, [SyncConflict::new(ConflictKind::Credentials, "host"), SyncConflict::new(ConflictKind::Setting, "theme")]);
-        assert!(result.message.contains("2 conflicts — cloud copy kept: host (credentials), setting theme."), "got: {}", result.message);
+        assert_eq!(
+            result.conflicts,
+            [
+                SyncConflict::new(ConflictKind::Credentials, "host"),
+                SyncConflict::new(ConflictKind::Setting, "theme")
+            ]
+        );
+        assert!(
+            result
+                .message
+                .contains("2 conflicts — cloud copy kept: host (credentials), setting theme."),
+            "got: {}",
+            result.message
+        );
         assert_eq!(desktop.setting("theme"), Some(json!("solarized")));
         assert_eq!(desktop.password("a").as_deref(), Some("laptop-pw"));
     }
@@ -3216,7 +3956,11 @@ pub(crate) mod tests {
     async fn sync_holds_back_a_mass_delete_from_the_cloud_copy_until_confirmed() {
         let (vault, base) = new_vault();
         let items = many("h", MASS_DELETE_THRESHOLD);
-        let refs: Vec<(&str, &str)> = items.iter().map(|(id, name)| (id.as_str(), name.as_str())).chain([("keep", "keep")]).collect();
+        let refs: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .chain([("keep", "keep")])
+            .collect();
         let (mut desktop, mut laptop) = two_synced_devices(&base, &refs).await;
         laptop.save_password("h0", "pw");
 
@@ -3228,12 +3972,30 @@ pub(crate) mod tests {
 
         // The laptop's automatic run keeps everything and leaves the cloud copy alone.
         let result = laptop.sync().await;
-        assert_eq!(result.deletes_held, Some(HeldDeletes { local: 0, remote: MASS_DELETE_THRESHOLD }));
+        assert_eq!(
+            result.deletes_held,
+            Some(HeldDeletes {
+                local: 0,
+                remote: MASS_DELETE_THRESHOLD
+            })
+        );
         assert_eq!(result.bookmarks_removed, 0);
         assert_eq!(laptop.bookmark_names().len(), MASS_DELETE_THRESHOLD + 1);
-        assert_eq!(laptop.password("h0").as_deref(), Some("pw"), "a held bookmark keeps its credential");
-        assert_eq!(vault_bookmark_names(&vault), ["keep"], "holding back is not re-adding");
-        assert!(result.message.contains("9 bookmark deletions held back"), "got: {}", result.message);
+        assert_eq!(
+            laptop.password("h0").as_deref(),
+            Some("pw"),
+            "a held bookmark keeps its credential"
+        );
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["keep"],
+            "holding back is not re-adding"
+        );
+        assert!(
+            result.message.contains("9 bookmark deletions held back"),
+            "got: {}",
+            result.message
+        );
 
         // Still held on the next automatic run; a confirmed manual run applies them.
         assert!(laptop.sync().await.deletes_held.is_some());
@@ -3248,7 +4010,11 @@ pub(crate) mod tests {
     async fn sync_holds_back_a_local_mass_delete_until_confirmed() {
         let (vault, base) = new_vault();
         let items = many("h", MASS_DELETE_THRESHOLD);
-        let refs: Vec<(&str, &str)> = items.iter().map(|(id, name)| (id.as_str(), name.as_str())).chain([("keep", "keep")]).collect();
+        let refs: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .chain([("keep", "keep")])
+            .collect();
         let (mut desktop, mut laptop) = two_synced_devices(&base, &refs).await;
 
         for (id, _) in &items {
@@ -3256,9 +4022,19 @@ pub(crate) mod tests {
         }
         let result = desktop.sync().await;
 
-        assert_eq!(result.deletes_held, Some(HeldDeletes { local: MASS_DELETE_THRESHOLD, remote: 0 }));
+        assert_eq!(
+            result.deletes_held,
+            Some(HeldDeletes {
+                local: MASS_DELETE_THRESHOLD,
+                remote: 0
+            })
+        );
         assert_eq!(desktop.bookmark_names(), ["keep"], "they stay deleted here");
-        assert_eq!(vault_bookmark_names(&vault).len(), MASS_DELETE_THRESHOLD + 1, "but the cloud copy keeps them");
+        assert_eq!(
+            vault_bookmark_names(&vault).len(),
+            MASS_DELETE_THRESHOLD + 1,
+            "but the cloud copy keeps them"
+        );
         laptop.sync().await;
         assert_eq!(laptop.bookmark_names().len(), MASS_DELETE_THRESHOLD + 1);
 
@@ -3270,7 +4046,11 @@ pub(crate) mod tests {
     async fn sync_lets_a_few_deletes_through_unconfirmed() {
         let (vault, base) = new_vault();
         let items = many("h", MASS_DELETE_THRESHOLD - 1);
-        let refs: Vec<(&str, &str)> = items.iter().map(|(id, name)| (id.as_str(), name.as_str())).chain([("keep", "keep")]).collect();
+        let refs: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .chain([("keep", "keep")])
+            .collect();
         let (mut desktop, _laptop) = two_synced_devices(&base, &refs).await;
 
         for (id, _) in &items {
@@ -3298,13 +4078,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn sync_carries_out_deleting_every_bookmark() {
         let (vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "one"), ("b", "two")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "one"), ("b", "two")]).await;
 
         desktop.delete_bookmark("a");
         desktop.delete_bookmark("b");
         let result = desktop.sync().await;
 
-        assert!(desktop.bookmark_names().is_empty(), "not restored from the cloud copy");
+        assert!(
+            desktop.bookmark_names().is_empty(),
+            "not restored from the cloud copy"
+        );
         assert_eq!(result.bookmarks_added, 0);
         assert!(vault_bookmark_names(&vault).is_empty());
         laptop.sync().await;
@@ -3329,10 +4113,17 @@ pub(crate) mod tests {
 
         let result = desktop.sync().await;
 
-        assert_eq!(desktop.bookmark_names(), ["one", "two"], "unrelated copy: union, nothing deleted");
+        assert_eq!(
+            desktop.bookmark_names(),
+            ["one", "two"],
+            "unrelated copy: union, nothing deleted"
+        );
         assert_eq!(result.bookmarks_removed, 0);
         assert_eq!(vault_bookmark_names(&vault), ["one", "two"]);
-        assert!(vault_payload(&vault).lineage.is_some(), "and the cloud copy is stamped again");
+        assert!(
+            vault_payload(&vault).lineage.is_some(),
+            "and the cloud copy is stamped again"
+        );
     }
 
     #[tokio::test]
@@ -3361,7 +4152,11 @@ pub(crate) mod tests {
                 observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 (200, br#"{"version":2}"#.to_vec(), vec![])
             } else {
-                (503, br#"{"message":"temporarily unavailable"}"#.to_vec(), vec![])
+                (
+                    503,
+                    br#"{"message":"temporarily unavailable"}"#.to_vec(),
+                    vec![],
+                )
             }
         });
         let device = FakeDevice::new(&url, "laptop");
@@ -3373,7 +4168,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn push_only_can_replace_a_legacy_vault_at_its_current_version() {
-        let legacy = STANDARD.encode(encryption::encrypt_sync_blob(b"{\"bookmarks\":[]}", "old-pass").unwrap());
+        let legacy = STANDARD
+            .encode(encryption::encrypt_sync_blob(b"{\"bookmarks\":[]}", "old-pass").unwrap());
         let vault: MockVault = Arc::new(Mutex::new((Some(("e2e-v1".into(), legacy)), 3)));
         let url = spawn_vault_mock(vault.clone());
         let device = FakeDevice::new(&url, "laptop");
@@ -3387,7 +4183,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn push_only_on_top_of_the_synced_copy_carries_deletes() {
         let (_vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "keep"), ("b", "drop")]).await;
         desktop.sync().await; // picks up the version the laptop's first sync may have left
 
         desktop.delete_bookmark("b");
@@ -3402,7 +4199,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn pull_merge_leaves_local_changes_for_the_next_sync() {
         let (vault, base) = new_vault();
-        let (mut desktop, mut laptop) = two_synced_devices(&base, &[("a", "host-a"), ("b", "host-b")]).await;
+        let (mut desktop, mut laptop) =
+            two_synced_devices(&base, &[("a", "host-a"), ("b", "host-b")]).await;
 
         laptop.save_bookmark(bookmark("b", "renamed-on-laptop"));
         laptop.sync().await;
@@ -3411,12 +4209,22 @@ pub(crate) mod tests {
         let result = pull_only(&desktop, &mut config, false).await.unwrap();
         desktop.config = config;
 
-        assert_eq!(desktop.bookmark_names(), ["renamed-on-desktop", "renamed-on-laptop"]);
+        assert_eq!(
+            desktop.bookmark_names(),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
         assert_eq!(result.bookmarks_updated, 1);
-        assert_eq!(vault_bookmark_names(&vault), ["host-a", "renamed-on-laptop"], "a pull uploads nothing");
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["host-a", "renamed-on-laptop"],
+            "a pull uploads nothing"
+        );
 
         desktop.sync().await;
-        assert_eq!(vault_bookmark_names(&vault), ["renamed-on-desktop", "renamed-on-laptop"]);
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
     }
 
     #[tokio::test]
@@ -3430,18 +4238,29 @@ pub(crate) mod tests {
                 g.1 += 1;
             }
         });
-        let (mut desktop, _laptop) = two_synced_devices(&base, &[("a", "host-a"), ("b", "host-b")]).await;
+        let (mut desktop, _laptop) =
+            two_synced_devices(&base, &[("a", "host-a"), ("b", "host-b")]).await;
 
         // The laptop's upload lands after the desktop's pull and before its push.
         let mut theirs = vault_payload(&vault);
-        theirs.bookmarks.iter_mut().filter(|c| c.id == "b").for_each(|c| c.name = "renamed-on-laptop".into());
+        theirs
+            .bookmarks
+            .iter_mut()
+            .filter(|c| c.id == "b")
+            .for_each(|c| c.name = "renamed-on-laptop".into());
         *staged.lock().unwrap() = Some(serde_json::to_string(&theirs).unwrap());
         desktop.save_bookmark(bookmark("a", "renamed-on-desktop"));
         let result = desktop.sync().await;
 
         assert!(result.pushed);
-        assert_eq!(desktop.bookmark_names(), ["renamed-on-desktop", "renamed-on-laptop"]);
-        assert_eq!(vault_bookmark_names(&vault), ["renamed-on-desktop", "renamed-on-laptop"]);
+        assert_eq!(
+            desktop.bookmark_names(),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
+        assert_eq!(
+            vault_bookmark_names(&vault),
+            ["renamed-on-desktop", "renamed-on-laptop"]
+        );
     }
 
     #[tokio::test]
@@ -3454,15 +4273,28 @@ pub(crate) mod tests {
         let mut laptop = FakeDevice::new(&base, "laptop");
         laptop.sync().await;
 
-        desktop.set_setting("quickButtons", json!([button("shared"), button("from-desktop")]));
-        laptop.set_setting("quickButtons", json!([button("shared"), button("from-laptop")]));
+        desktop.set_setting(
+            "quickButtons",
+            json!([button("shared"), button("from-desktop")]),
+        );
+        laptop.set_setting(
+            "quickButtons",
+            json!([button("shared"), button("from-laptop")]),
+        );
         laptop.sync().await;
         let result = desktop.sync().await;
 
-        let merged = json!([button("shared"), button("from-desktop"), button("from-laptop")]);
+        let merged = json!([
+            button("shared"),
+            button("from-desktop"),
+            button("from-laptop")
+        ]);
         assert!(result.conflicts.is_empty(), "got: {:?}", result.conflicts);
         assert_eq!(desktop.setting("quickButtons"), Some(merged.clone()));
-        assert_eq!(vault_payload(&vault).settings.unwrap()["quickButtons"], merged);
+        assert_eq!(
+            vault_payload(&vault).settings.unwrap()["quickButtons"],
+            merged
+        );
 
         // The laptop takes the desktop's list as it is, and that is the end of it.
         let version = vault_version(&vault);
