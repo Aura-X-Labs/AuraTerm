@@ -134,7 +134,7 @@ impl SerialParams {
     }
 
     /// Check the numeric fields shared by native commands and saved sessions.
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if self.baud_rate == 0 {
             return Err("Baud rate must be greater than zero".to_string());
         }

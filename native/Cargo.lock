@@ -532,6 +532,7 @@ name = "auraterm-native"
 version = "0.5.1"
 dependencies = [
  "async-channel 2.5.0",
+ "auraterm-protocols",
  "auraterm-services",
  "auraterm-session-core",
  "auraterm-terminal-model",
@@ -548,6 +549,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "auraterm-protocols"
+version = "0.1.0"
+dependencies = [
+ "russh",
+ "serde",
+ "serde_json",
+ "serialport",
+ "tokio",
+]
+
+[[package]]
 name = "auraterm-services"
 version = "0.5.1"
 dependencies = [
@@ -556,6 +568,7 @@ dependencies = [
  "argon2 0.5.3",
  "async-trait",
  "auraterm-command",
+ "auraterm-protocols",
  "auraterm-session-core",
  "base64 0.21.7",
  "ed25519-dalek 2.2.0",
@@ -572,7 +585,6 @@ dependencies = [
  "russh-sftp",
  "serde",
  "serde_json",
- "serialport",
  "sha2 0.10.9",
  "subtle",
  "tempfile",

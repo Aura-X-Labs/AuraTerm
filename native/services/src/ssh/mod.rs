@@ -50,8 +50,9 @@ pub(super) async fn connect_local_agent_stream() -> Result<LocalAgentStream, Str
         .map_err(|error| format!("OpenSSH agent and Pageant are unavailable: {error}"))
 }
 
-mod auth;
-use auth::{authenticate_with_decoded_key, decode_private_key};
+use auraterm_protocols::ssh_auth::{
+    self as auth, authenticate_with_decoded_key, decode_private_key,
+};
 mod forwarding;
 mod known_hosts;
 pub mod native_link;

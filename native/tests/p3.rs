@@ -42,6 +42,28 @@ fn request() -> OpenTerminalRequest {
 }
 
 #[test]
+fn native_and_services_share_rfc2217_negotiation_state() {
+    use auraterm_native::{transport::Endpoint, util::TelnetIacFilter};
+    use svc::rfc2217::{ComPortState, SET_BAUDRATE, subnegotiation};
+
+    let Endpoint::Rfc(_, _, params, adopt) =
+        Endpoint::parse("rfc2217 localhost 2217 115200").unwrap()
+    else {
+        panic!("expected RFC 2217 endpoint");
+    };
+    let mut codec = TelnetIacFilter::with_com_port(ComPortState::new(params, adopt));
+    codec.initial_negotiation();
+    codec.push(&[255, 253, 44]); // IAC DO COM-PORT-OPTION
+    let reply = subnegotiation(SET_BAUDRATE + 100, &9600_u32.to_be_bytes());
+    let filtered: svc::util::TelnetFiltered = codec.push(&reply);
+    assert!(filtered.data.is_empty());
+    let state = codec.com_port().unwrap();
+    assert_eq!(state.requested().baud_rate, 115200);
+    assert_eq!(state.effective().baud_rate, 9600);
+    assert!(state.confirmed().baud_rate);
+}
+
+#[test]
 fn view_only_expiry_revoke_and_stale_lease() {
     let temp = Temp::new();
     let flow = Workflows::new(temp.0.clone());

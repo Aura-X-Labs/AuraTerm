@@ -12,7 +12,7 @@ cargo run --locked --manifest-path native/Cargo.toml --features workflows -- --p
 
 - `workflows` 包含 SSH。只开默认功能或 `--features ssh` 可保留原验证路径。请在普通预览窗口点击 Connect 创建 SSH 连接。单独的 `--ssh` 参数仍是验证入口。
 - 示例工作区写到 `lab.json`，服务写到同目录 `lab.services/`。省略参数时使用预览目录下的 `workspace.json` 和 `workspace.services/`。不要指定稳定版目录。保存工作区和保存服务配置彼此独立。服务设置及密钥会立即写入预览目录，退出时不会自动删除。
-- [进程内服务](../../../native/services/src/lib.rs)直接编译共用 Rust 模块。[命令适配器](../../../native/services/command/src/lib.rs)按签名注入状态，限制可调用命令。没有启动第二个 Tauri 窗口或 WebView。[会话路由](../../../native/src/workflows.rs)使用当前窗格租约，SSH 文件和隧道复用已校验指纹的连接。
+- [进程内服务](../../../native/services/src/lib.rs)和应用现在通过 Cargo 共用[协议库](../../../native/protocols/src/lib.rs)。[命令适配器](../../../native/services/command/src/lib.rs)按签名注入状态，限制可调用命令。[会话路由](../../../native/src/workflows.rs)使用当前窗格租约，SSH 文件和隧道复用已校验指纹的连接。
 - [原生工具栏](../../../native/src/workspace_ui/tools.rs)在窗口底部。Ctrl+Shift+P 开关工具面板，输入框按 Enter 提交、Esc 放弃、Ctrl+U 清空。多字段以 `|` 分隔。单行最多 4096 字节。密码保留最后一个字段的空格，按提示紧接分隔符输入。路径不支持分隔符。Copy 会复制整个结果区，可能包含邀请码、路径和终端内容，使用后可点 Clear。日志为明文。
 - 账号入口连接真实 AuraXLab。只使用独立测试账号。登录不自动开启控制台。手动合并、发布分享、操作远端文件、删除账号都可能改变外部数据。下方自动复测不执行真实云端写入或删除。
 
@@ -77,10 +77,10 @@ Windows 首次按名称查询发现一个未识别计数。重新按进程 ID �
 - `--p3-smoke` 使用临时配置和受控 Shell，通过 GPUI 输入路径提交正则及合成回显，检查规则命中、日志不含输入的正则、上下文预览和同步状态。Windows 首次检查使用唯一回显次数，无法区别重绘。最终检查使用不同的正则和输出标记。两端均打印 `AURATERM_P3_SMOKE log=ok rule=ok private_prompt=ok context=ok sync_status=ok`。
 - Ubuntu 用普通测试用户执行 `python3 native/tests/p3_loopback.py`，需要 OpenSSH 服务端、ssh-keygen 和已构建的 native/target。脚本创建临时主机密钥和客户端密钥，仅在回环高端口启动临时服务，退出后停止服务及清理目录。SFTP/SCP 中文样本双向逐字节相等，SFTP 从 512 字节恢复、建目录和文本读写删除通过。64 MiB 上传进入进度状态后取消。三种隧道均验证双向收发及停止。另在监听存活时切断测试 TCP 流，确认退出事件、句柄注销及端口释放，重连后可再次列目录。
 - 在隔离的 Xvfb 和窗口管理器会话中执行 `AURA_ISOLATED_X11=1 python3 native/tests/workspace_x11.py native/target/debug/auraterm-native`。仅在专用测试桌面使用该标志。
-- Windows 稳定版复测命令如下，包含同步冲突、批量删除拦截、审批、传输、转发及 AI。
+- Windows 的 68 项专项结果来自 [P3 当时的稳定版](https://github.com/Aura-X-Labs/AuraTerm/blob/c060feeceb06bf4945349fe7dc8390a91affe809/src-tauri/Cargo.toml)。在当前工作树中用以下命令复测原生服务和共享协议。
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml --locked -- cloud_sync::tests::sync_ assist_host::tests::approval_required ssh::transfer::tests:: ssh::forwarding::tests:: zmodem::tests:: relay_provider::tests:: ai::tests::
+cargo test --manifest-path native/Cargo.toml --locked -p auraterm-services -p auraterm-protocols
 ```
 
 ## 尚未签收的场景

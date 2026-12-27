@@ -1,12 +1,10 @@
 //! Optional single-hop test transport. Never reads the stable app's trust
 //! database. A pinned host key is mandatory before offering the test key.
-#[cfg_attr(feature = "workflows", allow(dead_code))]
-#[path = "../services/src/ssh/auth.rs"]
-mod auth;
 mod loopback;
 pub use loopback::numbered_echo;
 #[cfg(test)]
 mod tests;
+use auraterm_protocols::ssh_auth as auth;
 use auraterm_session_core::{
     pty_broker::{
         CloseReason, LocalTerminalPort, OpenTerminalRequest, TerminalHandle, TerminalSize,

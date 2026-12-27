@@ -73,6 +73,6 @@ Ubuntu 24.04 的 [Xfwm4 复测](results/linux-local.json) 使用同样的显示�
 
 | 平台 | 稳定版约束 |
 |---|---|
-| Windows | [Tauri 环境](https://v2.tauri.app/start/prerequisites/) 需要 WebView2。[NSIS](../../src-tauri/tauri.conf.json) 按当前用户安装。[MSIX 脚本](../../scripts/package-msix.ps1) 使用 SDK 的 MakeAppx，清单默认最低版本为 `10.0.19041.0`，可由 `AURATERM_MSIX_MIN_VERSION` 覆盖。脚本生成未签名包，商店接收时签名。MSIX 当前保留本地 Shell。 |
-| macOS | 直接下载构建生成 APP 和 DMG。[商店配置](../../src-tauri/tauri.appstore.conf.json) 单独指定 macOS 12.0 和 App Sandbox。[商店脚本](../../scripts/package-appstore.sh) 检查描述文件、应用及安装包签名，启用 `app-store` 并禁用本地 Shell。商店最低系统版本仅适用于该配置。 |
+| Windows | [Tauri 环境](https://v2.tauri.app/start/prerequisites/) 需要 WebView2。[NSIS](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/tauri.conf.json) 按当前用户安装。[MSIX 脚本](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/scripts/package-msix.ps1) 使用 SDK 的 MakeAppx，清单默认最低版本为 `10.0.19041.0`，可由 `AURATERM_MSIX_MIN_VERSION` 覆盖。脚本生成未签名包，商店接收时签名。MSIX 当前保留本地 Shell。 |
+| macOS | 直接下载构建生成 APP 和 DMG。[商店配置](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/tauri.appstore.conf.json) 单独指定 macOS 12.0 和 App Sandbox。[商店脚本](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/scripts/package-appstore.sh) 检查描述文件、应用及安装包签名，启用 `app-store` 并禁用本地 Shell。商店最低系统版本仅适用于该配置。 |
 | Linux | 旧版依赖 GTK 3、WebKitGTK 4.1、AppIndicator、librsvg、libudev 和 patchelf。发布前在拟支持的最旧发行版检查 glibc 和动态链接库。[Tauri AppImage 说明](https://v2.tauri.app/distribute/appimage/) 建议在提供所需 WebKitGTK 版本的旧系统上构建。CI 生成包只能证明在该镜像上打包成功。 |

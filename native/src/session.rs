@@ -113,7 +113,7 @@ impl Session {
                         state.input_error = None;
                     }
                     repaint();
-                    let mut detector = crate::detector::Detector::default();
+                    let mut detector = auraterm_protocols::zmodem::Detector::default();
                     while let Ok((at, event)) = rx.recv_blocking() {
                         let mut state = screen.lock().unwrap();
                         state.peak = state.peak.max((rx.len() + 1).min(CAPACITY));

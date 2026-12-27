@@ -44,7 +44,7 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 - [预览快照](../../../native/src/profile.rs)读取 v1 的 tabs、paneLayout、focusedPaneId 和 activeTabId。去重、折叠失效引用、排除临时协助和中继会话。额外的 nativeGroups 记录每组分屏。恢复时本地 Shell 重新启动，外部会话离线等待手动重连。不会恢复进程或历史输出。
 - 默认文件是 Windows 的 `%LOCALAPPDATA%/auraterm-native-preview/workspace.json` 或 Linux 的 `$XDG_CONFIG_HOME/auraterm-native-preview/workspace.json`，未设置 XDG 时使用 `~/.config`。最多 100 个会话、8 MiB。写入同目录临时文件，刷盘后替换，拒绝覆盖没有预览标记的文件。Unix 新文件权限 0600。
 - 保留非敏感设置、书签和会话扩展数据，过滤密码、私钥、口令、自动登录规则和连接后命令等字段。快照仍包含主机、用户名、路径、标题和未知扩展字段，需按私人配置保管。没有云同步、旧版回写或配置降级导出。
-- [协议适配](../../../native/src/transport.rs)复用稳定版 serial_link、serial_params、rfc2217 和提取的 [Telnet 编解码](../../../src-tauri/src/telnet_codec.rs)。网络和串口 I/O 在工作线程执行。输入采用 128 条有界命令队列，连接事件队列容量 32，队满时反馈错误。SSH 沿用固定指纹认证路径。
+- [协议适配](../../../native/src/transport.rs)通过[串口链路](../../../native/src/serial_link.rs)处理串口读写。当前应用和服务通过[协议库](../../../native/protocols/src/lib.rs)共用串口参数、RFC 2217 和 [Telnet 编解码](../../../native/protocols/src/telnet_codec.rs)。网络和串口 I/O 在工作线程执行。输入采用 128 条有界命令队列，连接事件队列容量 32，队满时反馈错误。SSH 沿用固定指纹认证路径。
 
 ## 回归记录
 

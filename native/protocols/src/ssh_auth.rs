@@ -6,7 +6,7 @@ use russh::{
 use std::sync::Arc;
 
 /// Only the service layer can defer trust decisions to its known-hosts store.
-pub(crate) fn check_fingerprint(
+pub fn check_fingerprint(
     host_key: &PublicKeyOrCertificate,
     expected: Option<&str>,
 ) -> Option<(String, bool)> {
@@ -20,7 +20,7 @@ pub(crate) fn check_fingerprint(
 }
 
 /// Decode an OpenSSH/PEM private key. An empty passphrase means none.
-pub(crate) fn decode_private_key(
+pub fn decode_private_key(
     key: &str,
     passphrase: Option<&str>,
 ) -> Result<russh::keys::PrivateKey, String> {
@@ -30,7 +30,7 @@ pub(crate) fn decode_private_key(
 
 /// Offer one already-decoded key. The server's verdict comes back as-is so the
 /// caller decides what a rejection means.
-pub(crate) async fn authenticate_with_decoded_key<H: client::Handler>(
+pub async fn authenticate_with_decoded_key<H: client::Handler>(
     session: &mut client::Handle<H>,
     user: String,
     key: Arc<russh::keys::PrivateKey>,
