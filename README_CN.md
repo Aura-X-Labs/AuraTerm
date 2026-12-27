@@ -41,7 +41,16 @@ Windows 上安装了 MinGW Make 时使用 `mingw32-make run`。也可以直接�
 - [服务与限制](plans/gpui-baseline/p3/README.md)涵盖文件传输、隧道、日志、AI、同步与协助。同步默认关闭，主动执行的远程操作会访问真实服务。
 - [安装、迁移和回退](plans/gpui-baseline/p4/README.md)使用独立的预览数据目录。只导入脱敏副本。`make release` 将 `STABLE_VERSION` 与更新日志同步到本地网站仓库，不发布原生预览包。
 
-界面位于 `native/src`，原生服务位于 `native/services`。[会话核心](crates/session-core)管理 PTY 和事件分发，[终端模型](crates/terminal-model)处理字节流和网格。贡献前请阅读[贡献指南](CONTRIBUTING.md)并运行 `make test`。
+## 项目结构
+
+| 模块 | 代码入口 |
+| --- | --- |
+| GPUI 界面 | [工作区](native/src/workspace_ui.rs)管理标签页和分屏，[窗格](native/src/pane.rs)处理输入并绘制终端网格。 |
+| 终端 | [会话](native/src/session.rs)将[会话核心](crates/session-core)分发的输出交给[终端模型](crates/terminal-model)解析。 |
+| 连接 | [连接配置](native/src/transport/endpoint.rs)解析命令和已保存的会话，[传输层](native/src/transport.rs)负责读写。 |
+| 服务 | [工作流](native/src/workflows.rs)将界面与文件传输、同步等[原生服务](native/services/src)连接起来。 |
+
+贡献前请阅读[贡献指南](CONTRIBUTING.md)并运行 `make test`。
 
 ## 许可证
 

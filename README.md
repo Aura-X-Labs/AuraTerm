@@ -41,7 +41,16 @@ On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command
 - [Workflows and limitations](plans/gpui-baseline/p3/README.md) covers transfers, tunnels, logs, AI, sync and assistance. Sync defaults to off. Explicit remote operations can affect real services.
 - [Packaging, migration and rollback](plans/gpui-baseline/p4/README.md) uses separate preview storage. Import only sanitized copies. `make release` syncs `STABLE_VERSION` and the changelog to the local site checkout without publishing preview packages.
 
-The UI lives in `native/src` and the services in `native/services`. The [session core](crates/session-core) manages PTYs and event distribution. The [terminal model](crates/terminal-model) handles the byte stream and grid. Read [CONTRIBUTING.md](CONTRIBUTING.md) and run `make test` before opening a pull request.
+## Project layout
+
+| Area | Where to start |
+| --- | --- |
+| GPUI | [Workspace](native/src/workspace_ui.rs) manages tabs and splits. [Pane](native/src/pane.rs) handles input and draws the terminal grid. |
+| Terminal | [Session](native/src/session.rs) feeds output from the [session core](crates/session-core) into the [terminal model](crates/terminal-model). |
+| Connections | [Endpoint](native/src/transport/endpoint.rs) parses commands and saved sessions. [Transport](native/src/transport.rs) handles connection I/O. |
+| Services | [Workflows](native/src/workflows.rs) connects the UI to [native services](native/services/src) such as file transfers and sync. |
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and run `make test` before opening a pull request.
 
 ## License
 

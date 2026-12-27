@@ -1,15 +1,17 @@
 # AuraTerm 0.4.2 迁移基线
 
-> 以下是迁移时的历史记录。旧版源码和对照脚本可在 [905285e](https://github.com/Aura-X-Labs/AuraTerm/tree/905285e) 查阅。当前版本的构建和测试命令见[开发说明](../../README_CN.md)。配对性能样本的旧版数据列现为 `baseline`。
+> 以下是迁移时的历史记录。当前版本的构建和测试命令见[开发说明](../../README_CN.md)。
 
-P0 记录稳定版构建、功能范围、环境、固定负载和 GPUI 窗口验证。先查[各平台结果](results/README.md)，再按下列步骤复测。完整行为见 [30 个 Vue 组件与渠道清单](components.md)，工具链、显卡和打包要求见[平台说明](platforms.md)。[迁移路线第 4 节](../GPUI-MIGRATION.md)的同机发行版性能和真实交互仍属 P1，默认入口保留 Tauri。
+P0 记录稳定版构建、功能范围、环境、固定负载和 GPUI 窗口验证。先查[各平台结果](results/README.md)，再按下列步骤复测。完整行为见 [30 个 Vue 组件与渠道清单](components.md)，工具链、显卡和打包要求见[平台说明](platforms.md)。[迁移路线第 4 节](../GPUI-MIGRATION.md)的同机发行版性能和真实交互属于 P1。
 
 ## 复测 P0
 
-从当前源码根目录执行。稳定版对照固定为 `d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02`，切勿用所在分支重新解析依赖。下例需要本地 Git 历史、Python 3.13、Node 24 和平台工具链。选用未占用的目录和报告文件名。Windows 上可用 PowerShell，若 npm 脚本被策略阻止，使用 `npm.cmd`。
+从当前仓库根目录分别检出[旧版对照工具](https://github.com/Aura-X-Labs/AuraTerm/tree/905285e822ca5dae1e752dff5309dbc8baf2c105)和 [0.4.2 稳定版](https://github.com/Aura-X-Labs/AuraTerm/tree/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02)，在两个独立工作树中复测，保留各自的锁文件。下例需要本地 Git 历史、Python 3.13、Node 24 和平台工具链。选用未占用的目录和报告文件名。Windows 上可用 PowerShell，若 npm 脚本被策略阻止，使用 `npm.cmd`。
 
 ```sh
+git worktree add --detach ../AuraTerm-baseline-tools 905285e822ca5dae1e752dff5309dbc8baf2c105
 git worktree add --detach ../AuraTerm-042 d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02
+cd ../AuraTerm-baseline-tools
 python scripts/gpui-baseline/reference.py ../AuraTerm-042
 python -m unittest discover -s scripts/gpui-baseline -p "test_*.py"
 python scripts/gpui-baseline/workload.py logs --file p0-full.bin
@@ -18,19 +20,19 @@ python scripts/gpui-baseline/p0.py --output window.json
 cargo run --locked --release --manifest-path crates/terminal-model/Cargo.toml --example replay -- p0-full.bin
 ```
 
-在对照工作树内执行下列命令。将 `../AuraTerm` 替换为上一步源码目录的实际相对路径。前两项可复现前端构建。完整发行构建需要[各系统的额外依赖](platforms.md)，保留 npm 包装脚本以同步版本。使用 `--no-bundle` 只构建程序，复核安装包时按平台表换成 `--target <目标>`。最后再次核对锁文件。不要在个人账号下启动对照版或将测试包发布到正式渠道。
+从工具工作树切换到 0.4.2 工作树后再安装依赖，确保两条 Node 命令加载稳定版的 xterm.js。完整发行构建需要[各系统的额外依赖](platforms.md)，保留 npm 包装脚本以同步版本。使用 `--no-bundle` 只构建程序，复核安装包时按平台表换成 `--target <目标>`。最后再次核对锁文件。不要在个人账号下启动对照版或将测试包发布到正式渠道。
 
 ```sh
 cd ../AuraTerm-042
-npm ci --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 npm run build
-node ../AuraTerm/crates/terminal-model/tests/xterm.mjs
-node ../AuraTerm/scripts/gpui-baseline/xterm.cjs ../AuraTerm/p0-full.bin
+node ../AuraTerm-baseline-tools/crates/terminal-model/tests/xterm.mjs
+node ../AuraTerm-baseline-tools/scripts/gpui-baseline/xterm.cjs ../AuraTerm-baseline-tools/p0-full.bin
 npm run tauri build -- --no-bundle
-python ../AuraTerm/scripts/gpui-baseline/reference.py .
+python ../AuraTerm-baseline-tools/scripts/gpui-baseline/reference.py .
 ```
 
-[三平台工作流](../../.github/workflows/gpui-p0.yml) 在推送到 `p0/gpui-baseline-*` 分支并改动指定路径时触发。工作流进入默认分支后也可以从 GitHub 网页手动运行。工作流使用单独的稳定版检出、关闭 npm 安装脚本、重建前端，并保留两端回放日志、样本摘要和开窗 JSON。稳定版安装包的构建记录来自[对照提交自己的 CI](platforms.md)。即使开窗失败，仍尝试执行离线步骤，工作流保留失败状态。
+[旧版三平台工作流](https://github.com/Aura-X-Labs/AuraTerm/blob/905285e822ca5dae1e752dff5309dbc8baf2c105/.github/workflows/gpui-p0.yml) 单独检出稳定版，禁用 npm 安装脚本并重建前端，并保留两端回放日志、样本摘要和开窗 JSON。稳定版安装包的构建记录来自[对照提交自己的 CI](platforms.md)。[当前工作流](../../.github/workflows/gpui-p0.yml) 验证原生程序开窗和离线回放。向 `p0/gpui-baseline-*` 分支推送指定路径的变更或在 GitHub 手动运行即可触发。即使开窗失败，工作流仍尝试执行离线步骤并保留失败状态。
 
 ## Windows 原始构建记录
 
@@ -70,11 +72,11 @@ python ../AuraTerm/scripts/gpui-baseline/reference.py .
 | macOS arm64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [虚拟 Metal 四屏通过](results/README.md)，实机 IME 和实际呈现待测 |
 | Linux x64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [X11 软件渲染四屏通过](results/README.md)，物理 GPU、Wayland、IME 和实际呈现待测 |
 
-每台机器单独建立记录。稳定版在干净的 0.4.2 副本运行 `npm ci` 和 `npm run tauri build -- --no-bundle`，原生版运行 `cargo build --manifest-path native/Cargo.toml --release --locked --features ssh`。使用分开的测试系统账号或配置目录，禁用同步，避免访问个人密钥和书签。每轮交替启动顺序，固定 CPU 电源策略、缩放、分辨率、刷新率、字体与实际字号、历史、行列数、shell 及编译优化级别。记录启动参数和测量工具误差。
+每台机器单独建立记录。稳定版在 `AuraTerm-042` 工作树中运行 `npm ci --ignore-scripts` 和 `npm run tauri build -- --no-bundle`，原生版在 `AuraTerm-baseline-tools` 工作树中运行 `cargo build --manifest-path native/Cargo.toml --release --locked --features ssh`。下文的 Python 命令均在工具工作树中执行。使用分开的测试系统账号或配置目录，禁用同步，避免访问个人密钥和书签。每轮交替启动顺序，固定 CPU 电源策略、缩放、分辨率、刷新率、字体与实际字号、历史、行列数、shell 及编译优化级别。记录启动参数和测量工具误差。
 
 1. 冷、热各至少 10 次。冷启动在重启并稳定后首次打开，热启动先预热再完全退出。记录启动请求、首帧、首个可输入提示符三时点。用无个人启动脚本的固定 shell，对照提示符后能立即输入。统计从启动请求至可输入提示符的时间，首帧另存。
 2. 在会话中运行 `python scripts/gpui-baseline/workload.py echo`。等待 READY，依次循环输入 a 到 z 的单个按键，逐个等对应编号与字符**显示**后再输入下一个。500 次后自动退出，Esc 可中断。通过同一时间源的输入事件与呈现轨迹或高速录像计时，禁止用程序收到字符或写入 stdout 的时刻代替显示。漏号、错屏、重复时保留轨迹并判正确性失败。
-3. 分别测试单屏空闲、四屏持续输出、受控 SSH 三组。四屏的一格执行 echo，其余三格各运行 `python scripts/gpui-baseline/workload.py logs`。SSH 端运行相同 echo，独立记录网络往返时间。另记旧版 [queueTerminalInput](../../src/TerminalComponent.vue) 约 10 毫秒合并等待的入队和 flush 时刻，保留未经修正的原始结果，另做相同合并条件下的诊断。旧版 [rendererMode](../../src/settings.ts) 保持 auto，逐轮确认可见终端实际启用 WebGL 或回落 DOM。中途切换渲染器的轮次重测。
+3. 分别测试单屏空闲、四屏持续输出、受控 SSH 三组。四屏的一格执行 echo，其余三格各运行 `python scripts/gpui-baseline/workload.py logs`。SSH 端运行相同 echo，独立记录网络往返时间。另记旧版 [queueTerminalInput](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/TerminalComponent.vue) 约 10 毫秒合并等待的入队和 flush 时刻，保留未经修正的原始结果，另做相同合并条件下的诊断。旧版 [rendererMode](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/settings.ts) 保持 auto，逐轮确认可见终端实际启用 WebGL 或回落 DOM。中途切换渲染器的轮次重测。
 4. 每组 1、10、50、100 个总会话，分开记一格可见和四格可见，其余在后台。稳定 60 秒后采集完整进程树内存、CPU、GPU、标签切换时长，单列 Shell 与子进程。为每个平台固定一种共享页统计法，如进程树私有驻留集之和，禁止直接相加重复计算共享页。判定统一取一格可见、九个后台的 10 会话进程树总量，Shell 已包含在总量中。关回单会话并退出，复查子进程、订阅和内存。
 5. 独立运行 logs 默认目标为 1,000 行/秒、10 分钟。记录真实耗时、生产与消费字节、行序、队列峰值、最长积压、帧时间、停止后恢复和关闭耗时。工具按绝对时间调度，过载时延长总耗时，保留所有行。仅对未改写的原始二进制采集运行 verify；ConPTY 等会转换控制序列，另在解析入口核对该层的收发计数和可见行序，保留差异。终端截图或只保留历史末尾不足以证明完整性。
 6. 在三平台分别手测中文预编辑、候选窗、宽字、组合字符、表情、鼠标选择、粘贴、真彩色、缩放、跨屏 DPI、快捷键、Vim、tmux、快速关闭和同 ID 重开，记录用例、结论和复现方式。任何崩溃、漏字、错屏、重复执行、残留或 IME 阻断都禁止通过。
@@ -86,6 +88,6 @@ python scripts/gpui-baseline/compare.py --template measurements.json
 python scripts/gpui-baseline/compare.py --input measurements.json
 ```
 
-首条生成空白 JSON。按上述步骤采集后填写同机条件 `setup` 和至少三个独立轮次，每轮 `webgl` 是实际布尔值。两个程序分别填写毫秒数组 `cold_ms`、`warm_ms`、`idle_ms`、`quad_ms`、`ssh_ms`、`rtt_ms` 及 MiB 数组 `memory_10_mib`。只存测量值，误差、原始轨迹和功能结果另附，禁止写账号或会话内容。
+第一条命令生成空白 JSON。旧版脚本用 `tauri` 保存对照数据，当前分支的脚本已改用 `baseline`。按上述步骤采集后填写同机条件 `setup` 和至少三个独立轮次，每轮 `webgl` 是实际布尔值。两个程序分别填写毫秒数组 `cold_ms`、`warm_ms`、`idle_ms`、`quad_ms`、`ssh_ms`、`rtt_ms` 及 MiB 数组 `memory_10_mib`。只存测量值，误差、原始轨迹和功能结果另附，禁止写账号或会话内容。
 
 输出各组数量、范围、中位数与最近秩 p95，百分比为原生相对旧版变化，负值为改善。各轮的四屏 p95 或 10 会话内存中位数至少同一项下降 20%，另一项与热启动中位数至多上升 10%。任一指标方向反转、跨越对应门槛或轮次间 WebGL 状态变化时要求复测。退出码 0 仅表示数值通过，1 表示复测或未达标，2 表示输入无效。仍需独立审查三平台功能、采样条件、资源残留和数据回退。

@@ -25,6 +25,13 @@ impl Metrics {
     fn height(self) -> f32 {
         (self.0 * 1.33).round()
     }
+
+    fn grid_size(self, viewport: gpui::Size<Pixels>) -> TerminalSize {
+        TerminalSize {
+            cols: (viewport.width / px(self.width())).clamp(2., 4000.) as u16,
+            rows: (viewport.height / px(self.height())).clamp(1., 4000.) as u16,
+        }
+    }
 }
 const FONT: &str = if cfg!(windows) {
     "Consolas"
@@ -292,18 +299,14 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.bounds = bounds;
-        self.session.resize(TerminalSize {
-            cols: (bounds.size.width / px(self.metrics.width())).clamp(2., 4000.) as u16,
-            rows: (bounds.size.height / px(self.metrics.height())).clamp(1., 4000.) as u16,
-        });
-        let status = {
-            let state = self.session.screen.lock().unwrap();
+        let grid = self.metrics.grid_size(bounds.size);
+        let status = self.session.with_resized_screen(grid, |state| {
             // Acknowledge under the screen lock. Later output requests a new
             // frame even if it arrives while this one is still being painted.
             self.pending.begin_draw();
             state.model.snapshot_into(snap);
             state.display_status().to_owned()
-        };
+        });
         window.handle_input(
             &self.focus,
             ElementInputHandler::new(bounds, cx.entity()),
@@ -724,6 +727,20 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_counts_whole_cells_and_clamps_grid_dimensions() {
+        let grid = |w, h| Metrics(15.).grid_size(size(px(w), px(h)));
+        assert_eq!(grid(0., 0.), TerminalSize { cols: 2, rows: 1 });
+        assert_eq!(grid(728., 499.), TerminalSize { cols: 80, rows: 24 });
+        assert_eq!(
+            grid(90_000., 90_000.),
+            TerminalSize {
+                cols: 4000,
+                rows: 4000
+            }
+        );
+    }
 
     #[test]
     fn output_is_coalesced_until_the_grid_is_read_not_just_until_notification() {

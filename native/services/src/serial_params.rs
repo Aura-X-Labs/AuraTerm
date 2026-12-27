@@ -111,32 +111,36 @@ impl SerialParams {
         parity: &str,
         flow_control: &str,
     ) -> Result<Self, String> {
-        if baud_rate == 0 {
-            return Err("Baud rate must be greater than zero".to_string());
-        }
-        if !(5..=8).contains(&data_bits) {
-            return Err(format!("Unsupported data bits: {data_bits}"));
-        }
-        if !(1..=2).contains(&stop_bits) {
-            return Err(format!("Unsupported stop bits: {stop_bits}"));
-        }
-        Ok(Self {
+        let mut params = Self {
             baud_rate,
             data_bits,
             stop_bits,
-            parity: match parity {
-                "none" => SerialParity::None,
-                "odd" => SerialParity::Odd,
-                "even" => SerialParity::Even,
-                other => return Err(format!("Unsupported parity: {other}")),
-            },
-            flow_control: match flow_control {
-                "none" => SerialFlowControl::None,
-                "hardware" => SerialFlowControl::Hardware,
-                "software" => SerialFlowControl::Software,
-                other => return Err(format!("Unsupported flow control: {other}")),
-            },
-        })
+            ..Self::default()
+        };
+        params.validate()?;
+        params.parity = match parity {
+            "none" => SerialParity::None,
+            "odd" => SerialParity::Odd,
+            "even" => SerialParity::Even,
+            other => return Err(format!("Unsupported parity: {other}")),
+        };
+        params.flow_control = match flow_control {
+            "none" => SerialFlowControl::None,
+            "hardware" => SerialFlowControl::Hardware,
+            "software" => SerialFlowControl::Software,
+            other => return Err(format!("Unsupported flow control: {other}")),
+        };
+        Ok(params)
+    }
+
+    /// Check the numeric fields shared by native commands and saved sessions.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.baud_rate == 0 {
+            return Err("Baud rate must be greater than zero".to_string());
+        }
+        self.data_bits_enum()?;
+        self.stop_bits_enum()?;
+        Ok(())
     }
 
     pub fn data_bits_enum(&self) -> Result<DataBits, String> {

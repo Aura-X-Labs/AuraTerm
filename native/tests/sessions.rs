@@ -104,6 +104,31 @@ fn four_panes_keep_parsing_with_no_ui_and_route_replies_once() {
 }
 
 #[test]
+fn repeated_frames_reuse_the_grid_and_resize_the_pty_once() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let pane = Session::start(broker, request("viewport"), tx);
+    eventually(|| pane.screen.lock().unwrap().status.is_empty());
+    let size = TerminalSize {
+        cols: 100,
+        rows: 32,
+    };
+    for _ in 0..2 {
+        let frame = pane.with_resized_screen(size, |screen| screen.model.snapshot());
+        assert_eq!(frame.lines.len(), 32);
+        assert!(frame.lines.iter().all(|row| row.len() == 100));
+    }
+    let state = adapter.state.lock().unwrap();
+    assert_eq!(
+        state.resizes,
+        [
+            ("viewport".into(), request("viewport").size),
+            ("viewport".into(), size)
+        ]
+    );
+}
+
+#[test]
 fn rejected_input_clears_on_retry_without_hiding_disconnects() {
     let (adapter, broker) = setup();
     let (tx, _) = async_channel::bounded(1);

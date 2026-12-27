@@ -225,7 +225,18 @@ impl Session {
     }
 
     pub fn resize(&self, size: TerminalSize) {
+        self.with_resized_screen(size, |_| ());
+    }
+
+    /// Read the grid at the requested size without releasing the lock between
+    /// reflow and the read. On resize failure the previous grid stays visible.
+    pub fn with_resized_screen<R>(&self, size: TerminalSize, read: impl FnOnce(&Screen) -> R) -> R {
         let mut screen = self.screen.lock().unwrap();
+        self.resize_locked(&mut screen, size);
+        read(&screen)
+    }
+
+    fn resize_locked(&self, screen: &mut Screen, size: TerminalSize) {
         if screen.size == size {
             return;
         }

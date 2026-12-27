@@ -39,19 +39,19 @@
 
 | 测试场景 | 稳定版预期 | 对照代码或测试 |
 |---|---|---|
-| 嵌套分屏、重启 | 恢复分屏树和比例，关闭分屏时提升相邻节点。工作区快照中不保存 SSH 凭据，Mac App Store 版恢复时过滤本地 Shell | [布局测试](../../src/__tests__/usePaneLayout.test.ts)、[商店版测试](../../src/__tests__/appStoreWorkspace.test.ts) |
-| MultiExec | 打开两个可见分屏和一个隐藏标签，开启广播。聚焦分屏输入一次，其余可见分屏各收到一次，隐藏标签无输入。合并至一个分屏后自动关闭广播。原生版需核对“选中目标”与稳定版可见范围的差异 | [输入分发](../../src/App.vue) 的 `handleBroadcastInput`、[终端](../../src/TerminalComponent.vue) 的 `onData` |
-| 输入与渲染 | 核对 10 毫秒合并策略、括号粘贴、中键粘贴和 Unicode 11。自动渲染模式仅为可见终端挂载 WebGL，初始化失败时回落 DOM。分别记录回落和正常路径 | [终端](../../src/TerminalComponent.vue) 的 `queueTerminalInput`、`attachRenderer` |
-| 命令与输出 | OSC 133 标记、退出码、跳转、复制和重跑。主机范围生效，跨块匹配遵守冷却时间，核对高亮、通知、自动回复及每会话日志文件名 | [命令](../../src/__tests__/shellIntegration.test.ts)、[输出规则](../../src/__tests__/outputRules.test.ts)、[日志](../../src/__tests__/logging.test.ts) |
-| SSH | 密码、私钥、交互式认证、跳板机、主机指纹变化、自动和手动重连。复测 tmux 真彩色协商、旧版兼容和 screen 会话恢复 | [SSH](../../src-tauri/src/ssh/mod.rs)、[主机校验](../../src-tauri/src/ssh/known_hosts.rs) |
-| 本地串口 | 更改波特率、发送 BREAK、切换 DTR/RTS、清空缓冲、读取调制解调器信号和线路错误，检查断开后重连 | [串口链路](../../src-tauri/src/serial_link.rs)、[状态栏](../../src/App.vue) |
-| RFC 2217 和裸 TCP | 协商成功时显示实际线路参数，服务端拒绝串口控制时提示降级，拒绝二进制模式时提示风险。裸 TCP 保持原始字节且不提供线路控制 | [状态提示](../../src/serialTransport.ts)、[网络串口](../../src-tauri/src/rfc2217.rs) |
-| Telnet | 分块接收 IAC、协商终端类型和窗口尺寸、调整行列后更新尺寸，数据中的 0xFF 按协议转义 | [Telnet](../../src-tauri/src/telnet.rs)、[协商测试](../../src-tauri/src/util.rs) |
-| 数据与同步 | 设置、书签、主机信任记录和凭据分别检查。使用测试账号复测启动同步、合并连续编辑和每 30 分钟同步。计时测试期间保持同步关闭 | [定时任务](../../src/composables/useAutoSync.ts)、[同步测试](../../src/__tests__/cloudSync.test.ts) |
+| 嵌套分屏、重启 | 恢复分屏树和比例，关闭分屏时提升相邻节点。工作区快照中不保存 SSH 凭据，Mac App Store 版恢复时过滤本地 Shell | [布局测试](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/__tests__/usePaneLayout.test.ts)、[商店版测试](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/__tests__/appStoreWorkspace.test.ts) |
+| MultiExec | 打开两个可见分屏和一个隐藏标签，开启广播。聚焦分屏输入一次，其余可见分屏各收到一次，隐藏标签无输入。合并至一个分屏后自动关闭广播。原生版需核对“选中目标”与稳定版可见范围的差异 | [输入分发](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/App.vue) 的 `handleBroadcastInput`、[终端](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/TerminalComponent.vue) 的 `onData` |
+| 输入与渲染 | 核对 10 毫秒合并策略、括号粘贴、中键粘贴和 Unicode 11。自动渲染模式仅为可见终端挂载 WebGL，初始化失败时回落 DOM。分别记录回落和正常路径 | [终端](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/TerminalComponent.vue) 的 `queueTerminalInput`、`attachRenderer` |
+| 命令与输出 | OSC 133 标记、退出码、跳转、复制和重跑。主机范围生效，跨块匹配遵守冷却时间，核对高亮、通知、自动回复及每会话日志文件名 | [命令](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/__tests__/shellIntegration.test.ts)、[输出规则](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/__tests__/outputRules.test.ts)、[日志](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/__tests__/logging.test.ts) |
+| SSH | 密码、私钥、交互式认证、跳板机、主机指纹变化、自动和手动重连。复测 tmux 真彩色协商、旧版兼容和 screen 会话恢复 | [SSH](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/ssh/mod.rs)、[主机校验](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/ssh/known_hosts.rs) |
+| 本地串口 | 更改波特率、发送 BREAK、切换 DTR/RTS、清空缓冲、读取调制解调器信号和线路错误，检查断开后重连 | [串口链路](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/serial_link.rs)、[状态栏](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/App.vue) |
+| RFC 2217 和裸 TCP | 协商成功时显示实际线路参数，服务端拒绝串口控制时提示降级，拒绝二进制模式时提示风险。裸 TCP 保持原始字节且不提供线路控制 | [状态提示](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/serialTransport.ts)、[网络串口](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/rfc2217.rs) |
+| Telnet | 分块接收 IAC、协商终端类型和窗口尺寸、调整行列后更新尺寸，数据中的 0xFF 按协议转义 | [Telnet](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/telnet.rs)、[协商测试](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/util.rs) |
+| 数据与同步 | 设置、书签、主机信任记录和凭据分别检查。使用测试账号复测启动同步、合并连续编辑和每 30 分钟同步。计时测试期间保持同步关闭 | [定时任务](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/composables/useAutoSync.ts)、[同步测试](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/__tests__/cloudSync.test.ts) |
 
-按[基线步骤](README.md)取得独立对照源码后，运行
-`python scripts/gpui-baseline/reference.py <对照源码目录>`。
-[校验器](../../scripts/gpui-baseline/reference.py) 对照所有 Vue 相对路径和表格行，同时检查 npm 与 Cargo 的清单、锁文件及 Tauri 配置。某个组件缺失、重复或内容清单版本不符都会阻止本轮验证通过。
+按[基线步骤](README.md)检出旧版工具和 0.4.2 对照源码后，在 `AuraTerm-baseline-tools` 工作树运行
+`python scripts/gpui-baseline/reference.py ../AuraTerm-042`。
+[校验器](https://github.com/Aura-X-Labs/AuraTerm/blob/905285e822ca5dae1e752dff5309dbc8baf2c105/scripts/gpui-baseline/reference.py) 核对所有 Vue 相对路径与工具工作树中的表格行，同时检查 npm 与 Cargo 的清单、锁文件及 Tauri 配置。某个组件缺失、重复或内容清单版本不符都会阻止本轮验证通过。
 
 ## 平台和渠道复测
 
@@ -61,6 +61,6 @@
 | macOS arm64 | 直接发行 DMG；Mac App Store 需 App Sandbox 及独立签名、授权 | 直接版 PTY 与 shell 初始化、系统菜单、Command 快捷键、钥匙串，商店版检查沙箱目录与用户选取文件授权 |
 | Linux x64 | 旧版使用 WebKitGTK 4.1，CI 安装 GTK3、WebKitGTK、AppIndicator、librsvg、patchelf 及 libudev 开发依赖 | PTY、X11/Wayland、输入法、剪贴板、串口访问及字号。此版无系统钥匙串自动解锁 |
 
-0.4.2 的 [Rust 渠道限制](../../src-tauri/src/distribution.rs) 与 [前端开关](../../src/distribution.ts) 只在 **Mac App Store** 禁用本地 Shell。菜单、本地启动和远端打开本地会话都要拒绝。默认日志和下载改用 `~/Downloads/AuraTerm`。当前 [MSIX 脚本](../../scripts/package-msix.ps1) 没有设置该特性。路线提到的商店版限制在切换前需逐渠道核对，不能据此改动稳定版 MSIX 行为。
+0.4.2 的 [Rust 渠道限制](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/src/distribution.rs) 与 [前端开关](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/distribution.ts) 只在 **Mac App Store** 禁用本地 Shell。菜单、本地启动和远端打开本地会话都要拒绝。默认日志和下载改用 `~/Downloads/AuraTerm`。0.4.2 的 [MSIX 脚本](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/scripts/package-msix.ps1) 没有设置该特性。路线提到的商店版限制在切换前需逐渠道核对，不能据此改动稳定版 MSIX 行为。
 
-三平台共用 [标签](../../src/composables/useTabManager.ts)、[布局](../../src/usePaneLayout.ts)、[恢复](../../src/composables/useWorkspacePersistence.ts) 和 [搜索](../../src/composables/useTerminalSearch.ts) 行为作为对照。额外检查窗口位置、侧栏宽度、折叠状态的保存或明确重置，旧数据往返使用副本，关闭自动云同步。
+三平台共用 [标签](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/composables/useTabManager.ts)、[布局](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/usePaneLayout.ts)、[恢复](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/composables/useWorkspacePersistence.ts) 和 [搜索](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src/composables/useTerminalSearch.ts) 行为作为对照。额外检查窗口位置、侧栏宽度、折叠状态的保存或明确重置，旧数据往返使用副本，关闭自动云同步。
