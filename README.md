@@ -10,7 +10,7 @@
 
 **[中文文档](README_CN.md)** · [Website](https://auraxlab.com) · [Download](https://auraxlab.com/download/auraterm/latest) · [User Manual](https://auraxlab.com/docs) · [Changelog](Changelog.md)
 
-AuraTerm is a native terminal built with Rust, GPUI and alacritty_terminal. This checkout builds the **0.5.0 native preview**. The stable download and update channels are maintained separately. Keep your existing installation and back up your settings. Use isolated profiles and test accounts for the preview.
+AuraTerm is a native terminal built with Rust, GPUI and alacritty_terminal. This checkout builds the **0.5.1 native preview**. The stable download and update channels are maintained separately. Keep your existing installation and back up your settings. Use isolated profiles and test accounts for the preview.
 
 ## Quick start
 
