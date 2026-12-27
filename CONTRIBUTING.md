@@ -45,7 +45,6 @@ By contributing, you agree that your contributions will be licensed under its GP
 
 ## References
 
-This project is built with:
-- [Tauri](https://tauri.app/)
-- [Vue 3](https://vuejs.org/)
-- [Xterm.js](https://xtermjs.org/)
+- [GPUI](https://www.gpui.rs/)
+- [Terminal model](crates/terminal-model/README.md)
+- [Native development](README.md#quick-start)

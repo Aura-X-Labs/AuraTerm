@@ -1,6 +1,6 @@
 [package]
 name = "auraterm-native"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -12,18 +12,27 @@ path = "src/main.rs"
 required-features = ["ui"]
 
 [features]
+mac-app-store = ["workflows", "auraterm-services/app-store"]
 default = ["ui"]
+workflows = ["ssh", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
 ui = ["dep:gpui"]
-ssh = ["dep:russh", "dep:tokio"]
+ssh = ["dep:russh"]
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
+tempfile = { version = "3", optional = true }
+auraterm-services = { path = "services", optional = true }
+regex = { version = "1", optional = true }
 async-channel = "2"
 auraterm-session-core = { path = "../crates/session-core" }
 auraterm-terminal-model = { path = "../crates/terminal-model" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = { version = "=4.9.0", default-features = false }
+socket2 = "0.6"
 gpui = { version = "=0.2.2", optional = true }
-russh = { version = "=0.62.7", optional = true }
-tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"], optional = true }
+russh = { version = "=0.67.1", optional = true }
+tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"] }
 
 [dev-dependencies]
 auraterm-session-core = { path = "../crates/session-core", features = ["test-support"] }
@@ -37,3 +46,12 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[workspace]
+members = ["services", "services/command"]
+resolver = "2"
+
+[patch.crates-io]
+# GPUI 0.2.2 pins taffy 0.9.0, which requests grid 0.18. Remove this
+# adapter once GPUI accepts taffy 0.9.2 or newer.
+grid = { path = "compat/grid" }

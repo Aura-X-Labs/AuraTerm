@@ -7,7 +7,13 @@ use gpui::{
     Pixels, Point, ScrollWheelEvent, TextRun, UTF16Selection, Window, canvas, div, fill, font,
     point, prelude::*, px, rgb, size,
 };
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Clone, Copy)]
 struct Metrics(f32);
@@ -19,6 +25,13 @@ impl Metrics {
     fn height(self) -> f32 {
         (self.0 * 1.33).round()
     }
+
+    fn grid_size(self, viewport: gpui::Size<Pixels>) -> TerminalSize {
+        TerminalSize {
+            cols: (viewport.width / px(self.width())).clamp(2., 4000.) as u16,
+            rows: (viewport.height / px(self.height())).clamp(1., 4000.) as u16,
+        }
+    }
 }
 const FONT: &str = if cfg!(windows) {
     "Consolas"
@@ -29,11 +42,37 @@ const FONT: &str = if cfg!(windows) {
 };
 type Position = (usize, usize);
 
+// Receiving the notification schedules a draw, but only reading the grid
+// consumes it. A hidden tab can keep parsing without waking GPUI per packet.
+#[derive(Clone, Default)]
+struct PendingFrame(Arc<AtomicBool>);
+
+impl PendingFrame {
+    fn request(&self, tx: &async_channel::Sender<()>) {
+        if !self.0.swap(true, Ordering::Relaxed) {
+            let _ = tx.try_send(());
+        }
+    }
+
+    fn begin_draw(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 pub struct Pane {
+    pub record: serde_json::Value,
+    pub target: bool,
+    pub recipients: Vec<gpui::WeakEntity<Pane>>,
+    pub hit: Option<auraterm_terminal_model::Match>,
+    light: bool,
     pub focus: FocusHandle,
     pub session: Session,
+    pending: PendingFrame,
     pub smoke_marker: Option<String>,
     pub painted: bool,
+    pub focused_at_draw: bool,
+    pub frames: Option<Vec<std::time::Instant>>,
+    pub painted_at: Option<std::time::Instant>,
     metrics: Metrics,
     last_motion: Option<Position>,
     bounds: Bounds<Pixels>,
@@ -51,6 +90,8 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::bounded(1);
+        let pending = PendingFrame::default();
+        let signal = pending.clone();
         cx.spawn(async move |view, cx| {
             while rx.recv().await.is_ok() {
                 if view.update(cx, |_, cx| cx.notify()).is_err() {
@@ -80,10 +121,19 @@ impl Pane {
         })
         .detach();
         Self {
+            record: serde_json::json!({"id":auraterm_native::profile::unique_id(),"title":"Local","session":{"protocol":"local"}}),
+            target: false,
+            recipients: vec![],
+            hit: None,
+            light: false,
             focus: cx.focus_handle(),
-            session: Session::start(broker, request, tx),
+            session: Session::start_notifying(broker, request, move || signal.request(&tx)),
+            pending,
             smoke_marker: None,
             painted: false,
+            focused_at_draw: false,
+            frames: None,
+            painted_at: None,
             metrics: Metrics(15.),
             last_motion: None,
             bounds: Bounds::default(),
@@ -93,6 +143,50 @@ impl Pane {
             marked: Vec::new(),
             ime_selection: 0..0,
         }
+    }
+
+    pub fn configure(&mut self, font_size: f32, light: bool) {
+        self.metrics = Metrics(font_size);
+        self.light = light;
+        self.selection = None;
+        self.hit = None;
+    }
+
+    pub fn find(&mut self, query: &str, repeat: bool, reverse: bool) -> bool {
+        self.hit = self.session.screen.lock().unwrap().model.find(
+            query,
+            if repeat { self.hit } else { None },
+            reverse,
+        );
+        self.selection = self.hit.map(|m| ((m.start, m.row), (m.end, m.row)));
+        self.hit.is_some()
+    }
+
+    #[cfg(feature = "workflows")]
+    pub fn context_text(&self) -> String {
+        let s = self.session.screen.lock().unwrap();
+        let content = if let Some((a, b)) = self.selection {
+            s.model.selection(a, b)
+        } else {
+            s.model
+                .snapshot()
+                .lines
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        content
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .take(4096)
+            .collect()
     }
 
     fn cell(&self, p: Point<Pixels>) -> Position {
@@ -131,11 +225,30 @@ impl Pane {
         }
     }
 
-    fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    fn send_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.hit = None;
         self.selection = None;
         self.session.screen.lock().unwrap().model.scroll_to_bottom();
         self.session.send(bytes);
         cx.notify();
+    }
+
+    // Only user input fans out. Mouse reports and terminal replies stay local.
+    fn route(
+        &mut self,
+        cx: &mut Context<Self>,
+        encode: impl Fn(&auraterm_terminal_model::TerminalModel) -> Vec<u8>,
+    ) {
+        let deliver = |p: &mut Self, cx: &mut Context<Self>| {
+            let bytes = encode(&p.session.screen.lock().unwrap().model);
+            p.send_local(&bytes, cx);
+        };
+        deliver(self, cx);
+        for recipient in &self.recipients {
+            if let Some(p) = recipient.upgrade() {
+                p.update(cx, deliver);
+            }
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -157,8 +270,7 @@ impl Pane {
             cx.notify();
         } else if shortcut && key.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let bytes = self.session.screen.lock().unwrap().model.paste(&text);
-                self.send(&bytes, cx);
+                self.route(cx, |model| model.paste(&text));
             }
         } else if shortcut && key.key == "c" {
             if let Some((a, b)) = self.selection {
@@ -166,31 +278,35 @@ impl Pane {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         } else {
-            let app = self
-                .session
-                .screen
-                .lock()
-                .unwrap()
-                .model
-                .application_cursor();
-            let Some(bytes) = encode_key(key, app) else {
+            if key.key == "f3" && self.hit.is_some() {
                 return;
-            };
-            self.send(&bytes, cx);
+            }
+            if encode_key(key, false).is_none() {
+                return;
+            }
+            self.route(cx, |model| {
+                encode_key(key, model.application_cursor()).unwrap()
+            });
         }
         cx.stop_propagation();
     }
 
-    fn draw(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn draw(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        snap: &mut Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.bounds = bounds;
-        self.session.resize(TerminalSize {
-            cols: (bounds.size.width / px(self.metrics.width())).clamp(2., 4000.) as u16,
-            rows: (bounds.size.height / px(self.metrics.height())).clamp(1., 4000.) as u16,
+        let grid = self.metrics.grid_size(bounds.size);
+        let status = self.session.with_resized_screen(grid, |state| {
+            // Acknowledge under the screen lock. Later output requests a new
+            // frame even if it arrives while this one is still being painted.
+            self.pending.begin_draw();
+            state.model.snapshot_into(snap);
+            state.display_status().to_owned()
         });
-        let (snap, status) = {
-            let state = self.session.screen.lock().unwrap();
-            (state.model.snapshot(), state.status.clone())
-        };
         window.handle_input(
             &self.focus,
             ElementInputHandler::new(bounds, cx.entity()),
@@ -202,23 +318,47 @@ impl Pane {
                 bounds.top() + px(self.metrics.height() * row as f32),
             )
         };
+        if self.light {
+            for cell in snap.lines.iter_mut().flatten() {
+                if cell.bg == BACKGROUND {
+                    cell.bg = 0xf5f7fa;
+                    if cell.fg == auraterm_terminal_model::FOREGROUND || cell.fg == 0xffffff {
+                        cell.fg = 0x172333;
+                    }
+                }
+            }
+        }
         let cursor = snap.cursor.unwrap_or_default();
         self.caret = Bounds::new(
             origin(cursor.0, cursor.1),
             size(px(self.metrics.width()), px(self.metrics.height())),
         );
         let cursor_visible = snap.cursor.is_some();
-        if let Some(marker) = &self.smoke_marker {
-            self.painted = snap.lines.iter().any(|row| {
-                row.iter()
-                    .map(|cell| cell.text.as_str())
-                    .collect::<String>()
-                    .contains(marker)
+        self.focused_at_draw = self.focus.is_focused(window);
+        let matched = self.focused_at_draw
+            && self.smoke_marker.as_ref().is_some_and(|marker| {
+                snap.lines.iter().any(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                        .contains(marker)
+                })
             });
-        }
         self.metrics
             .paint_grid(snap, self.selection, bounds, window, cx);
-        if self.focus.is_focused(window) {
+        if let Some(frames) = &mut self.frames {
+            frames.push(std::time::Instant::now());
+        }
+        if matched {
+            // Wait for GPUI to finish this frame before switching focus or
+            // closing the window. This is not a measurement of display latency.
+            self.smoke_marker = None;
+            cx.on_next_frame(window, |pane, _, _| {
+                pane.painted = true;
+                pane.painted_at = Some(std::time::Instant::now());
+            });
+        }
+        if self.focused_at_draw {
             if !self.marked.is_empty() {
                 self.metrics.paint_text(
                     String::from_utf16_lossy(&self.marked),
@@ -316,7 +456,7 @@ impl Render for Pane {
         div()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BACKGROUND))
+            .bg(rgb(if self.light { 0xf5f7fa } else { BACKGROUND }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
@@ -391,7 +531,18 @@ impl Render for Pane {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        view.update(cx, |pane, cx| pane.draw(bounds, window, cx));
+                        // Keep the grid buffer only while this pane is visible.
+                        // GPUI releases element state when its tab stops painting.
+                        let id = ("terminal-grid", view.entity_id()).into();
+                        window.with_global_id(id, |id, window| {
+                            window.with_element_state(id, |frame: Option<Snapshot>, window| {
+                                let mut frame = frame.unwrap_or_default();
+                                view.update(cx, |pane, cx| {
+                                    pane.draw(bounds, &mut frame, window, cx)
+                                });
+                                ((), frame)
+                            });
+                        });
                     },
                 )
                 .size_full(),
@@ -402,7 +553,7 @@ impl Render for Pane {
 impl Metrics {
     fn paint_grid(
         self,
-        snap: Snapshot,
+        snap: &Snapshot,
         selection: Option<(Position, Position)>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
@@ -414,7 +565,11 @@ impl Metrics {
             let pos = |col: usize| point(bounds.left() + px(self.width() * col as f32), y);
             let bg = |col: usize| {
                 if range.as_ref().is_some_and(|r| r.contains(&(row, col))) {
-                    0x324f76
+                    if cells[col].bg == 0xf5f7fa {
+                        0x9ed2ff
+                    } else {
+                        0x324f76
+                    }
                 } else {
                     cells[col].bg
                 }
@@ -528,7 +683,7 @@ impl EntityInputHandler for Pane {
     ) {
         self.unmark_text(window, cx);
         if !text.is_empty() {
-            self.send(text.as_bytes(), cx);
+            self.route(cx, |_| text.as_bytes().to_vec());
         }
     }
     fn replace_and_mark_text_in_range(
@@ -572,6 +727,39 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_counts_whole_cells_and_clamps_grid_dimensions() {
+        let grid = |w, h| Metrics(15.).grid_size(size(px(w), px(h)));
+        assert_eq!(grid(0., 0.), TerminalSize { cols: 2, rows: 1 });
+        assert_eq!(grid(728., 499.), TerminalSize { cols: 80, rows: 24 });
+        assert_eq!(
+            grid(90_000., 90_000.),
+            TerminalSize {
+                cols: 4000,
+                rows: 4000
+            }
+        );
+    }
+
+    #[test]
+    fn output_is_coalesced_until_the_grid_is_read_not_just_until_notification() {
+        let (tx, rx) = async_channel::bounded(1);
+        let frame = PendingFrame::default();
+        let parser = frame.clone();
+        parser.request(&tx);
+        rx.try_recv().unwrap();
+        for _ in 0..1000 {
+            parser.request(&tx);
+        }
+        assert!(rx.is_empty());
+
+        frame.begin_draw();
+        parser.request(&tx);
+        rx.try_recv().unwrap();
+        frame.begin_draw();
+        assert!(rx.is_empty());
+    }
 
     #[test]
     fn text_is_left_to_ime_and_shortcuts_to_workspace() {

@@ -1,0 +1,16 @@
+[package]
+name = "grid"
+version = "0.18.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = ["std"]
+std = ["grid_v1/std"]
+serde = ["std", "grid_v1/serde"]
+
+[dependencies]
+grid_v1 = { package = "grid", version = "1.0.1", default-features = false }
+
+[workspace]

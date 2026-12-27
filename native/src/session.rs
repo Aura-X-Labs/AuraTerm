@@ -2,8 +2,8 @@
 //! while its tab is hidden, even if GPUI never drains the repaint notification.
 use async_channel::{Receiver, Sender};
 use auraterm_session_core::{
-    pty_broker::{CloseReason, LOCAL_OWNER, OpenTerminalRequest, PtyBroker, TerminalSize},
-    terminal_event_hub::{SubscriptionToken, TerminalEvent},
+    pty_broker::{OpenTerminalRequest, PtyBroker, PtyLease, TerminalSize},
+    terminal_event_hub::TerminalEvent,
 };
 use auraterm_terminal_model::TerminalModel;
 use std::{
@@ -19,15 +19,37 @@ pub struct Screen {
     pub model: TerminalModel,
     pub size: TerminalSize,
     pub status: String,
+    input_error: Option<String>,
     pub bytes: u64,
     pub peak: usize,
     pub lag_us: u128,
+    /// Enabled only for the deterministic P1 source, one complete record per event.
+    pub checked_lines: Option<u64>,
+}
+
+impl Screen {
+    /// A rejected input is transient. Never replace a disconnect or an exit
+    /// message with the result of an in-flight write.
+    pub fn display_status(&self) -> &str {
+        if self.status.is_empty() {
+            self.input_error.as_deref().unwrap_or_default()
+        } else {
+            &self.status
+        }
+    }
+}
+
+pub fn log_record(line: u64) -> String {
+    format!(
+        "\x1b[38;2;{:03};128;200m{line:09} AuraTerm 中文 e\u{301} status=ok\x1b[0m\r\n",
+        line % 256
+    )
 }
 
 pub struct Session {
     broker: Arc<PtyBroker>,
-    id: String,
-    token: SubscriptionToken,
+    pub id: String,
+    lease: Arc<PtyLease>,
     pub screen: Arc<Mutex<Screen>>,
     queue: Receiver<Packet>,
     worker: Option<JoinHandle<()>>,
@@ -39,39 +61,58 @@ impl Session {
         request: OpenTerminalRequest,
         repaint: Sender<()>,
     ) -> Self {
+        Self::start_notifying(broker, request, move || {
+            let _ = repaint.try_send(());
+        })
+    }
+
+    /// The callback runs on the parser thread and must never block on the UI.
+    pub fn start_notifying(
+        broker: Arc<PtyBroker>,
+        request: OpenTerminalRequest,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Self {
         let id = request.session_id.clone();
         let ticket = broker.begin_open(&id);
         let (tx, queue) = async_channel::bounded(CAPACITY);
-        let token = broker.hub().subscribe(&id, move |event| {
-            // Closing the receiver unblocks a publisher even at full capacity.
-            let _ = tx.send_blocking((Instant::now(), event.clone()));
-        });
+        let lease = Arc::new(PtyLease::from_ticket(&id, &ticket));
         let screen = Arc::new(Mutex::new(Screen {
             model: TerminalModel::new(request.size.cols, request.size.rows),
             size: request.size,
             status: "Starting".into(),
+            input_error: None,
             bytes: 0,
             peak: 0,
             lag_us: 0,
+            checked_lines: None,
         }));
+        #[cfg(feature = "workflows")]
+        let stream =
+            crate::workflows::current().map(|flow| flow.register(&id, &broker, lease.clone()));
         let worker = {
+            #[cfg(feature = "workflows")]
+            let lease_id = id.clone();
             let broker = broker.clone();
-            let id = id.clone();
+            let lease = lease.clone();
             let rx = queue.clone();
             let screen = screen.clone();
             thread::spawn(move || {
+                let mut token = None;
                 let run = || -> Result<String, String> {
                     if ticket.is_cancelled() {
                         return Ok("Cancelled".into());
                     }
-                    broker.open_started(&ticket, request)?;
+                    token = Some(broker.open_subscribed(&ticket, request, move |event| {
+                        let _ = tx.send_blocking((Instant::now(), event.clone()));
+                    })?);
                     drop(ticket);
                     {
                         let mut state = screen.lock().unwrap();
-                        broker.resize(&id, state.size, LOCAL_OWNER)?;
+                        lease.resize(&broker, state.size)?;
                         state.status.clear();
+                        state.input_error = None;
                     }
-                    let _ = repaint.try_send(());
+                    repaint();
                     let mut detector = crate::detector::Detector::default();
                     while let Ok((at, event)) = rx.recv_blocking() {
                         let mut state = screen.lock().unwrap();
@@ -80,83 +121,154 @@ impl Session {
                         match event {
                             TerminalEvent::Output(data) => {
                                 state.bytes += data.len() as u64;
+                                #[cfg(feature = "workflows")]
+                                let data = if let Some(port) = &stream {
+                                    drop(state);
+                                    let text = port.decode(&data)?;
+                                    state = screen.lock().unwrap();
+                                    text
+                                } else {
+                                    data
+                                };
                                 let (text, transfer) = detector.push(&data);
+                                #[cfg(feature = "workflows")]
+                                if let Some(port) = &stream {
+                                    drop(state);
+                                    port.observe(&text);
+                                    state = screen.lock().unwrap();
+                                }
                                 state.model.feed(&text);
+                                if let Some(previous) = state.checked_lines {
+                                    let n = previous + 1;
+                                    let expected =
+                                        format!("{n:09} AuraTerm 中文 e\u{301} status=ok");
+                                    if data != log_record(n).as_bytes()
+                                        || state
+                                            .model
+                                            .preceding_row()
+                                            .is_none_or(|s| s.trim_end() != expected)
+                                    {
+                                        return Err(format!("P1 output mismatch at {n}"));
+                                    }
+                                    state.checked_lines = Some(n);
+                                }
                                 let replies = state.model.take_replies();
                                 drop(state);
                                 if !replies.is_empty()
-                                    && let Err(error) =
-                                        broker.input(&id, LOCAL_OWNER, &replies, LOCAL_OWNER)
+                                    && let Err(error) = lease.write(&broker, &replies)
                                 {
                                     // A natural exit may already have retired the PTY.
                                     // Always drain its queued tail before reporting exit.
-                                    screen.lock().unwrap().status = error;
+                                    screen.lock().unwrap().input_error = Some(error);
                                 }
                                 if transfer.is_some() {
                                     // No file writes or rendering binary data in the prototype.
                                     return Err(
-                                        "Zmodem requires the stable client. Session stopped."
+                                        "Enable Zmodem in Files before transfer or use the stable client. Session stopped."
                                             .into(),
                                     );
                                 }
                             }
                             TerminalEvent::Disconnected(msg) => state.status = msg,
-                            TerminalEvent::Reconnected => state.status.clear(),
+                            TerminalEvent::Reconnected => {
+                                state.status.clear();
+                                state.input_error = None;
+                            }
                             TerminalEvent::Exit(msg) => {
                                 state.model.feed(&detector.finish());
                                 return Ok(msg);
                             }
                         }
-                        let _ = repaint.try_send(());
+                        repaint();
                     }
                     Ok("Closed".into())
                 };
                 let status = run().unwrap_or_else(|error| error);
+                #[cfg(feature = "workflows")]
+                if let Some(flow) = crate::workflows::current() {
+                    flow.end(&lease_id);
+                }
                 rx.close();
-                let _ = broker.close(&id, CloseReason::LocalRequest);
+                if let Some(token) = token {
+                    broker.hub().unsubscribe(&token)
+                }
+                let _ = lease.close(&broker);
                 screen.lock().unwrap().status = status;
-                let _ = repaint.try_send(());
+                repaint();
             })
         };
         Self {
             broker,
             id,
-            token,
+            lease,
             screen,
             queue,
             worker: Some(worker),
         }
     }
 
+    pub fn disconnect(&self) {
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current() {
+            flow.end(&self.id);
+        }
+        self.queue.close();
+        let _ = self.lease.close(&self.broker);
+    }
+
     pub fn send(&self, data: &[u8]) {
-        if data.is_empty() {
+        if data.is_empty() || self.queue.is_closed() {
             return;
         }
-        if let Err(error) = self.broker.input(&self.id, LOCAL_OWNER, data, LOCAL_OWNER) {
-            self.screen.lock().unwrap().status = error;
-        }
+        let result = self.lease.write(&self.broker, data);
+        self.screen.lock().unwrap().input_error = result.err();
     }
 
     pub fn resize(&self, size: TerminalSize) {
+        self.with_resized_screen(size, |_| ());
+    }
+
+    /// Read the grid at the requested size without releasing the lock between
+    /// reflow and the read. On resize failure the previous grid stays visible.
+    pub fn with_resized_screen<R>(&self, size: TerminalSize, read: impl FnOnce(&Screen) -> R) -> R {
         let mut screen = self.screen.lock().unwrap();
+        self.resize_locked(&mut screen, size);
+        read(&screen)
+    }
+
+    fn resize_locked(&self, screen: &mut Screen, size: TerminalSize) {
         if screen.size == size {
             return;
         }
-        if let Err(error) = self.broker.resize(&self.id, size, LOCAL_OWNER) {
+        // Preserve the final disconnect/error message while reflowing offline
+        // scrollback. A pending open applies the latest grid size on attach.
+        if !self.queue.is_closed()
+            && screen.status != "Starting"
+            && let Err(error) = self.lease.resize(&self.broker, size)
+        {
             screen.status = error;
             return;
         }
         screen.size = size;
         screen.model.resize(size.cols, size.rows);
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current()
+            && let Ok(stream) = flow.stream(&self.id)
+        {
+            stream.report_size(size);
+        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let start = Instant::now();
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = crate::workflows::current() {
+            flow.end(&self.id);
+        }
         self.queue.close();
-        self.broker.hub().unsubscribe(&self.token);
-        let _ = self.broker.close(&self.id, CloseReason::LocalRequest);
+        let _ = self.lease.close(&self.broker);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

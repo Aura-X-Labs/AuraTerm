@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "passed": true,
+  "utc": "2026-12-26T02:13:59.901034+00:00",
+  "commit": "4f57afe87a06bf937f9ba8e24d5cc516312242e5",
+  "native_dirty": false,
+  "lock_sha256": "558b38d5d4577865e92d9a1032a77f8be56113d4f57dc7774835144773e93818",
+  "environment": {
+    "system": "Windows",
+    "version": "10.0.26100",
+    "machine": "AMD64",
+    "logical_cpus": 4,
+    "host": "x86_64-pc-windows-msvc",
+    "rustc": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "cargo": "cargo 1.93.0 (083ac5135 2025-12-15)",
+    "python": "3.13.17",
+    "node": "v24.24.0",
+    "npm": "11.21.3",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "backend": "D3D11",
+    "sdk_fxc": [
+      "10.0.26100.0"
+    ]
+  },
+  "binary": {
+    "profile": "dev",
+    "bytes": 24594432,
+    "sha256": "36710dee6db3483107703ba99adeb334e54058ee70ebc9dbff57e89d9dab2474"
+  },
+  "smoke_wall_ms": 2300,
+  "window": {
+    "panes": 4,
+    "width": 1028.0,
+    "height": 720.0,
+    "scale_factor": 1.0,
+    "gpu": {
+      "is_software_emulated": false,
+      "device_name": "Microsoft Basic Render Driver",
+      "driver_name": "Unknown Vendor (ID: 0x1414)",
+      "driver_info": "10.0.26100.33648"
+    }
+  },
+  "sessions": [
+    {
+      "id": 1,
+      "bytes": 323,
+      "queue_peak": 1,
+      "max_lag_us": 582,
+      "close_us": 284
+    },
+    {
+      "id": 2,
+      "bytes": 323,
+      "queue_peak": 1,
+      "max_lag_us": 159,
+      "close_us": 451
+    },
+    {
+      "id": 3,
+      "bytes": 428,
+      "queue_peak": 1,
+      "max_lag_us": 530,
+      "close_us": 1574
+    },
+    {
+      "id": 4,
+      "bytes": 323,
+      "queue_peak": 1,
+      "max_lag_us": 3057,
+      "close_us": 1180
+    }
+  ]
+}

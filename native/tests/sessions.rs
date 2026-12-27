@@ -1,7 +1,9 @@
 use auraterm_native::session::Session;
 use auraterm_session_core::{
-    pty_broker::{OpenTerminalRequest, PtyBroker, ScriptedTerminalAdapter, TerminalSize},
-    terminal_event_hub::TerminalEventHub,
+    pty_broker::{
+        OpenTerminalRequest, PtyBroker, ScriptedTerminalAdapter, SmokePtyAdapter, TerminalSize,
+    },
+    terminal_event_hub::{TerminalEvent, TerminalEventHub},
 };
 use std::{
     sync::Arc,
@@ -39,6 +41,35 @@ fn setup() -> (ScriptedTerminalAdapter, Arc<PtyBroker>) {
 }
 
 #[test]
+fn window_probe_uses_a_fixed_shell_and_receives_its_unicode_output() {
+    let broker = Arc::new(PtyBroker::new(
+        Box::new(SmokePtyAdapter),
+        Arc::new(TerminalEventHub::new()),
+    ));
+    let (tx, _) = async_channel::bounded(1);
+    let mut req = request("probe");
+    req.shell_path = "never-run-this-personal-shell".into();
+    let pane = Session::start(broker.clone(), req, tx);
+    eventually(|| pane.screen.lock().unwrap().bytes > 0);
+    // The terminal echo of the input alone cannot satisfy the assertion.
+    let command = if cfg!(windows) {
+        "echo AURA^_OK_0 中文\r"
+    } else {
+        "echo AURA''_OK_0 中文\r"
+    };
+    pane.send(command.as_bytes());
+    eventually(|| {
+        let screen = pane.screen.lock().unwrap();
+        screen
+            .model
+            .selection((0, 0), (79, 23))
+            .contains("AURA_OK_0 中文")
+    });
+    drop(pane);
+    assert!(!broker.contains("probe"));
+}
+
+#[test]
 fn four_panes_keep_parsing_with_no_ui_and_route_replies_once() {
     let (adapter, broker) = setup();
     let (tx, rx) = async_channel::bounded(1);
@@ -73,6 +104,57 @@ fn four_panes_keep_parsing_with_no_ui_and_route_replies_once() {
 }
 
 #[test]
+fn repeated_frames_reuse_the_grid_and_resize_the_pty_once() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let pane = Session::start(broker, request("viewport"), tx);
+    eventually(|| pane.screen.lock().unwrap().status.is_empty());
+    let size = TerminalSize {
+        cols: 100,
+        rows: 32,
+    };
+    for _ in 0..2 {
+        let frame = pane.with_resized_screen(size, |screen| screen.model.snapshot());
+        assert_eq!(frame.lines.len(), 32);
+        assert!(frame.lines.iter().all(|row| row.len() == 100));
+    }
+    let state = adapter.state.lock().unwrap();
+    assert_eq!(
+        state.resizes,
+        [
+            ("viewport".into(), request("viewport").size),
+            ("viewport".into(), size)
+        ]
+    );
+}
+
+#[test]
+fn rejected_input_clears_on_retry_without_hiding_disconnects() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let pane = Session::start(broker, request("retry"), tx);
+    eventually(|| pane.screen.lock().unwrap().status.is_empty());
+    adapter.state.lock().unwrap().fail_next_write = true;
+    pane.send(b"rejected");
+    assert_eq!(
+        pane.screen.lock().unwrap().display_status(),
+        "scripted write failure"
+    );
+    pane.send(b"retry");
+    assert!(pane.screen.lock().unwrap().display_status().is_empty());
+    let stream = adapter.hold_stream("retry");
+    stream
+        .send(TerminalEvent::Disconnected("offline".into()))
+        .unwrap();
+    eventually(|| pane.screen.lock().unwrap().status == "offline");
+    adapter.state.lock().unwrap().fail_next_write = true;
+    pane.send(b"rejected");
+    pane.send(b"accepted");
+    assert_eq!(pane.screen.lock().unwrap().display_status(), "offline");
+    assert_eq!(adapter.state.lock().unwrap().writes.len(), 2);
+}
+
+#[test]
 fn natural_exit_drains_the_last_bytes_and_partial_signature() {
     let (adapter, broker) = setup();
     let (tx, _) = async_channel::bounded(1);
@@ -85,6 +167,43 @@ fn natural_exit_drains_the_last_bytes_and_partial_signature() {
         pane.screen.lock().unwrap().model.selection((0, 0), (4, 0)),
         "last*"
     );
+}
+
+#[test]
+fn stale_pane_and_failed_duplicate_cannot_touch_a_reopened_id() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let open = || Session::start(broker.clone(), request("shared"), tx.clone());
+    let old = open();
+    eventually(|| broker.contains("shared"));
+    adapter.emit_exit("shared", "done");
+    eventually(|| old.screen.lock().unwrap().status == "done");
+    let current = open();
+    eventually(|| current.screen.lock().unwrap().status.is_empty());
+    let duplicate = open();
+    eventually(|| {
+        duplicate
+            .screen
+            .lock()
+            .unwrap()
+            .status
+            .contains("already exists")
+    });
+    old.send(b"wrong");
+    duplicate.send(b"wrong");
+    old.resize(TerminalSize {
+        cols: 130,
+        rows: 45,
+    });
+    drop(old);
+    drop(duplicate);
+    assert!(broker.contains("shared"));
+    current.send(b"right");
+    adapter.emit_output("shared", b"current");
+    eventually(|| current.screen.lock().unwrap().bytes == 7);
+    let state = adapter.state.lock().unwrap();
+    assert_eq!(state.writes, [("shared".into(), b"right".to_vec())]);
+    assert!(!state.resizes.iter().any(|(_, s)| s.cols == 130));
 }
 
 #[test]
@@ -101,4 +220,35 @@ fn split_transfer_header_never_reaches_vt() {
         pane.screen.lock().unwrap().model.selection((0, 0), (20, 0)),
         "plain"
     );
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn paced_records_match_the_independent_p0_fixtures_and_scrolled_grid() {
+    use auraterm_native::session::log_record;
+    use auraterm_terminal_model::TerminalModel;
+
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../plans/gpui-baseline/fixtures/logs.json")).unwrap();
+    let mut model = TerminalModel::new(80, 3);
+    assert_eq!(model.preceding_row(), None);
+    for (number, expected) in fixture["records"].as_object().unwrap() {
+        let record = log_record(number.parse().unwrap());
+        assert_eq!(record.len(), 64);
+        assert_eq!(record, expected.as_str().unwrap());
+        for byte in record.as_bytes() {
+            model.feed(std::slice::from_ref(byte));
+        }
+        let row = model.preceding_row().unwrap();
+        assert_eq!(
+            row.trim_end(),
+            record
+                .split_once('m')
+                .unwrap()
+                .1
+                .split('\x1b')
+                .next()
+                .unwrap()
+        );
+    }
 }

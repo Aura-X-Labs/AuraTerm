@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "passed": true,
+  "utc": "2026-12-26T02:14:17.034104+00:00",
+  "commit": "4f57afe87a06bf937f9ba8e24d5cc516312242e5",
+  "native_dirty": false,
+  "lock_sha256": "558b38d5d4577865e92d9a1032a77f8be56113d4f57dc7774835144773e93818",
+  "environment": {
+    "system": "Windows",
+    "version": "10.0.26200",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "host": "x86_64-pc-windows-msvc",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)",
+    "cargo": "cargo 1.93.1 (083ac5135 2025-12-15)",
+    "python": "3.13.9",
+    "node": "v20.20.0",
+    "npm": "10.8.2",
+    "cpu": "AMD Ryzen 7 6800H with Radeon Graphics",
+    "backend": "D3D11",
+    "sdk_fxc": [
+      "10.0.26100.0"
+    ]
+  },
+  "binary": {
+    "profile": "dev",
+    "bytes": 24650240,
+    "sha256": "6df1f1917258a615d782b5314263da7aaef3cf66e574e1bc65ae49750206c9f7"
+  },
+  "smoke_wall_ms": 2886,
+  "window": {
+    "panes": 4,
+    "width": 1100.0,
+    "height": 720.0,
+    "scale_factor": 1.5,
+    "gpu": {
+      "is_software_emulated": false,
+      "device_name": "AMD Radeon(TM) Graphics",
+      "driver_name": "AMD Corporation",
+      "driver_info": "Unknown Driver"
+    }
+  },
+  "sessions": [
+    {
+      "id": 1,
+      "bytes": 276,
+      "queue_peak": 1,
+      "max_lag_us": 41,
+      "close_us": 432
+    },
+    {
+      "id": 2,
+      "bytes": 276,
+      "queue_peak": 1,
+      "max_lag_us": 53,
+      "close_us": 647
+    },
+    {
+      "id": 3,
+      "bytes": 276,
+      "queue_peak": 1,
+      "max_lag_us": 67,
+      "close_us": 466
+    },
+    {
+      "id": 4,
+      "bytes": 276,
+      "queue_peak": 1,
+      "max_lag_us": 44,
+      "close_us": 565
+    }
+  ]
+}

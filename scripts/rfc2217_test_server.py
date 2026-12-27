@@ -15,7 +15,7 @@ Then either connect from the app (Serial -> Network (RFC 2217) -> 127.0.0.1:2217
 or run the transport's interop test against it:
 
     AURATERM_RFC2217_ENDPOINT=127.0.0.1:2217 \
-      cargo test --manifest-path src-tauri/Cargo.toml -- --ignored rfc2217_interop
+      cargo test --manifest-path native/Cargo.toml -- --ignored rfc2217_interop
 
 On exit the server prints the parameters it ended up with, which is the direct
 check that the client's parameter block actually took effect.

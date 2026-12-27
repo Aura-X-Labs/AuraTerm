@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point};
-use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::{Cell as GridCell, Flags, LineLength};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{point_to_viewport, viewport_to_point, Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
@@ -29,11 +29,29 @@ pub struct Cell {
     pub bg: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub lines: Vec<Vec<Cell>>,
     /// Zero-based column and row in the visible grid.
     pub cursor: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Match {
+    pub line: i32,
+    pub start: usize,
+    pub end: usize,
+    pub row: usize,
+}
+
+// Fold the query and grid cells identically. str::to_lowercase treats a final
+// Greek sigma differently from char::to_lowercase on an individual cell.
+fn push_search_char(text: &mut String, c: char) {
+    match c {
+        'ς' => text.push('σ'),
+        c if c.is_ascii() => text.push(c.to_ascii_lowercase()),
+        _ => text.extend(c.to_lowercase()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +148,81 @@ impl TerminalModel {
 
     pub fn scroll_to_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// Search logical cell contents, retaining the physical column occupied
+    /// by each UTF-8 byte. Wide spacers are not additional characters.
+    pub fn find(&mut self, text: &str, previous: Option<Match>, reverse: bool) -> Option<Match> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut needle = String::with_capacity(text.len());
+        for c in text.chars() {
+            push_search_char(&mut needle, c);
+        }
+        let oldest = -(self.term.history_size() as i32);
+        let newest = self.term.screen_lines() as i32 - 1;
+        let first = previous
+            .map(|m| m.line.clamp(oldest, newest))
+            .unwrap_or(if reverse { newest } else { oldest });
+        let span = newest - oldest + 1;
+        let mut row = String::with_capacity(self.term.columns());
+        let mut columns = Vec::with_capacity(self.term.columns());
+        // Only a repeat search skips part of the first row and must revisit it.
+        for step in 0..span + i32::from(previous.is_some()) {
+            let line =
+                oldest + (first - oldest + if reverse { -step } else { step }).rem_euclid(span);
+            let cells = &self.term.grid()[Line(line)];
+            row.clear();
+            columns.clear();
+            for (col, cell) in cells[..cells.line_length()].iter().enumerate() {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                if cell.flags.contains(Flags::HIDDEN) {
+                    row.push(' ')
+                } else {
+                    push_search_char(&mut row, cell.c);
+                    if let Some(marks) = cell.zerowidth() {
+                        for &c in marks {
+                            push_search_char(&mut row, c);
+                        }
+                    }
+                }
+                columns.resize(row.len(), col);
+            }
+            let mut hits = row.trim_end().match_indices(&needle).filter(|(offset, _)| {
+                step != 0
+                    || previous.is_none_or(|m| {
+                        if reverse {
+                            columns[*offset] < m.start
+                        } else {
+                            columns[*offset] > m.start
+                        }
+                    })
+            });
+            let Some((offset, _)) = (if reverse { hits.last() } else { hits.next() }) else {
+                continue;
+            };
+            let start = columns[offset];
+            let mut end = columns[offset + needle.len() - 1];
+            if cells[Column(end)].flags.contains(Flags::WIDE_CHAR) {
+                end += 1
+            }
+            let old = self.term.grid().display_offset() as i32;
+            let desired = (newest / 2 - line).clamp(0, -oldest);
+            self.term.scroll_display(Scroll::Delta(desired - old));
+            return Some(Match {
+                line,
+                start,
+                end,
+                row: (line + desired) as usize,
+            });
+        }
+        None
     }
 
     pub fn application_cursor(&self) -> bool {
@@ -242,54 +335,90 @@ impl TerminalModel {
             )
         };
         let (a, b) = (point(start), point(end));
-        self.term.bounds_to_string(a.min(b), a.max(b))
+        self.selected_text(a.min(b), a.max(b))
+    }
+
+    fn selected_text(&self, start: Point, mut end: Point) -> String {
+        // The empty cell before a wrapped wide glyph is padding. Ending there
+        // makes alacritty_terminal 0.26.0 read the preceding (possibly missing)
+        // row. Keep the actual glyph only when the selection reaches its row.
+        if end.column == self.term.last_column()
+            && self.term.grid()[end]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            if start == end {
+                return String::new();
+            }
+            end.column -= 1;
+        }
+        self.term.bounds_to_string(start, end)
+    }
+
+    /// Inspect the last CRLF-terminated row without scrolling or copying the grid.
+    pub fn preceding_row(&self) -> Option<String> {
+        let row = self.term.grid().cursor.point.line - 1usize;
+        if row.0 < -(self.term.history_size() as i32) {
+            return None;
+        }
+        Some(self.selected_text(
+            Point::new(row, Column(0)),
+            Point::new(row, Column(self.term.columns() - 1)),
+        ))
     }
 
     /// Copies the viewport only. Background sessions can keep feeding without
     /// allocating render snapshots or visiting any scrollback cells.
     pub fn snapshot(&self) -> Snapshot {
+        let mut frame = Snapshot::default();
+        self.snapshot_into(&mut frame);
+        frame
+    }
+
+    /// Overwrite the entire visible frame, reusing row and cell allocations.
+    /// The caller can style the previous frame without affecting the next one.
+    pub fn snapshot_into(&self, frame: &mut Snapshot) {
         let view = self.term.renderable_content();
         let rows = self.term.screen_lines();
-        let cursor = point_to_viewport(view.display_offset, view.cursor.point)
+        frame.cursor = point_to_viewport(view.display_offset, view.cursor.point)
             .filter(|p| view.cursor.shape != CursorShape::Hidden && p.line < rows)
             .map(|p| (p.column.0, p.line));
-        let mut lines = Vec::with_capacity(rows);
-        for cell in view.display_iter {
-            if cell.point.column.0 == 0 {
-                lines.push(Vec::with_capacity(self.term.columns()));
-            }
-            lines
-                .last_mut()
-                .unwrap()
-                .push(render(cell.cell, view.colors));
+        frame.lines.resize_with(rows, Vec::new);
+        for line in &mut frame.lines {
+            line.resize_with(self.term.columns(), || Cell {
+                text: String::new(),
+                fg: FOREGROUND,
+                bg: BACKGROUND,
+            });
         }
-        Snapshot { lines, cursor }
+        for (out, cell) in frame.lines.iter_mut().flatten().zip(view.display_iter) {
+            render_into(cell.cell, view.colors, out);
+        }
     }
 }
 
-fn render(cell: &GridCell, colors: &Colors) -> Cell {
-    let text = if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-        String::new()
-    } else if cell
-        .flags
-        .intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER)
-        || cell.c == '\t'
-    {
-        " ".to_owned()
-    } else {
-        let mut text = cell.c.to_string();
-        if let Some(marks) = cell.zerowidth() {
-            text.extend(marks);
+fn render_into(cell: &GridCell, colors: &Colors, out: &mut Cell) {
+    out.text.clear();
+    if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+        if cell
+            .flags
+            .intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER)
+            || cell.c == '\t'
+        {
+            out.text.push(' ');
+        } else {
+            out.text.push(cell.c);
+            if let Some(marks) = cell.zerowidth() {
+                out.text.extend(marks);
+            }
         }
-        text
-    };
-
-    let mut fg = resolve(colors, cell.fg, cell.flags.contains(Flags::BOLD));
-    let mut bg = resolve(colors, cell.bg, false);
-    if cell.flags.contains(Flags::INVERSE) {
-        std::mem::swap(&mut fg, &mut bg);
     }
-    Cell { text, fg, bg }
+
+    out.fg = resolve(colors, cell.fg, cell.flags.contains(Flags::BOLD));
+    out.bg = resolve(colors, cell.bg, false);
+    if cell.flags.contains(Flags::INVERSE) {
+        std::mem::swap(&mut out.fg, &mut out.bg);
+    }
 }
 
 fn packed(rgb: Rgb) -> u32 {

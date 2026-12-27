@@ -1,0 +1,44 @@
+{
+  "windows-x64": {
+    "version": "0.2.0",
+    "p1": false,
+    "p3Online": false,
+    "trustedSignature": false,
+    "previousStableRetained": true,
+    "syncStoppedForRestore": true,
+    "msixInstall": false,
+    "userPreviews": [],
+    "openBlockers": [
+      "P1 performance and correctness acceptance incomplete",
+      "P3 cloud and assistance acceptance incomplete"
+    ]
+  },
+  "linux-x64": {
+    "version": "0.2.0",
+    "p1": false,
+    "p3Online": false,
+    "trustedSignature": false,
+    "previousStableRetained": true,
+    "syncStoppedForRestore": true,
+    "userPreviews": [],
+    "openBlockers": [
+      "P1 performance and correctness acceptance incomplete",
+      "P3 cloud and assistance acceptance incomplete"
+    ]
+  },
+  "macos-arm64": {
+    "version": "0.2.0",
+    "p1": false,
+    "p3Online": false,
+    "trustedSignature": false,
+    "previousStableRetained": true,
+    "syncStoppedForRestore": false,
+    "sandbox": false,
+    "notarization": false,
+    "userPreviews": [],
+    "openBlockers": [
+      "P1 performance and correctness acceptance incomplete",
+      "P3 cloud and assistance acceptance incomplete"
+    ]
+  }
+}

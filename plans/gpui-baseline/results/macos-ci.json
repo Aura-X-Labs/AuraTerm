@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "passed": true,
+  "utc": "2026-12-26T02:13:19.521829+00:00",
+  "commit": "4f57afe87a06bf937f9ba8e24d5cc516312242e5",
+  "native_dirty": false,
+  "lock_sha256": "558b38d5d4577865e92d9a1032a77f8be56113d4f57dc7774835144773e93818",
+  "environment": {
+    "system": "Darwin",
+    "version": "15.8.3",
+    "machine": "arm64",
+    "logical_cpus": 3,
+    "host": "aarch64-apple-darwin",
+    "rustc": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "cargo": "cargo 1.93.0 (083ac5135 2025-12-15)",
+    "python": "3.13.17",
+    "node": "v24.24.0",
+    "npm": "11.21.3",
+    "backend": "Metal",
+    "cpu": "Apple M1 (Virtual)",
+    "xcode": "Xcode 16.4\nBuild version 16F6",
+    "sdk": "15.5",
+    "metal_devices": "[\"Apple Paravirtual device\"]"
+  },
+  "binary": {
+    "profile": "dev",
+    "bytes": 22168544,
+    "sha256": "4e3b40720c3eb12553ae86e9d9af50d1c1955a40c278e6a01f6d1168f8323890"
+  },
+  "smoke_wall_ms": 3237,
+  "window": {
+    "panes": 4,
+    "width": 1024.0,
+    "height": 653.0,
+    "scale_factor": 1.0,
+    "gpu": null
+  },
+  "sessions": [
+    {
+      "id": 1,
+      "bytes": 61,
+      "queue_peak": 2,
+      "max_lag_us": 340,
+      "close_us": 125555
+    },
+    {
+      "id": 2,
+      "bytes": 61,
+      "queue_peak": 1,
+      "max_lag_us": 146,
+      "close_us": 112703
+    },
+    {
+      "id": 3,
+      "bytes": 61,
+      "queue_peak": 1,
+      "max_lag_us": 148,
+      "close_us": 103868
+    },
+    {
+      "id": 4,
+      "bytes": 61,
+      "queue_peak": 1,
+      "max_lag_us": 149,
+      "close_us": 67211
+    }
+  ]
+}
