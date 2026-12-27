@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -416,18 +417,90 @@ impl PtyBroker {
 
 // ── Production backend: portable-pty ────────────────────────────────────────
 
+/// Local PTY writes are nonblocking. If the queue is full or a single input
+/// exceeds 8 MiB, the whole write is rejected and can be retried by the caller.
 pub struct PortablePtyAdapter;
 
 // At most 256 KiB waiting between the reader and its synchronous subscribers.
 const OUTPUT_QUEUE_CAPACITY: usize = 64;
 
+// A stopped foreground program can leave the writer blocked indefinitely.
+// Bound both tiny keystrokes and large pastes without blocking the broker.
+const INPUT_QUEUE_CAPACITY: usize = 128;
+const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+const INPUT_FULL: &str = "PTY input queue full. Retry when the program resumes reading.";
+
+struct PtyInput {
+    tx: mpsc::SyncSender<InputChunk>,
+    remaining: Arc<AtomicUsize>,
+}
+
+struct InputChunk {
+    bytes: Vec<u8>,
+    remaining: Arc<AtomicUsize>,
+}
+
+impl Drop for InputChunk {
+    fn drop(&mut self) {
+        // Includes the in-flight write until it finishes. Failed sends and
+        // pending chunks discarded on writer exit refund their budget too.
+        self.remaining
+            .fetch_add(self.bytes.len(), Ordering::Relaxed);
+    }
+}
+
+impl PtyInput {
+    fn channel() -> (Self, mpsc::Receiver<InputChunk>) {
+        let (tx, rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
+        let remaining = Arc::new(AtomicUsize::new(MAX_INPUT_BYTES));
+        (Self { tx, remaining }, rx)
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), TerminalError> {
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err("PTY input exceeds the 8 MiB limit".into());
+        }
+        // Reserve the entire write before copying, never a partial paste.
+        self.remaining
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_sub(bytes.len())
+            })
+            .map_err(|_| INPUT_FULL)?;
+        self.tx
+            .try_send(InputChunk {
+                bytes: bytes.to_vec(),
+                remaining: self.remaining.clone(),
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => INPUT_FULL.into(),
+                mpsc::TrySendError::Disconnected(_) => "PTY input is closed".into(),
+            })
+    }
+}
+
+fn forward_pty_output(mut reader: impl Read, sender: mpsc::SyncSender<TerminalEvent>) {
+    let mut buffer = [0_u8; 4096];
+    let reason = loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break "PTY closed",
+            Ok(size) => {
+                if sender
+                    .send(TerminalEvent::Output(buffer[..size].to_vec()))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break "PTY read error",
+        }
+    };
+    let _ = sender.send(TerminalEvent::Exit(reason.into()));
+}
+
 struct PortablePtyHandle {
     master: Box<dyn MasterPty + Send>,
-    /// Queue to the session's writer thread. A PTY write blocks once the
-    /// tty input queue is full, which happens as soon as a large paste meets
-    /// a foreground program that is not reading; it must not block the
-    /// caller, which holds the broker lock (and used to be the main thread).
-    input: mpsc::Sender<Vec<u8>>,
+    input: PtyInput,
     child: Option<Box<dyn Child + Send>>,
     events: Option<mpsc::Receiver<TerminalEvent>>,
 }
@@ -547,7 +620,7 @@ impl PortablePtyAdapter {
             .master
             .take_writer()
             .map_err(|error| error.to_string())?;
-        let mut reader = pty_pair
+        let reader = pty_pair
             .master
             .try_clone_reader()
             .map_err(|error| error.to_string())?;
@@ -557,13 +630,13 @@ impl PortablePtyAdapter {
             .map_err(|error| error.to_string())?;
         drop(pty_pair.slave);
 
-        let (input, input_queue) = mpsc::channel::<Vec<u8>>();
+        let (input, input_queue) = PtyInput::channel();
         // Ends when the handle (the only sender) is dropped, or when a write
         // fails because the child is gone; later writes then report an error.
         thread::spawn(move || {
             while let Ok(chunk) = input_queue.recv() {
                 if writer
-                    .write_all(&chunk)
+                    .write_all(&chunk.bytes)
                     .and_then(|()| writer.flush())
                     .is_err()
                 {
@@ -572,29 +645,7 @@ impl PortablePtyAdapter {
             }
         });
         let (sender, receiver) = mpsc::sync_channel(OUTPUT_QUEUE_CAPACITY);
-        thread::spawn(move || {
-            let mut buffer = [0_u8; 4096];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => {
-                        let _ = sender.send(TerminalEvent::Exit("PTY closed".to_string()));
-                        break;
-                    }
-                    Ok(size) => {
-                        if sender
-                            .send(TerminalEvent::Output(buffer[..size].to_vec()))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = sender.send(TerminalEvent::Exit("PTY read error".to_string()));
-                        break;
-                    }
-                }
-            }
-        });
+        thread::spawn(move || forward_pty_output(reader, sender));
 
         Ok(Box::new(PortablePtyHandle {
             master: pty_pair.master,
@@ -611,9 +662,7 @@ impl TerminalHandle for PortablePtyHandle {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError> {
-        self.input
-            .send(bytes.to_vec())
-            .map_err(|_| "PTY input is closed".to_string())
+        self.input.write(bytes)
     }
 
     fn resize(&self, size: TerminalSize) -> Result<(), TerminalError> {
@@ -666,6 +715,7 @@ pub struct ScriptedState {
     pub resizes: Vec<(String, TerminalSize)>,
     pub closes: Vec<(String, CloseReason)>,
     pub fail_next_open: bool,
+    pub fail_next_write: bool,
     senders: HashMap<String, mpsc::SyncSender<TerminalEvent>>,
 }
 
@@ -735,6 +785,9 @@ impl TerminalHandle for ScriptedHandle {
 
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError> {
         let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.fail_next_write) {
+            return Err("scripted write failure".into());
+        }
         state.writes.push((self.session_id.clone(), bytes.to_vec()));
         Ok(())
     }
@@ -788,6 +841,59 @@ mod tests {
             let _ = sender.send(event.clone());
         });
         receiver
+    }
+
+    #[test]
+    fn pty_input_bounds_queued_and_in_flight_bytes_and_recovers() {
+        let (tx, rx) = PtyInput::channel();
+        let half = vec![42; MAX_INPUT_BYTES / 2];
+        tx.write(&half).unwrap();
+        let writing = rx.try_recv().unwrap();
+        tx.write(&half).unwrap();
+        assert_eq!(tx.write(b"over budget").unwrap_err(), INPUT_FULL);
+        drop(writing);
+        tx.write(&half).unwrap();
+        assert_eq!(rx.try_iter().count(), 2);
+        drop(rx);
+        assert_eq!(tx.write(b"x").unwrap_err(), "PTY input is closed");
+    }
+
+    #[test]
+    fn pty_input_bounds_tiny_writes_and_refunds_failed_sends() {
+        let (tx, rx) = PtyInput::channel();
+        for _ in 0..INPUT_QUEUE_CAPACITY {
+            tx.write(b"x").unwrap();
+        }
+        assert_eq!(tx.write(b"full").unwrap_err(), INPUT_FULL);
+        assert_eq!(rx.try_iter().count(), INPUT_QUEUE_CAPACITY);
+        let too_large = vec![0; MAX_INPUT_BYTES + 1];
+        assert!(tx.write(&too_large).is_err());
+        tx.write(&too_large[..MAX_INPUT_BYTES]).unwrap();
+        drop(rx);
+        assert_eq!(tx.write(b"x").unwrap_err(), "PTY input is closed");
+    }
+
+    #[test]
+    fn pty_reader_retries_interrupted_reads_before_reporting_exit() {
+        struct OnceInterrupted(bool);
+        impl Read for OnceInterrupted {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                Ok(0)
+            }
+        }
+        let (tx, rx) = mpsc::sync_channel(4);
+        forward_pty_output(OnceInterrupted(true).chain(&b"after"[..]), tx);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            TerminalEvent::Output(b"after".to_vec())
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            TerminalEvent::Exit("PTY closed".into())
+        );
     }
 
     #[test]

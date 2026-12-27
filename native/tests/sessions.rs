@@ -3,7 +3,7 @@ use auraterm_session_core::{
     pty_broker::{
         OpenTerminalRequest, PtyBroker, ScriptedTerminalAdapter, SmokePtyAdapter, TerminalSize,
     },
-    terminal_event_hub::TerminalEventHub,
+    terminal_event_hub::{TerminalEvent, TerminalEventHub},
 };
 use std::{
     sync::Arc,
@@ -101,6 +101,32 @@ fn four_panes_keep_parsing_with_no_ui_and_route_replies_once() {
     );
     drop(panes);
     assert_eq!(adapter.state.lock().unwrap().closes.len(), 4);
+}
+
+#[test]
+fn rejected_input_clears_on_retry_without_hiding_disconnects() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let pane = Session::start(broker, request("retry"), tx);
+    eventually(|| pane.screen.lock().unwrap().status.is_empty());
+    adapter.state.lock().unwrap().fail_next_write = true;
+    pane.send(b"rejected");
+    assert_eq!(
+        pane.screen.lock().unwrap().display_status(),
+        "scripted write failure"
+    );
+    pane.send(b"retry");
+    assert!(pane.screen.lock().unwrap().display_status().is_empty());
+    let stream = adapter.hold_stream("retry");
+    stream
+        .send(TerminalEvent::Disconnected("offline".into()))
+        .unwrap();
+    eventually(|| pane.screen.lock().unwrap().status == "offline");
+    adapter.state.lock().unwrap().fail_next_write = true;
+    pane.send(b"rejected");
+    pane.send(b"accepted");
+    assert_eq!(pane.screen.lock().unwrap().display_status(), "offline");
+    assert_eq!(adapter.state.lock().unwrap().writes.len(), 2);
 }
 
 #[test]
