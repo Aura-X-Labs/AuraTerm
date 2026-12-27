@@ -1,9 +1,9 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import PrivateKeyPicker from "../PrivateKeyPicker.vue";
+import PrivateKeyPicker from "../connections/PrivateKeyPicker.vue";
 import { i18n, setLanguage } from "../i18n";
-import { MAX_PRIVATE_KEY_FILE_BYTES } from "../privateKeyFile";
+import { MAX_PRIVATE_KEY_FILE_BYTES } from "../connections/privateKeyFile";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));

@@ -2,9 +2,8 @@
 // Draws the AuraTerm icon and writes every raster copy of it:
 //
 //   src-tauri/icons/icon.icns   macOS app icon
-//   src-tauri/icons/icon.png    Linux bundle, README, MSIX logo source
+//   src-tauri/icons/icon.png    Linux bundle, MSIX, README, titlebar and About dialog
 //   src-tauri/icons/icon.ico    Windows executable, installer and shortcut
-//   src/logo.png                titlebar and About dialog
 //
 //   swift scripts/make_icons.swift [repo-root]
 //
@@ -307,4 +306,3 @@ try write(
     icoData(sizes: [16, 24, 32, 48, 64, 72, 80, 96, 128, 256], style: .fullBleed),
     to: icons.appendingPathComponent("icon.ico")
 )
-try write(pngData(render(pixels: 512, style: .fullBleed)), to: root.appendingPathComponent("src/logo.png"))

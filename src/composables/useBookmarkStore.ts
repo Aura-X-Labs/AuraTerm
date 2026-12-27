@@ -1,8 +1,8 @@
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { notifyBookmarksChanged } from "./useAutoSync";
-import { collectGroupPaths, normalizeBookmarkPath } from "../bookmarks";
-import { reviewImport, type ImportPlan } from "../importPreview";
+import { collectGroupPaths, normalizeBookmarkPath } from "../bookmarks/bookmarks";
+import { reviewImport, type ImportPlan } from "../bookmarks/importPreview";
 import type { SavedConnection } from "../types";
 
 /**

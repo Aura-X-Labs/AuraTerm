@@ -173,7 +173,7 @@ make build               # 同上，附带计时并按平台选择打包目标
 | --- | --- | --- |
 | 前端（Vitest） | `npm test` | composables、书签、云同步、Live Sync 状态、终端行为（`src/__tests__/`） |
 | Rust | `cd src-tauri && cargo test --bin auraterm` | 设置往返、SSH 重连状态机、known_hosts 解析、RFC 2217、E2EE、Relay 准入 —— 以 `mod tests` 形式紧邻代码 |
-| Python 脚本 | `make test-scripts` | 前端依赖检查和官网发布同步 |
+| Python 脚本 | `make test-scripts` | 前端依赖检查、官网发布同步与 GPUI 基线脚本 |
 
 向 `main` 提交 PR 或推送到 `dev` 时，[CI](.github/workflows/ci.yml) 在 Linux 上运行测试、类型检查、格式检查和 Clippy。同一 PR 的新一轮检查会取消上一轮。推送到 `main` 时还会构建原生应用并打包 Tauri。仅修改 Markdown 文件或 `docs/` 目录时，自动跳过 CI。
 
@@ -187,26 +187,36 @@ make build               # 同上，附带计时并按平台选择打包目标
 
 ```
 src/                      Vue 3 + TypeScript 前端
-  App.vue                 标签页、对话框、分屏编排（只做协调，不堆逻辑）
-  TerminalComponent.vue   Xterm.js 实例、键鼠事件
-  composables/            共享行为（标签、搜索、菜单、会话 IPC、自动同步、隧道）
-  usePaneLayout.ts        分屏树
+  App.vue                 窗口布局与跨功能协调
+  terminal/               Xterm.js、输入栏、Shell 集成、输出规则与日志
+  connections/            连接表单与测试、串口控制、文件传输与隧道
+  bookmarks/              书签编辑、分组、导入导出与分享
+  live/                   账号、同步、云控制台、远程协助与中继
+  ai/                     助手面板、上下文与提示词
+  dialogs/                设置、解锁、命令面板与通用对话框
+  composables/            标签、分屏、持久化、会话与菜单等响应式逻辑
+  styles/                 全局样式，加载顺序由 App.vue 指定
   settings.ts / types.ts  AppSettings、主题推导、共享类型
   i18n/locales/           en、zh-CN
   __tests__/              Vitest 套件
 src-tauri/                Rust + Tauri 2 后端
   src/main.rs             PTY、窗口管理、命令注册
+  src/menu.rs             原生菜单与事件派发
   src/ssh/                会话、SFTP/SCP 传输、端口转发、known_hosts
   src/serial*.rs, rfc2217.rs, telnet.rs
   src/encryption.rs, keychain.rs, e2ee.rs, pake.rs
   src/cloud_sync.rs, cloud_bridge.rs, assist_*.rs, relay_*.rs, remote_tab.rs
   src/ai.rs               Anthropic / OpenAI 兼容流式接口
   capabilities/           Tauri 权限清单
-scripts/                  版本同步、官网同步、MSIX 打包、RFC 2217 测试服务器
+crates/session-core/      两个应用共用的 PTY 管理与终端事件
+crates/terminal-model/    原生终端模型和 xterm 回放样本
+native/                   独立的 GPUI 预览程序
+plans/                    GPUI 迁移计划与验证基线
+scripts/                  依赖检查、打包、发布同步与基线工具
 Changelog.md              更新日志（中文），发布时同步到官网
 ```
 
-前后端通过 Tauri IPC 通信：前端 `invoke` 在 `src-tauri/src/main.rs` 注册的命令，Rust 侧发出 `pty-output`、`pty-exit` 等事件。
+默认版本使用 Vue 和 Tauri。前端调用 [main.rs](src-tauri/src/main.rs) 注册的命令并监听终端事件。[GPUI 预览程序](native/README.md) 单独构建，验证范围与验收标准见[迁移计划](plans/GPUI-MIGRATION.md)。
 
 ---
 

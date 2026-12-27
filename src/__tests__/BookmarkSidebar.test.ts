@@ -1,14 +1,14 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import BookmarkSidebar from "../BookmarkSidebar.vue";
+import BookmarkSidebar from "../bookmarks/BookmarkSidebar.vue";
 import { i18n, t } from "../i18n";
 import type { SavedConnection } from "../types";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
-vi.mock("../nativeDialogs", () => ({ confirmDialog: vi.fn(async () => true), alertDialog: vi.fn(async () => undefined) }));
+vi.mock("../dialogs/nativeDialogs", () => ({ confirmDialog: vi.fn(async () => true), alertDialog: vi.fn(async () => undefined) }));
 
 // This jsdom run has no usable localStorage; the store only treats it as a convenience.
 Object.defineProperty(window, "localStorage", {

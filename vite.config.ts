@@ -14,8 +14,8 @@ export default defineConfig(async () => ({
     port: 1420,
     strictPort: true,
     watch: {
-      // 3. tell vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // Ignore Cargo build output from the Tauri app, shared crates and GPUI preview.
+      ignored: ["**/src-tauri/**", "**/crates/**/target/**", "**/native/target/**"],
     },
   },
   build: {

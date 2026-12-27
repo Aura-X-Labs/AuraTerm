@@ -1,7 +1,7 @@
 import { flushPromises, mount, type DOMWrapper, type VueWrapper } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import BookmarkEditor from "../BookmarkEditor.vue";
+import BookmarkEditor from "../bookmarks/BookmarkEditor.vue";
 import { i18n, setLanguage } from "../i18n";
 import type { SavedConnection } from "../types";
 

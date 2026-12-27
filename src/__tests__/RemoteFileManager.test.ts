@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import RemoteFileManager from "../RemoteFileManager.vue";
+import RemoteFileManager from "../connections/RemoteFileManager.vue";
 import { i18n, setLanguage } from "../i18n";
 import type { RemoteTransferProgress, SshConfig } from "../types";
 
@@ -27,8 +27,8 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.openDialog }));
-vi.mock("../nativeDialogs", () => ({ confirmDialog: vi.fn(async () => true) }));
-vi.mock("../promptDialog", () => ({ promptText: vi.fn(async () => null) }));
+vi.mock("../dialogs/nativeDialogs", () => ({ confirmDialog: vi.fn(async () => true) }));
+vi.mock("../dialogs/promptDialog", () => ({ promptText: vi.fn(async () => null) }));
 
 const sshConfig = { host: "example.com", port: 22, user: "alice" } as SshConfig;
 const listing = { path: "/home/alice", parent: "/home", entries: [] };

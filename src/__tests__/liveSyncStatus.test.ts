@@ -8,11 +8,11 @@ import {
   shareStatus,
   syncStatus,
   type SyncRuntime,
-} from "../liveSyncStatus";
-import type { AssistStatus } from "../assist";
-import type { CloudBridgeStatus } from "../cloudBridge";
-import type { RelayPeerView } from "../liveRelay";
-import type { SyncConfigView } from "../cloudSync";
+} from "../live/liveSyncStatus";
+import type { AssistStatus } from "../live/assist";
+import type { CloudBridgeStatus } from "../live/cloudBridge";
+import type { RelayPeerView } from "../live/liveRelay";
+import type { SyncConfigView } from "../live/cloudSync";
 import { setLanguage } from "../i18n";
 
 setLanguage("en");

@@ -1,6 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ConnectionProtocol } from "../types";
-import type { PaneAxis } from "../usePaneLayout";
+import type { PaneAxis } from "./usePaneLayout";
 
 interface UseAppEventListenersOptions {
   setWindowFocused: (focused: boolean) => void;

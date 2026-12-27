@@ -19,7 +19,7 @@
 |---|---|---|
 | [PtyBroker](../crates/session-core/src/pty_broker.rs)、[TerminalEventHub](../crates/session-core/src/terminal_event_hub.rs)、[连接中取消逻辑](../crates/session-core/src/pending_starts.rs) | 已提取成不依赖 Tauri 或 GPUI 的 Rust 库，复用 portable-pty 和现有测试替身 | 打开前订阅，关闭能取消正在启动的会话，重用 ID 时隔离旧事件，保留写入顺序与控制权检查 |
 | [Tauri 适配器](../src-tauri/src/main.rs)、[Zmodem](../src-tauri/src/zmodem.rs) | 保留现有适配器，为原生应用新增独立消费者。让协议处理与窗口通知分离 | 原始字节先交给协议处理，文本交给各自的终端解析器。协议回复只写回一次，二进制传输不进入终端 |
-| [终端组件](../src/TerminalComponent.vue)、[搜索](../src/composables/useTerminalSearch.ts) | 以终端模型承载屏幕、光标、选择、搜索和可见行查询。GPUI 只绘制可见内容 | 保留宽字符、输入法、选区、粘贴、链接、输出规则、命令标记和 AI 上下文提取 |
+| [终端组件](../src/terminal/TerminalComponent.vue)、[搜索](../src/composables/useTerminalSearch.ts) | 以终端模型承载屏幕、光标、选择、搜索和可见行查询。GPUI 只绘制可见内容 | 保留宽字符、输入法、选区、粘贴、链接、输出规则、命令标记和 AI 上下文提取 |
 | [标签管理](../src/composables/useTabManager.ts)、[布局持久化](../src/composables/useWorkspacePersistence.ts) | 先定义标签、分屏、焦点和布局恢复的行为测试，再实现 GPUI 视图 | 切换标签保持会话，关闭分屏焦点可预测，MultiExec 只发给选中的目标 |
 | [SSH](../src-tauri/src/ssh/mod.rs)、[串口](../src-tauri/src/serial.rs)、[Telnet](../src-tauri/src/telnet.rs) | 逐协议分离服务逻辑与 Tauri 命令、状态和事件，复用现有传输层 | 保留认证、主机校验、重连、串口控制、协议协商和会话错误提示 |
 | [设置](../src-tauri/src/settings.rs)、[连接](../src-tauri/src/connections.rs)、[发行限制](../src-tauri/src/distribution.rs) | 将路径、系统凭据、菜单、对话框和通知作为平台适配项 | 保持文件格式、访问权限、密钥访问及各渠道的能力限制 |

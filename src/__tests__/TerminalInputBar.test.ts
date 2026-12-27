@@ -1,15 +1,15 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import TerminalInputBar from "../TerminalInputBar.vue";
+import TerminalInputBar from "../terminal/TerminalInputBar.vue";
 import { i18n, t } from "../i18n";
 import { DEFAULT_INPUT_BAR_HEIGHT, type QuickButton } from "../settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../promptDialog", () => ({ promptText: vi.fn(async () => "") }));
-vi.mock("../ai", () => ({ aiComplete: vi.fn(async () => "") }));
+vi.mock("../dialogs/promptDialog", () => ({ promptText: vi.fn(async () => "") }));
+vi.mock("../ai/ai", () => ({ aiComplete: vi.fn(async () => "") }));
 const dialogs = vi.hoisted(() => ({ confirmDialog: vi.fn(async () => true) }));
-vi.mock("../nativeDialogs", () => dialogs);
+vi.mock("../dialogs/nativeDialogs", () => dialogs);
 
 function button(id: string, group: string | undefined, toolbar = "Default"): QuickButton {
   return { id, label: id, command: id, toolbar, group, hosts: [], sessionGroups: [], sendMode: "line" };

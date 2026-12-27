@@ -1,8 +1,8 @@
 import { flushPromises, mount, type DOMWrapper, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import ConnectDialog from "../ConnectDialog.vue";
-import type { ConnectionTestReport } from "../connectionTest";
+import ConnectDialog from "../connections/ConnectDialog.vue";
+import type { ConnectionTestReport } from "../connections/connectionTest";
 import { i18n, setLanguage } from "../i18n";
 import type { ConnectionProtocol } from "../types";
 

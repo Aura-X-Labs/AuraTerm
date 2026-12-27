@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSnippetPayload, snippetApplies, snippetVariables } from "../snippets";
+import { buildSnippetPayload, snippetApplies, snippetVariables } from "../terminal/snippets";
 import type { QuickButton } from "../settings";
 
 const base: QuickButton = { id: "1", label: "Restart", command: "systemctl restart {{service}}" };

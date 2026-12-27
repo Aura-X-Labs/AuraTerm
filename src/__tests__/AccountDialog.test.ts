@@ -1,10 +1,10 @@
 import { flushPromises, shallowMount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import AccountDialog from "../AccountDialog.vue";
+import AccountDialog from "../live/AccountDialog.vue";
 import { setLanguage } from "../i18n";
-import AuraxlabAuthForm from "../AuraxlabAuthForm.vue";
-import type { AuraXLabAccountState } from "../account";
+import AuraxlabAuthForm from "../live/AuraxlabAuthForm.vue";
+import type { AuraXLabAccountState } from "../live/account";
 
 const accountMocks = vi.hoisted(() => ({
   accountState: vi.fn(),
@@ -15,8 +15,8 @@ const accountMocks = vi.hoisted(() => ({
   pauseConsole: vi.fn(),
 }));
 
-vi.mock("../account", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../account")>();
+vi.mock("../live/account", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../live/account")>();
   return { ...original, ...accountMocks };
 });
 
@@ -28,7 +28,7 @@ const dialogMocks = vi.hoisted(() => ({
   confirmDialog: vi.fn(),
 }));
 
-vi.mock("../nativeDialogs", () => dialogMocks);
+vi.mock("../dialogs/nativeDialogs", () => dialogMocks);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

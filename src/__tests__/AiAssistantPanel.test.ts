@@ -1,10 +1,10 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import AiAssistantPanel from "../AiAssistantPanel.vue";
+import AiAssistantPanel from "../ai/AiAssistantPanel.vue";
 import { i18n } from "../i18n";
 import { DEFAULT_AI_CONFIG } from "../settings";
-import type { AiStreamEventPayload } from "../ai";
+import type { AiStreamEventPayload } from "../ai/ai";
 
 const ai = vi.hoisted(() => {
   const state = {
@@ -31,7 +31,7 @@ const ai = vi.hoisted(() => {
     }),
   };
 });
-vi.mock("../ai", () => ai);
+vi.mock("../ai/ai", () => ai);
 
 function emitStream(payload: AiStreamEventPayload) {
   for (const handler of ai.state.handlers) handler(payload);

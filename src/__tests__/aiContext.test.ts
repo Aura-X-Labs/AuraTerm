@@ -5,7 +5,7 @@ import {
   buildSummarizePrompt,
   trimOutput,
   MAX_OUTPUT_CHARS,
-} from "../aiContext";
+} from "../ai/aiContext";
 
 describe("trimOutput", () => {
   it("returns short output unchanged", () => {

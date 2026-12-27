@@ -669,14 +669,6 @@ pub async fn purge_serial_buffers(
     state.sink(&id).await?.purge(target)
 }
 
-#[tauri::command]
-pub async fn get_serial_status(
-    state: State<'_, SerialState>,
-    id: String,
-) -> Result<SerialStatus, String> {
-    Ok(state.sink(&id).await?.status(&id))
-}
-
 /// Try the serial settings from the New Session form without opening a session.
 ///
 /// - **Local:** open the port with these settings and close it again. That

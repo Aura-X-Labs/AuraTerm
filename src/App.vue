@@ -2,29 +2,30 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { localShellAvailable } from "./distribution";
-import { purgeSerialBuffers, sendSerialBreak, setSerialParams, setSerialSignals } from "./composables/useTerminalSessionCommands";
-import { COMMON_BAUD_RATES, formatSerialParams, isSerialProtocol, serialConfigOf, sharedSessionProtocol } from "./serialTransport";
+import SerialStatusBar from "./connections/SerialStatusBar.vue";
+import { useSerialSession } from "./composables/useSerialSession";
+import { isSerialProtocol, sharedSessionProtocol } from "./connections/serialTransport";
 import { listen } from "@tauri-apps/api/event";
 import { type as getOsType } from "@tauri-apps/plugin-os";
-import TerminalComponent from "./TerminalComponent.vue";
-import ConnectDialog from "./ConnectDialog.vue";
-import BookmarkSidebar from "./BookmarkSidebar.vue";
-import BookmarkManager from "./BookmarkManager.vue";
-import SettingsDialog from "./SettingsDialog.vue";
-import AboutDialog from "./AboutDialog.vue";
-import TerminalInputBar from "./TerminalInputBar.vue";
-import RemoteFileManager from "./RemoteFileManager.vue";
-import MasterPasswordDialog from "./MasterPasswordDialog.vue";
-import TunnelManager from "./TunnelManager.vue";
-import CommandPalette from "./CommandPalette.vue";
-import CloudSyncDialog from "./CloudSyncDialog.vue";
-import AccountDialog from "./AccountDialog.vue";
-import RemoteAssistDialog from "./RemoteAssistDialog.vue";
-import AssistKnockDialog from "./AssistKnockDialog.vue";
-import JoinAssistDialog from "./JoinAssistDialog.vue";
-import LiveSyncStatusBar from "./LiveSyncStatusBar.vue";
-import LiveRelayDialog from "./LiveRelayDialog.vue";
-import LiveRelayKnockDialog from "./LiveRelayKnockDialog.vue";
+import TerminalComponent from "./terminal/TerminalComponent.vue";
+import ConnectDialog from "./connections/ConnectDialog.vue";
+import BookmarkSidebar from "./bookmarks/BookmarkSidebar.vue";
+import BookmarkManager from "./bookmarks/BookmarkManager.vue";
+import SettingsDialog from "./dialogs/SettingsDialog.vue";
+import AboutDialog from "./dialogs/AboutDialog.vue";
+import TerminalInputBar from "./terminal/TerminalInputBar.vue";
+import RemoteFileManager from "./connections/RemoteFileManager.vue";
+import MasterPasswordDialog from "./dialogs/MasterPasswordDialog.vue";
+import TunnelManager from "./connections/TunnelManager.vue";
+import CommandPalette from "./dialogs/CommandPalette.vue";
+import CloudSyncDialog from "./live/CloudSyncDialog.vue";
+import AccountDialog from "./live/AccountDialog.vue";
+import RemoteAssistDialog from "./live/RemoteAssistDialog.vue";
+import AssistKnockDialog from "./live/AssistKnockDialog.vue";
+import JoinAssistDialog from "./live/JoinAssistDialog.vue";
+import LiveSyncStatusBar from "./live/LiveSyncStatusBar.vue";
+import LiveRelayDialog from "./live/LiveRelayDialog.vue";
+import LiveRelayKnockDialog from "./live/LiveRelayKnockDialog.vue";
 import {
   assistStatus as fetchAssistStatus,
   respondAssistKnock,
@@ -33,13 +34,13 @@ import {
   switchAssistSession,
   type AssistKnock,
   type AssistStatus,
-} from "./assist";
-import AiAssistantPanel from "./AiAssistantPanel.vue";
-import PromptDialogHost from "./PromptDialogHost.vue";
-import ImportPreviewHost from "./ImportPreviewHost.vue";
-import { confirmDialog } from "./nativeDialogs";
-import { aiHasApiKey } from "./ai";
-import { insertAiCommand, sendInputText } from "./terminalInsert";
+} from "./live/assist";
+import AiAssistantPanel from "./ai/AiAssistantPanel.vue";
+import PromptDialogHost from "./dialogs/PromptDialogHost.vue";
+import ImportPreviewHost from "./bookmarks/ImportPreviewHost.vue";
+import { confirmDialog } from "./dialogs/nativeDialogs";
+import { useAiAssistant } from "./composables/useAiAssistant";
+import { sendInputText } from "./terminal/terminalInsert";
 import {
   cloudBridgeStatus,
   setCloudBridgeAllowRemoteSend,
@@ -47,7 +48,7 @@ import {
   shareSessionToCloud,
   stopCloudShare,
   type CloudBridgeStatus,
-} from "./cloudBridge";
+} from "./live/cloudBridge";
 import {
   relayKick,
   relayOpen,
@@ -63,7 +64,7 @@ import {
   type RelayOpenRequest,
   type RelayOpenTarget,
   type RelayProviderStatus,
-} from "./liveRelay";
+} from "./live/liveRelay";
 import {
   consoleStatus as deriveConsoleStatus,
   relayStatus as deriveRelayStatus,
@@ -73,24 +74,24 @@ import {
   REMOTE_TX_WINDOW_MS,
   type FeatureStatus,
   type SyncRuntime,
-} from "./liveSyncStatus";
-import { accountState, restoreAccount } from "./account";
+} from "./live/liveSyncStatus";
+import { accountState, restoreAccount } from "./live/account";
 import { useLiveAccountFlow } from "./composables/useLiveAccountFlow";
-import { cloudSyncNow, syncNowConfirmingDeletes, describeSyncResult, getSyncConfig, classifySyncError, runExclusiveSync, syncRunning, type SyncConfigView, type SyncResult } from "./cloudSync";
+import { cloudSyncNow, syncNowConfirmingDeletes, describeSyncResult, getSyncConfig, classifySyncError, runExclusiveSync, syncRunning, type SyncConfigView, type SyncResult } from "./live/cloudSync";
 import { BOOKMARKS_CHANGED_EVENT, createAutoSync, notifyBookmarksChanged } from "./composables/useAutoSync";
 import { useBookmarkStore } from "./composables/useBookmarkStore";
-import { buildExplainPrompt, buildOptimizePrompt, buildSummarizePrompt } from "./aiContext";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import { useSshTunnels } from "./composables/useSshTunnels";
-import { usePaneLayout, type PaneAxis, type PaneLayoutTab } from "./usePaneLayout";
+import { usePaneLayout, type PaneAxis, type PaneLayoutTab } from "./composables/usePaneLayout";
 import { useAppEventListeners } from "./composables/useAppEventListeners";
 import { useWorkspacePersistence } from "./composables/useWorkspacePersistence";
 import { useAppMenus } from "./composables/useAppMenus";
 import { useTitlebarControls } from "./composables/useTitlebarControls";
 import { useTerminalFontSize } from "./composables/useTerminalFontSize";
 import { useTabManager } from "./composables/useTabManager";
+import { useTerminalViewports } from "./composables/useTerminalViewports";
 import { useTerminalSearchBar } from "./composables/useTerminalSearchBar";
-import { currentLocale, setLanguage, t, type AppLanguage } from "./i18n";
+import { setLanguage, t, type AppLanguage } from "./i18n";
 import {
   DEFAULT_SETTINGS,
   deriveUiTheme,
@@ -99,28 +100,22 @@ import {
   withSyncedSettings,
   type AppSettings,
   type QuickButton,
-  type SerialHistoryItem,
 } from "./settings";
 import {
   buildSavedConnectionFromConnectResult,
   buildSessionFromConnectResult,
   buildSessionFromSavedConnection,
-} from "./composables/sessionMapping";
+} from "./connections/sessionMapping";
 import type {
-  AiQuickAction,
   ConnectResult,
   ConnectionProtocol,
   PaletteCommand,
   SavedConnection,
-  SerialConfig,
-  SerialConnectionState,
-  SerialStatus,
   SessionConfig,
   SshConfig,
-  TerminalHandle,
   TunnelConfig,
 } from "./types";
-import logoUrl from "./logo.png";
+import logoUrl from "../src-tauri/icons/icon.png";
 // App styles, split by feature area (order preserved for the cascade).
 import "./styles/base-and-titlebar.css";
 import "./styles/tabs.css";
@@ -148,7 +143,7 @@ function syncLanguage(language: AppLanguage) {
 }
 const showConnectDialog = ref(false);
 const connectDialogProtocol = ref<ConnectionProtocol>("ssh");
-// settings/settingsRef are replaced wholesale (normalizeAppSettings returns new objects),
+// Settings are replaced wholesale (normalizeAppSettings returns new objects),
 // so shallowRef avoids building a deep Proxy over the large AppSettings tree.
 const settings = shallowRef<AppSettings>(DEFAULT_SETTINGS);
 const showSettings = ref(false);
@@ -181,7 +176,7 @@ const accountFlow = useLiveAccountFlow({
     else if (target === "relay") showLiveRelay.value = true;
     else if (target === "sync") showCloudSync.value = true;
     else if (!settings.value.autoShareToCloud) {
-      persistSettingsSilently({ ...settingsRef.value, autoShareToCloud: true });
+      persistSettingsSilently({ ...settings.value, autoShareToCloud: true });
       showCloudToast(t("cloudShare.consoleOnAfterBind"));
     }
   },
@@ -215,12 +210,6 @@ const sidebarExpandGroup = ref<string | undefined>(undefined);
 const showRemoteFileManager = ref(false);
 const showTunnelManager = ref(false);
 const showCommandPalette = ref(false);
-// AI assistant panel: visibility, whether an API key is stored, and the current
-// draft (seeded from "explain command" actions and reviewed before sending).
-const showAiPanel = ref(false);
-const aiHasKey = ref(false);
-const aiDraft = ref("");
-const aiDraftKey = ref(0);
 // Shared SSH port-forwarding runtime state (status mirror + start/stop/list).
 const tunnels = useSshTunnels();
 // Per-tab configured tunnels, kept out of `tab.session` so editing them never
@@ -232,14 +221,7 @@ const paletteBookmarks = ref<SavedConnection[]>([]);
 // every other currently-visible pane. Targets are the visible split panes only.
 const broadcastInput = ref(false);
 const isWindowFocused = ref(true);
-// Immutable Record updates ({ ...obj, [k]: v }) pair best with shallowRef:
-// the whole map is swapped, so shallow reactivity is enough and skips per-key proxies.
-const serialConnectionStates = shallowRef<Record<string, SerialConnectionState>>({});
-// Same immutable-swap pattern as serialConnectionStates: the backend coalesces
-// these to at most one every 50ms, so a plain replace is cheap enough.
-const serialStatuses = shallowRef<Record<string, SerialStatus>>({});
 const suppressTabClick = ref(false);
-const settingsRef = shallowRef<AppSettings>(DEFAULT_SETTINGS);
 const uiTheme = computed(() => deriveUiTheme(settings.value.theme, settings.value.uiThemeMode));
 const terminalContainerRef = ref<HTMLDivElement | null>(null);
 const terminalSearchInputRef = ref<HTMLInputElement | null>(null);
@@ -249,8 +231,6 @@ const menuBarRef = ref<HTMLDivElement | null>(null);
 const layoutMenuRef = ref<HTMLDivElement | null>(null);
 const tabContextMenuRef = ref<HTMLDivElement | null>(null);
 const showMasterPasswordDialog = ref(false);
-const masterPasswordDialogMode = ref<'setup' | 'unlock'>('setup');
-const masterPasswordVerified = ref(false);
 const masterPasswordRememberAvailable = ref(false);
 
 // Menu / dropdown / context-menu open-close state and outside-click handling.
@@ -308,7 +288,9 @@ const {
   handlePaneHeaderPointerUp,
   handlePaneHeaderPointerCancel,
 } = usePaneLayout({ tabs, isWindowFocused, terminalContainerRef });
-const termRefs = new Map<string, TerminalHandle>();
+const {
+  termRefs, setTerminalRef, setPaneViewportRef, fitVisibleTerminals, focusActiveTerminal,
+} = useTerminalViewports({ activeTabId, paneByTabId });
 
 // The find bar above the terminals (Ctrl/Cmd+F, F3, menu and palette).
 const {
@@ -335,9 +317,7 @@ const {
   focusActiveTerminal,
   fitVisibleTerminals,
 });
-const paneViewportRefs = new Map<string, HTMLElement>();
 const cleanupFns: Array<() => void> = [];
-let paneResizeObserver: ResizeObserver | null = null;
 // Narrow windows fold the Live Sync pills into their entry (design §2 rule 5).
 // Hysteresis keeps the fold from flapping when the two layouts differ slightly.
 const statusbarEl = ref<HTMLElement | null>(null);
@@ -345,18 +325,13 @@ const statusbarNarrow = ref(false);
 let statusbarResizeObserver: ResizeObserver | null = null;
 const STATUSBAR_FOLD_BELOW = 760;
 const STATUSBAR_UNFOLD_ABOVE = 820;
-let pendingFitFrame: number | null = null;
-const pendingFitTabIds = new Set<string>();
 const hasLoadedSettings = ref(false);
 
 const {
-  prepareSettingsForSave,
   persistSettingsSilently,
   scheduleWorkspaceStatePersistence,
-  clearScheduledWorkspacePersistence,
 } = useWorkspacePersistence({
   settings,
-  settingsRef,
   hasLoadedSettings,
   createPersistedPaneLayoutState,
   createPersistedWorkspaceState,
@@ -380,14 +355,13 @@ const {
   handleIncreaseTerminalFontSize,
   handleDecreaseTerminalFontSize,
   handleResetTerminalFontSize,
-} = useTerminalFontSize({ settingsRef, persistSettingsSilently, closeOpenMenus });
+} = useTerminalFontSize({ settings, persistSettingsSilently, closeOpenMenus });
 
 // Tab title generation/de-dup, inline rename flow, and the tab-id counter.
 const {
   renamingTabId,
   renamingTabTitle,
   createSessionTab,
-  formatSerialFrame,
   mintTabId,
   syncTabIdCounter,
   startTabRename,
@@ -457,11 +431,6 @@ function updateTabSession(tabId: string, session: SessionConfig) {
       : tab
   ));
 }
-
-// settings is replaced wholesale; shallow watch suffices (no deep traversal).
-watch(settings, (value) => {
-  settingsRef.value = value;
-}, { immediate: true });
 
 // Re-apply the UI language whenever the preference changes (e.g. via Settings).
 watch(() => settings.value.language, (language) => {
@@ -570,23 +539,6 @@ onMounted(async () => {
       .catch(() => {});
   }, 10_000);
   if (typeof ResizeObserver !== "undefined") {
-    paneResizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.contentRect.width < 2 || entry.contentRect.height < 2) {
-          continue;
-        }
-
-        const tabId = (entry.target as HTMLElement).dataset.tabId;
-        if (tabId) {
-          queueTerminalFit(tabId);
-        }
-      }
-    });
-
-    for (const element of paneViewportRefs.values()) {
-      paneResizeObserver.observe(element);
-    }
-
     statusbarResizeObserver = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0;
       if (width <= 0) return;
@@ -611,7 +563,6 @@ onMounted(async () => {
     const loaded = await invoke<AppSettings>("get_settings");
     const normalizedSettings = normalizeAppSettings(loaded);
     settings.value = normalizedSettings;
-    settingsRef.value = normalizedSettings;
     syncLanguage(normalizedSettings.language);
 
     const restoredWorkspaceState = normalizedSettings.restoreTabsOnStartup
@@ -645,7 +596,6 @@ onMounted(async () => {
   } catch {
     const fallbackSettings = normalizeAppSettings();
     settings.value = fallbackSettings;
-    settingsRef.value = fallbackSettings;
     syncLanguage(fallbackSettings.language);
     const defaultTabs = createDefaultTabs();
     applyPaneLayoutFromTabs(defaultTabs, fallbackSettings.paneLayout);
@@ -680,17 +630,11 @@ onMounted(async () => {
     const sec = await invoke<{
       passwordEnabled: boolean;
       unlocked: boolean;
-      rememberEnabled: boolean;
       rememberAvailable: boolean;
     }>("get_credential_security_state");
     masterPasswordRememberAvailable.value = sec.rememberAvailable;
 
-    if (!sec.passwordEnabled || sec.unlocked) {
-      masterPasswordVerified.value = true;
-    } else if (await invoke<boolean>("try_auto_unlock")) {
-      masterPasswordVerified.value = true;
-    } else {
-      masterPasswordDialogMode.value = 'unlock';
+    if (sec.passwordEnabled && !sec.unlocked && !(await invoke<boolean>("try_auto_unlock"))) {
       showMasterPasswordDialog.value = true;
     }
   } catch (error) {
@@ -708,20 +652,19 @@ onMounted(async () => {
       scheduleRemoteTxPrune();
     },
   ));
-  // Viewer/controller attach + detach and reconnects update the status pill
-  // immediately instead of waiting out the 10s poll.
   // A sync wrote another device's settings to disk: adopt them, or the next
   // save would write this window's stale copy back (and upload it).
   cleanupFns.push(await listen<Partial<AppSettings>>("settings-synced", ({ payload }) => {
-    const next = withSyncedSettings(settingsRef.value, payload);
-    settingsRef.value = next;
-    settings.value = next;
+    const next = withSyncedSettings(settings.value, payload);
     // Persisting from the main window closes the window where a save that
     // was already in flight landed after the sync's write.
-    if (isMainWindow) persistSettingsSilently(next);
+    if (isMainWindow) void persistSettingsSilently(next);
+    else settings.value = next;
     // A synced provider change can leave the stored AI key unusable here.
     void refreshAiKeyState();
   }));
+  // Viewer/controller attach + detach and reconnects update the status pill
+  // immediately instead of waiting out the 10s poll.
   cleanupFns.push(await listen("cloud-bridge-peers-changed", () => {
     void refreshCloudBridgeStatus().catch(() => {});
   }));
@@ -772,32 +715,19 @@ onMounted(async () => {
     window.removeEventListener("keydown", handleGlobalKeyDown);
   });
 
-  void nextTick(() => {
-    fitVisibleTerminals();
-  });
+  void nextTick(fitVisibleTerminals);
 });
 
 onBeforeUnmount(() => {
   autoSync.stop();
   window.removeEventListener(BOOKMARKS_CHANGED_EVENT, handleBookmarksChanged);
-  if (hasLoadedSettings.value) {
-    const finalSettings = prepareSettingsForSave(settingsRef.value);
-    void invoke("save_settings", { settings: finalSettings }).catch((error) => {
-      console.error("save_settings on unmount failed", error);
-    });
-  }
-
-  clearScheduledWorkspacePersistence();
   if (bridgeStatusTimer !== null) {
     clearInterval(bridgeStatusTimer);
     bridgeStatusTimer = null;
   }
-  if (pendingFitFrame !== null) {
-    window.cancelAnimationFrame(pendingFitFrame);
-    pendingFitFrame = null;
-  }
-  paneResizeObserver?.disconnect();
-  paneResizeObserver = null;
+  if (assistFollowTimer !== null) clearTimeout(assistFollowTimer);
+  if (autoShareTimer !== null) clearTimeout(autoShareTimer);
+  if (cloudToastTimer !== null) clearTimeout(cloudToastTimer);
   statusbarResizeObserver?.disconnect();
   statusbarResizeObserver = null;
   if (remoteTxPruneTimer !== null) {
@@ -814,97 +744,18 @@ const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId
 const activeSshConfig = computed<SshConfig | null>(() => (
   activeTab.value?.session.protocol === "ssh" ? activeTab.value.session.sshConfig : null
 ));
-const activeSerialConfig = computed<SerialConfig | null>(() => (
-  activeTab.value ? serialConfigOf(activeTab.value.session) : null
-));
-const activeSerialStatus = computed<SerialStatus | null>(() => {
-  if (!activeTab.value || !activeSerialConfig.value) {
-    return null;
-  }
-  return serialStatuses.value[activeTab.value.id] ?? null;
-});
+const {
+  activeSerialConfig, activeSerialStatus, activeSerialConnectionState, serialControllable,
+  rememberSerialSession, removeSerialSession, updateSerialStatus, updateSerialConnectionState,
+  handleSerialBaudChange, handleSendSerialBreak, handleToggleSerialSignal, handlePurgeSerialBuffers,
+} = useSerialSession({ activeTab, settings, persistSettingsSilently, notify: showCloudToast });
 
-/** True when this session can retune the line, send BREAK and drive DTR/RTS. */
-const serialControllable = computed(() => activeSerialStatus.value?.controllable ?? false);
-
-/** Baud rates offered in the status bar, always including whatever is in use. */
-const serialBaudOptions = computed(() => {
-  const rates = new Set<number>(COMMON_BAUD_RATES);
-  const current = activeSerialStatus.value?.effective.baudRate;
-  if (current) {
-    rates.add(current);
-  }
-  return [...rates].sort((left, right) => left - right);
-});
-
-const serialFrameLabel = computed(() => {
-  const status = activeSerialStatus.value;
-  return status ? formatSerialFrame(status.effective) : "";
-});
-
-/** The server applied something other than what was asked for. */
-const serialParamsClamped = computed(() => {
-  const status = activeSerialStatus.value;
-  if (!status) {
-    return false;
-  }
-  return formatSerialParams(status.effective) !== formatSerialParams(status.requested);
-});
-
-const serialParamsTitle = computed(() => {
-  const status = activeSerialStatus.value;
-  if (!status) {
-    return "";
-  }
-  return serialParamsClamped.value
-    ? t("serial.paramsClamped", {
-      effective: formatSerialParams(status.effective),
-      requested: formatSerialParams(status.requested),
-    })
-    : formatSerialParams(status.effective);
-});
-
-const serialModemPills = computed(() => {
-  const modem = activeSerialStatus.value?.modem;
-  if (!modem) {
-    return [];
-  }
-  return [
-    { name: "CTS", on: modem.cts },
-    { name: "DSR", on: modem.dsr },
-    { name: "CD", on: modem.cd },
-    { name: "RI", on: modem.ri },
-  ];
-});
-
-/** Framing and parity errors are the most direct evidence of a wrong baud rate,
- *  which is exactly what a person staring at garbage needs told. */
-const serialLineErrorText = computed(() => {
-  const errors = activeSerialStatus.value?.lineErrors;
-  if (!errors) {
-    return "";
-  }
-  const names: string[] = [];
-  if (errors.framing) {
-    names.push(t("serial.errFraming"));
-  }
-  if (errors.parity) {
-    names.push(t("serial.errParity"));
-  }
-  if (errors.overrun) {
-    names.push(t("serial.errOverrun"));
-  }
-  if (errors.breakDetected) {
-    names.push(t("serial.errBreak"));
-  }
-  return names.join(" · ");
-});
-
-const activeSerialConnectionState = computed<SerialConnectionState | null>(() => {
-  if (!activeTab.value || !activeSerialConfig.value) {
-    return null;
-  }
-  return serialConnectionStates.value[activeTab.value.id] ?? "connecting";
+const {
+  showAiPanel, aiHasKey, aiDraft, aiDraftKey, aiActionUnavailable, aiEnv, aiAvailable,
+  refreshAiKeyState, toggleAiPanel, handleAiQuickAction, handleAiInsertCommand,
+} = useAiAssistant({
+  settings, osType, activeSshConfig, closeOpenMenus,
+  activeTerminal: () => termRefs.get(activeTabId.value),
 });
 
 const activeCloudShare = computed(() => (
@@ -1058,8 +909,8 @@ function handleOpenConsoleWeb() {
 function handleToggleRelayEnabled() {
   const next = !settings.value.liveRelay.enabled;
   persistSettingsSilently({
-    ...settingsRef.value,
-    liveRelay: { ...settingsRef.value.liveRelay, enabled: next },
+    ...settings.value,
+    liveRelay: { ...settings.value.liveRelay, enabled: next },
   });
 }
 
@@ -1070,7 +921,7 @@ function handleToggleRelayEnabled() {
  */
 async function refreshRelayOpenTargets() {
   if (!isMainWindow) return;
-  const policy = settingsRef.value.liveRelay;
+  const policy = settings.value.liveRelay;
   const targets: RelayOpenTarget[] = [];
   if (localShellAvailable && policy.enabled && policy.allowOpenShell) {
     targets.push({ kind: "local_shell", id: "shell", label: t("liveRelay.targetLocalShell") });
@@ -1139,7 +990,7 @@ async function handleRelayOpenRequest(request: RelayOpenRequest) {
 
 /** Turn an advertised target id back into a real tab; null if unknown. */
 async function openRelayTarget(request: RelayOpenRequest): Promise<string | null> {
-  const policy = settingsRef.value.liveRelay;
+  const policy = settings.value.liveRelay;
   if (request.kind === "local_shell") {
     if (!localShellAvailable || !policy.allowOpenShell) return null;
     const newId = mintTabId();
@@ -1169,7 +1020,7 @@ async function shareWhenReady(localSessionId: string, label: string): Promise<st
   const tab = tabs.value.find((candidate) => candidate.id === localSessionId);
   if (!tab || tab.session.protocol === "assist" || tab.session.protocol === "relay") return null;
   const protocol = sharedSessionProtocol(tab.session.protocol);
-  const txPolicy = settingsRef.value.allowRemoteSend ? "read_write" : "read_only";
+  const txPolicy = settings.value.allowRemoteSend ? "read_write" : "read_only";
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
       const share = await shareSessionToCloud(localSessionId, protocol, label, txPolicy);
@@ -1356,13 +1207,13 @@ function handleToggleCloudConsole() {
   if (!isMainWindow) return; // the menu event broadcasts to every window
   const next = !settings.value.autoShareToCloud;
   if (next && !guardCloudConsoleOn()) return;
-  persistSettingsSilently({ ...settingsRef.value, autoShareToCloud: next });
+  persistSettingsSilently({ ...settings.value, autoShareToCloud: next });
 }
 
 function handleToggleRemoteSend() {
   if (!isMainWindow) return; // the menu event broadcasts to every window
   const next = !settings.value.allowRemoteSend;
-  persistSettingsSilently({ ...settingsRef.value, allowRemoteSend: next });
+  persistSettingsSilently({ ...settings.value, allowRemoteSend: next });
 }
 
 // Enforce the global TX gate as soon as it changes: mirror it into the Rust
@@ -1556,47 +1407,6 @@ const visibleNonFocusedTabIds = computed(() => {
   return result;
 });
 
-function flushPendingTerminalFits() {
-  pendingFitFrame = null;
-  const tabIds = [...pendingFitTabIds];
-  pendingFitTabIds.clear();
-
-  for (const tabId of tabIds) {
-    if (!paneByTabId.value[tabId]) {
-      continue;
-    }
-    termRefs.get(tabId)?.fit();
-  }
-}
-
-function queueTerminalFit(tabId: string | null | undefined) {
-  if (!tabId) {
-    return;
-  }
-
-  pendingFitTabIds.add(tabId);
-  if (pendingFitFrame !== null) {
-    return;
-  }
-
-  pendingFitFrame = window.requestAnimationFrame(() => {
-    flushPendingTerminalFits();
-  });
-}
-
-function fitVisibleTerminals() {
-  for (const pane of paneLeaves.value) {
-    queueTerminalFit(pane.tabId);
-  }
-}
-
-function focusActiveTerminal() {
-  if (!activeTabId.value) {
-    return;
-  }
-  termRefs.get(activeTabId.value)?.focus();
-}
-
 function isEditableTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -1606,101 +1416,15 @@ function isEditableTarget(target: EventTarget | null) {
   return target.isContentEditable || tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
 }
 
-function setPaneViewportRef(tabId: string, instance: Element | null) {
-  const element = instance instanceof HTMLElement ? instance : null;
-  const previous = paneViewportRefs.get(tabId);
-
-  if (previous && previous !== element) {
-    paneResizeObserver?.unobserve(previous);
-    paneViewportRefs.delete(tabId);
-  }
-
-  if (!element) {
-    return;
-  }
-
-  element.dataset.tabId = tabId;
-  paneViewportRefs.set(tabId, element);
-  paneResizeObserver?.observe(element);
-  if (paneByTabId.value[tabId]) {
-    queueTerminalFit(tabId);
-  }
-}
-
-function handleMasterPasswordSuccess() {
-  // 主密码设置成功
-  showMasterPasswordDialog.value = false;
-  masterPasswordVerified.value = true;
-}
-
-function handleMasterPasswordUnlocked() {
-  // 主密码验证成功
-  showMasterPasswordDialog.value = false;
-  masterPasswordVerified.value = true;
-}
-
-function handleMasterPasswordCancel() {
-  // 用户取消，如果是首次设置则退出应用
-  if (masterPasswordDialogMode.value === 'setup') {
-    // 首次设置被取消，退出应用
-    void invoke('tauri', { __tauriModule: 'Core', message: { cmd: 'exit', exitCode: 0 } }).catch(() => {
-      window.close();
-    });
-  } else {
-    // 解锁被取消，退出应用
-    void invoke('tauri', { __tauriModule: 'Core', message: { cmd: 'exit', exitCode: 0 } }).catch(() => {
-      window.close();
-    });
-  }
-}
-
 async function handleSaveSettings(newSettings: AppSettings) {
   if (newSettings.autoShareToCloud && !settings.value.autoShareToCloud && !guardCloudConsoleOn()) {
     newSettings = { ...newSettings, autoShareToCloud: false };
   }
-  const normalizedSettings = prepareSettingsForSave(newSettings, newSettings.restoreTabsOnStartup);
-  await invoke("save_settings", { settings: normalizedSettings }).catch(console.error);
-  settingsRef.value = normalizedSettings;
-  settings.value = normalizedSettings;
+  await persistSettingsSilently(newSettings);
   showSettings.value = false;
   // The AI key is set/cleared from inside the settings dialog; refresh the flag
   // the panel relies on.
   void refreshAiKeyState();
-}
-
-function rememberSerialConfig(serialConfig: SerialConfig) {
-  const transport = serialConfig.transport ?? "local";
-  const configKey = `${transport}|${serialConfig.portName}|${serialConfig.baudRate}|${serialConfig.dataBits}|${serialConfig.stopBits}|${serialConfig.parity}|${serialConfig.flowControl}`;
-  const historyItem: SerialHistoryItem = {
-    id: crypto.randomUUID(),
-    name: `${serialConfig.portName} · ${serialConfig.baudRate} ${formatSerialFrame(serialConfig)}`,
-    portName: serialConfig.portName,
-    transport,
-    host: serialConfig.host,
-    netPort: serialConfig.netPort,
-    adoptServerParams: serialConfig.adoptServerParams,
-    autoReconnect: serialConfig.autoReconnect,
-    baudRate: serialConfig.baudRate,
-    dataBits: serialConfig.dataBits,
-    stopBits: serialConfig.stopBits,
-    parity: serialConfig.parity,
-    flowControl: serialConfig.flowControl,
-  };
-
-  const current = settingsRef.value;
-  const recentSerialConfigs = [
-    historyItem,
-    ...current.recentSerialConfigs.filter((item) => {
-      const itemKey = `${item.transport ?? "local"}|${item.portName}|${item.baudRate}|${item.dataBits}|${item.stopBits}|${item.parity}|${item.flowControl}`;
-      return itemKey !== configKey;
-    }),
-  ].slice(0, 8);
-
-  persistSettingsSilently({
-    ...current,
-    lastSerialConfig: historyItem,
-    recentSerialConfigs,
-  });
 }
 
 function sendToActiveTerminal(text: string, raw = false) {
@@ -1715,13 +1439,13 @@ function addToInputHistory(text: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
 
-  const current = settingsRef.value.inputHistory ?? [];
+  const current = settings.value.inputHistory ?? [];
   // Remove duplicate and add to front
   const filtered = current.filter(h => h !== trimmed);
   const newHistory = [trimmed, ...filtered].slice(0, MAX_INPUT_HISTORY);
 
   persistSettingsSilently({
-    ...settingsRef.value,
+    ...settings.value,
     inputHistory: newHistory,
   });
 }
@@ -1733,193 +1457,12 @@ function handleInputSend(text: string, raw = false) {
   sendToActiveTerminal(text, raw);
 }
 
-// ---- AI assistant ----------------------------------------------------------
-const aiEnv = computed(() => ({
-  os: osType.value === "unknown" ? undefined : osType.value,
-  shell: activeSshConfig.value
-    ? `ssh ${activeSshConfig.value.user}@${activeSshConfig.value.host}`
-    : settings.value.shellPath ?? undefined,
-}));
-
-// AI command generation (input bar Ctrl/Cmd+K) is available only when the
-// assistant is enabled and an API key is stored.
-const aiAvailable = computed(() => settings.value.aiConfig.enabled && aiHasKey.value);
-
-async function refreshAiKeyState() {
-  try {
-    aiHasKey.value = await aiHasApiKey();
-  } catch {
-    aiHasKey.value = false;
-  }
-}
-
-function openAiPanel() {
-  void refreshAiKeyState();
-  showAiPanel.value = true;
-}
-
-function toggleAiPanel() {
-  closeOpenMenus();
-  if (showAiPanel.value) {
-    showAiPanel.value = false;
-    return;
-  }
-  openAiPanel();
-}
-
-/** Seed the AI panel composer with a prepared prompt for user review. */
-function seedAiDraft(draft: string) {
-  aiDraft.value = draft;
-  aiDraftKey.value += 1;
-  openAiPanel();
-}
-
-function flashAiActionUnavailable() {
-  aiActionUnavailable.value = true;
-  window.setTimeout(() => { aiActionUnavailable.value = false; }, 2500);
-}
-
-/** Seed the AI panel with an "explain this command" prompt built from the
- *  active terminal's most recent (optionally failed) shell command block. */
-function explainCommand(failedOnly: boolean) {
-  closeOpenMenus();
-  const context = termRefs.get(activeTabId.value)?.lastCommandContext(failedOnly) ?? null;
-  if (!context) return flashAiActionUnavailable();
-  seedAiDraft(buildExplainPrompt(context, currentLocale()));
-}
-
-/** Seed the AI panel with a "suggest a better way to write this command"
- *  prompt from the same command-block context as explainCommand. */
-function optimizeCommand() {
-  closeOpenMenus();
-  const context = termRefs.get(activeTabId.value)?.lastCommandContext(false) ?? null;
-  if (!context) return flashAiActionUnavailable();
-  seedAiDraft(buildOptimizePrompt(context, currentLocale()));
-}
-
-/** Seed the AI panel with a "summarize this output" prompt built from the
- *  rows currently visible in the active terminal's viewport. */
-function summarizeVisibleOutput() {
-  closeOpenMenus();
-  const context = termRefs.get(activeTabId.value)?.visibleOutputContext() ?? null;
-  if (!context) return flashAiActionUnavailable();
-  seedAiDraft(buildSummarizePrompt(context, currentLocale()));
-}
-
-function handleAiQuickAction(action: AiQuickAction) {
-  switch (action) {
-    case "explain": explainCommand(false); break;
-    case "explain-error": explainCommand(true); break;
-    case "optimize": optimizeCommand(); break;
-    case "summarize": summarizeVisibleOutput(); break;
-  }
-}
-
-// Transient flag shown when an AI quick action has no terminal content to act on.
-const aiActionUnavailable = ref(false);
-
-function handleAiInsertCommand(text: string) {
-  const handle = termRefs.get(activeTabId.value);
-  if (!handle) return;
-  insertAiCommand(handle, text);
-}
-
 async function handleButtonsChange(buttons: QuickButton[]) {
-  const newSettings = prepareSettingsForSave({ ...settings.value, quickButtons: buttons });
-  await invoke("save_settings", { settings: newSettings }).catch(console.error);
-  settingsRef.value = newSettings;
-  settings.value = newSettings;
+  await persistSettingsSilently({ ...settings.value, quickButtons: buttons });
 }
 
 function handleInputBarHeightChange(height: number) {
-  persistSettingsSilently({ ...settingsRef.value, inputBarHeight: height });
-}
-
-function updateSerialStatus(tabId: string, status: SerialStatus) {
-  serialStatuses.value = { ...serialStatuses.value, [tabId]: status };
-}
-
-async function runSerialControl(action: () => Promise<void>, success?: string) {
-  try {
-    await action();
-    if (success) {
-      showCloudToast(success);
-    }
-  } catch (error) {
-    // The backend explains *why* a control is unavailable (raw TCP has no
-    // control channel, the server never accepted option 44); surface that text
-    // rather than a generic failure.
-    showCloudToast(String(error), true);
-  }
-}
-
-async function handleSerialBaudChange(event: Event) {
-  const status = activeSerialStatus.value;
-  const tabId = activeTabId.value;
-  if (!status || !tabId) {
-    return;
-  }
-  const baudRate = parseInt((event.target as HTMLSelectElement).value, 10);
-  if (!Number.isFinite(baudRate) || baudRate <= 0) {
-    return;
-  }
-  await runSerialControl(() => setSerialParams(tabId, { ...status.effective, baudRate }));
-}
-
-async function handleSendSerialBreak() {
-  const tabId = activeTabId.value;
-  if (!tabId) {
-    return;
-  }
-  await runSerialControl(() => sendSerialBreak(tabId), t("serial.breakSent"));
-}
-
-async function handleToggleSerialSignal(line: "dtr" | "rts") {
-  const status = activeSerialStatus.value;
-  const tabId = activeTabId.value;
-  if (!status || !tabId) {
-    return;
-  }
-  const next = !status.signals[line];
-  await runSerialControl(
-    () => setSerialSignals(tabId, { [line]: next }),
-    t(next ? "serial.signalHigh" : "serial.signalLow", { line: line.toUpperCase() }),
-  );
-}
-
-async function handlePurgeSerialBuffers() {
-  const tabId = activeTabId.value;
-  if (!tabId) {
-    return;
-  }
-  await runSerialControl(() => purgeSerialBuffers(tabId), t("serial.purged"));
-}
-
-function updateSerialConnectionState(tabId: string, state: SerialConnectionState) {
-  if (serialConnectionStates.value[tabId] === state) {
-    return;
-  }
-  serialConnectionStates.value = {
-    ...serialConnectionStates.value,
-    [tabId]: state,
-  };
-}
-
-function setTerminalRef(tabId: string, instance: unknown) {
-  const handle = instance as TerminalHandle | null;
-  if (handle) {
-    termRefs.set(tabId, handle);
-    if (paneByTabId.value[tabId]) {
-      queueTerminalFit(tabId);
-    }
-    handleTerminalAttached(tabId);
-    return;
-  }
-  termRefs.delete(tabId);
-}
-
-function fitActiveTerminal() {
-  fitVisibleTerminals();
+  persistSettingsSilently({ ...settings.value, inputBarHeight: height });
 }
 
 // Number of panes currently shown in the split layout — the candidate broadcast
@@ -1955,20 +1498,9 @@ watch(broadcastTargetCount, (count) => {
   }
 });
 
-watch(() => settings.value.showInputBar, () => {
-  void nextTick(() => {
-    fitActiveTerminal();
-  });
-});
-
-// paneLayout is always replaced via `paneLayout.value = newTree` (see usePaneLayout.ts),
-// including split-ratio drags, so shallow watch catches every structural change while
-// skipping the deep traversal over the pane tree on every tab/split interaction.
-watch([paneLayout, sidebarOpen, showRemoteFileManager], () => {
-  void nextTick(() => {
-    fitVisibleTerminals();
-  });
-});
+// Wait for Vue to commit layout changes before measuring the visible panes.
+watch([paneLayout, sidebarOpen, showRemoteFileManager, () => settings.value.showInputBar],
+  fitVisibleTerminals, { flush: "post" });
 
 // tabs is also replaced wholesale (`tabs.value = [...tabs.value, tab]` etc.).
 // Dropping deep here is the main win: pane drag/reorder no longer walks the whole tree
@@ -2152,10 +1684,7 @@ function handleManagerNewConnection() {
 /** Explicitly created bookmark groups live in settings (see `handleButtonsChange`
  *  for the same pattern): the component proposes, App.vue owns and persists. */
 async function handleBookmarkGroupsChange(groups: string[]) {
-  const newSettings = prepareSettingsForSave({ ...settings.value, bookmarkGroups: groups });
-  await invoke("save_settings", { settings: newSettings }).catch(console.error);
-  settingsRef.value = newSettings;
-  settings.value = newSettings;
+  await persistSettingsSilently({ ...settings.value, bookmarkGroups: groups });
 }
 
 function handleToggleRemoteFileManager() {
@@ -2227,17 +1756,7 @@ function handleCloseTab(id: string) {
 
   handleTabRemoved(id, nextTabs);
 
-  if (id in serialStatuses.value) {
-    const nextStatuses = { ...serialStatuses.value };
-    delete nextStatuses[id];
-    serialStatuses.value = nextStatuses;
-  }
-
-  if (id in serialConnectionStates.value) {
-    const nextStates = { ...serialConnectionStates.value };
-    delete nextStates[id];
-    serialConnectionStates.value = nextStates;
-  }
+  removeSerialSession(id);
 
   if (id in tabTunnels.value) {
     const nextTunnels = { ...tabTunnels.value };
@@ -2264,12 +1783,7 @@ async function handleConnectResult(result: ConnectResult) {
 
   tabs.value = [...tabs.value, tab];
 
-  const newSerialConfig = session ? serialConfigOf(session) : null;
-  if (newSerialConfig) {
-    rememberSerialConfig(newSerialConfig);
-    updateSerialConnectionState(newId, "connecting");
-  }
-
+  rememberSerialSession(tab);
   assignTabToFocusedPane(newId);
   showConnectDialog.value = false;
 
@@ -2332,11 +1846,7 @@ function handleBookmarkConnect(connection: SavedConnection) {
   const session = buildSessionFromSavedConnection(connection);
   const tab = createSessionTab(newId, session, connection.name, connection.logPath);
 
-  const bookmarkSerialConfig = serialConfigOf(session);
-  if (bookmarkSerialConfig) {
-    rememberSerialConfig(bookmarkSerialConfig);
-    updateSerialConnectionState(newId, "connecting");
-  }
+  rememberSerialSession(tab);
 
   if (session.protocol === "ssh" && connection.tunnels?.length) {
     tabTunnels.value = { ...tabTunnels.value, [newId]: connection.tunnels.map((tunnel) => ({ ...tunnel })) };
@@ -2407,7 +1917,7 @@ function handleSshConnectedForTab(tabId: string) {
   if (configured?.length) {
     void tunnels.autoStartTunnels(tabId, configured);
   }
-  if (settingsRef.value.autoOpenSftp && activeTabId.value === tabId) {
+  if (settings.value.autoOpenSftp && activeTabId.value === tabId) {
     showRemoteFileManager.value = true;
   }
 }
@@ -2458,10 +1968,10 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     { id: "command-rerun", title: t("palette.cmd.rerunCommand"), group: t("palette.groups.terminal"), keywords: "shell repeat osc 133", enabled: hasTab, run: () => { termRefs.get(activeTabId.value)?.rerunLastCommand(); } },
     { id: "command-copy", title: t("palette.cmd.copyCommand"), group: t("palette.groups.terminal"), keywords: "shell clipboard osc 133", enabled: hasTab, run: () => { void termRefs.get(activeTabId.value)?.copyLastCommand(); } },
     { id: "ai-toggle", title: showAiPanel.value ? t("ai.hidePanel") : t("ai.showPanel"), group: t("palette.groups.tools"), keywords: "ai assistant chat llm gpt claude deepseek", run: () => toggleAiPanel() },
-    { id: "ai-explain", title: t("ai.explainCommand"), group: t("palette.groups.terminal"), keywords: "ai explain command osc 133 assistant", enabled: hasTab, run: () => explainCommand(false) },
-    { id: "ai-explain-error", title: t("ai.explainError"), group: t("palette.groups.terminal"), keywords: "ai analyze error failed command assistant", enabled: hasTab, run: () => explainCommand(true) },
-    { id: "ai-optimize", title: t("ai.optimizeCommand"), group: t("palette.groups.terminal"), keywords: "ai optimize improve rewrite command assistant", enabled: hasTab, run: () => optimizeCommand() },
-    { id: "ai-summarize", title: t("ai.summarizeOutput"), group: t("palette.groups.terminal"), keywords: "ai summarize output screen viewport assistant", enabled: hasTab, run: () => summarizeVisibleOutput() },
+    { id: "ai-explain", title: t("ai.explainCommand"), group: t("palette.groups.terminal"), keywords: "ai explain command osc 133 assistant", enabled: hasTab, run: () => handleAiQuickAction("explain") },
+    { id: "ai-explain-error", title: t("ai.explainError"), group: t("palette.groups.terminal"), keywords: "ai analyze error failed command assistant", enabled: hasTab, run: () => handleAiQuickAction("explain-error") },
+    { id: "ai-optimize", title: t("ai.optimizeCommand"), group: t("palette.groups.terminal"), keywords: "ai optimize improve rewrite command assistant", enabled: hasTab, run: () => handleAiQuickAction("optimize") },
+    { id: "ai-summarize", title: t("ai.summarizeOutput"), group: t("palette.groups.terminal"), keywords: "ai summarize output screen viewport assistant", enabled: hasTab, run: () => handleAiQuickAction("summarize") },
     { id: "split-right", title: t("menu.splitRight"), group: t("palette.groups.layout"), keywords: "pane vertical", run: () => handleSplitPane("vertical") },
     { id: "split-down", title: t("menu.splitDown"), group: t("palette.groups.layout"), keywords: "pane horizontal", run: () => handleSplitPane("horizontal") },
     { id: "close-pane", title: t("menu.closePane"), group: t("palette.groups.layout"), enabled: paneLeaves.value.length > 1, run: () => handleClosePane() },
@@ -3108,7 +2618,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
               @mousedown="paneByTabId[tab.id] ? focusPane(paneByTabId[tab.id].paneId) : null"
             >
               <TerminalComponent
-                :ref="(instance) => setTerminalRef(tab.id, instance)"
+                :ref="(instance) => setTerminalRef(tab.id, instance, handleTerminalAttached)"
                 :session-id="tab.id"
                 :is-visible="Boolean(paneByTabId[tab.id])"
                 :is-focused="activeTabId === tab.id"
@@ -3248,7 +2758,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
           :height="settings.inputBarHeight"
           @send="handleInputSend"
           @buttons-change="handleButtonsChange"
-          @resize="fitActiveTerminal"
+          @resize="fitVisibleTerminals"
           @height-change="handleInputBarHeightChange"
         />
 
@@ -3258,56 +2768,13 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
             <span>{{ activeSerialConfig?.portName ?? activeTab.title }}</span>
             <span class="terminal-status-pill">{{ activeSerialConnectionState ?? activeTab.session.protocol }}</span>
 
-            <template v-if="activeSerialStatus">
-              <select
-                v-if="serialControllable"
-                class="terminal-status-baud"
-                :value="String(activeSerialStatus.effective.baudRate)"
-                :title="$t('serial.changeBaudRate')"
-                :aria-label="$t('serial.changeBaudRate')"
-                @change="handleSerialBaudChange"
-              >
-                <option v-for="rate in serialBaudOptions" :key="rate" :value="String(rate)">{{ rate }}</option>
-              </select>
-              <span v-else class="terminal-status-pill">{{ activeSerialStatus.effective.baudRate }}</span>
-
-              <span
-                class="terminal-status-frame"
-                :class="{ clamped: serialParamsClamped }"
-                :title="serialParamsTitle"
-              >{{ serialFrameLabel }}</span>
-
-              <span class="terminal-status-modem" :title="$t('serial.modemLines')">
-                <span
-                  v-for="pill in serialModemPills"
-                  :key="pill.name"
-                  class="terminal-status-modem-pill"
-                  :class="{ on: pill.on }"
-                >{{ pill.name }}</span>
-              </span>
-
-              <span
-                v-if="serialLineErrorText"
-                class="terminal-status-lineerror"
-                :title="`${serialLineErrorText} — ${$t('serial.lineErrorHint')}`"
-              >⚠ {{ serialLineErrorText }}</span>
-
-              <button
-                v-if="serialControllable"
-                type="button"
-                class="terminal-status-break"
-                :title="$t('serial.cmdBreakHint')"
-                @click="handleSendSerialBreak"
-              >BREAK</button>
-            </template>
-
-            <!-- No live serial status: fall back to the configured frame, which
-                 used to be duplicated on the device-status side of the bar. -->
-            <template v-else-if="activeSerialConfig">
-              <span class="terminal-status-pill">{{ activeSerialConfig.baudRate }} baud</span>
-              <span class="terminal-status-pill">{{ formatSerialFrame(activeSerialConfig) }}</span>
-              <span class="terminal-status-pill">{{ activeSerialConfig.flowControl }}</span>
-            </template>
+            <SerialStatusBar
+              v-if="activeSerialConfig"
+              :config="activeSerialConfig"
+              :status="activeSerialStatus"
+              @change-baud="handleSerialBaudChange"
+              @send-break="handleSendSerialBreak"
+            />
 
             <span v-if="activeSessionShare" class="terminal-status-pill">{{ activeSessionShare }}</span>
           </div>
@@ -3388,11 +2855,9 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
 
     <MasterPasswordDialog
       :is-open="showMasterPasswordDialog"
-      :mode="masterPasswordDialogMode"
       :remember-available="masterPasswordRememberAvailable"
-      @success="handleMasterPasswordSuccess"
-      @unlocked="handleMasterPasswordUnlocked"
-      @cancel="handleMasterPasswordCancel"
+      @unlocked="showMasterPasswordDialog = false"
+      @cancel="handleExitApp"
     />
 
     <SettingsDialog v-if="showSettings" :initial="settings" @save="handleSaveSettings" @cancel="showSettings = false" />

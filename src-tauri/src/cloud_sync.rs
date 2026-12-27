@@ -95,7 +95,7 @@ pub(crate) const MASS_DELETE_THRESHOLD: usize = 9;
 pub(crate) const PAYLOAD_SCHEMA: u32 = 2;
 
 /// Stable error texts the frontend classifies (`classifySyncError` in
-/// `src/cloudSync.ts`). Keep the wording in sync with that regex table.
+/// `src/live/cloudSync.ts`). Keep the wording in sync with that regex table.
 pub(crate) const ERR_SIGN_IN: &str = "Sign in to your AuraXLab account again — the saved credential is no longer valid.";
 pub(crate) const ERR_LEGACY_VAULT: &str = "The cloud copy still uses the old sync passphrase format; migrate it once from Sync settings.";
 pub(crate) const ERR_NOT_SIGNED_IN: &str = "Sign in to your AuraXLab account first.";

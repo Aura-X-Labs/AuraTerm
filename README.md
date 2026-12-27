@@ -173,7 +173,7 @@ make build               # same, with timing and platform-appropriate bundle tar
 | --- | --- | --- |
 | Frontend (Vitest) | `npm test` | composables, bookmarks, cloud sync, Live Sync status, terminal behaviour (`src/__tests__/`) |
 | Rust | `cd src-tauri && cargo test --bin auraterm` | settings round-trips, SSH reconnect state machine, known_hosts parsing, RFC 2217, E2EE, relay admission — in `mod tests` next to the code |
-| Python scripts | `make test-scripts` | frontend dependency checks and website release sync |
+| Python scripts | `make test-scripts` | frontend dependencies, website release sync and GPUI baseline scripts |
 
 [CI](.github/workflows/ci.yml) runs tests, type checks, formatting checks and Clippy on Linux for PRs targeting `main` and pushes to `dev`. A new run cancels the previous run for the same PR. Pushes to `main` also build the native app and package Tauri. Changes limited to Markdown files or `docs/` skip automatic CI.
 
@@ -187,26 +187,36 @@ Use `make run` or `npm run tauri -- dev` to check live PTYs, real SSH hosts and 
 
 ```
 src/                      Vue 3 + TypeScript frontend
-  App.vue                 tabs, dialogs, pane orchestration (coordinator, not logic dump)
-  TerminalComponent.vue   Xterm.js instance, keyboard/mouse handling
-  composables/            shared behaviour (tabs, search, menus, session IPC, auto-sync, tunnels)
-  usePaneLayout.ts        split-pane tree
+  App.vue                 window layout and coordination across features
+  terminal/               Xterm.js, input bar, shell integration, output rules and logs
+  connections/            connection forms and tests, serial controls, files and tunnels
+  bookmarks/              editing, grouping, import, export and sharing
+  live/                   account, sync, cloud console, remote assist and relay
+  ai/                     assistant panel, context and prompts
+  dialogs/                settings, unlock, command palette and common dialogs
+  composables/            reactive logic for tabs, panes, persistence, sessions and menus
+  styles/                 shared styles in the cascade order defined by App.vue
   settings.ts / types.ts  AppSettings, theme derivation, shared types
   i18n/locales/           en, zh-CN
   __tests__/              Vitest suites
 src-tauri/                Rust + Tauri 2 backend
   src/main.rs             PTY, window management, command registration
+  src/menu.rs             native menus and event dispatch
   src/ssh/                sessions, SFTP/SCP transfer, port forwarding, known_hosts
   src/serial*.rs, rfc2217.rs, telnet.rs
   src/encryption.rs, keychain.rs, e2ee.rs, pake.rs
   src/cloud_sync.rs, cloud_bridge.rs, assist_*.rs, relay_*.rs, remote_tab.rs
   src/ai.rs               Anthropic / OpenAI-compatible streaming
   capabilities/           Tauri permission manifest
-scripts/                  version sync, site sync, MSIX packaging, RFC 2217 test server
+crates/session-core/      PTY broker and terminal events shared by both apps
+crates/terminal-model/    native terminal model and xterm replay fixtures
+native/                   standalone GPUI preview
+plans/                    GPUI migration plan and validation baselines
+scripts/                  dependency checks, packaging, release sync and baseline tools
 Changelog.md              release notes (Chinese), mirrored to the website on release
 ```
 
-Frontend and backend talk over Tauri IPC: the frontend `invoke`s commands registered in `src-tauri/src/main.rs`, and Rust emits events such as `pty-output` and `pty-exit`.
+The default build uses Vue and Tauri. The frontend calls commands registered in [main.rs](src-tauri/src/main.rs) and listens for terminal events. The [GPUI preview](native/README.md) builds separately. See the [migration plan](plans/GPUI-MIGRATION.md) for its scope and validation criteria.
 
 ---
 

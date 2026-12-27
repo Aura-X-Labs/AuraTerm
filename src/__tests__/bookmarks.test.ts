@@ -14,7 +14,7 @@ import {
   rewriteGroupPath,
   rewriteGroupPaths,
   sortConnections,
-} from "../bookmarks";
+} from "../bookmarks/bookmarks";
 import type { SavedConnection } from "../types";
 
 function connection(id: string, group?: string): SavedConnection {

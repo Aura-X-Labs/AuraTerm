@@ -98,11 +98,6 @@ export function t(key: string, params?: Record<string, string | number>): string
   return result;
 }
 
-/** Composition-API accessor for use inside `<script setup>`. */
-export function useI18n() {
-  return { t, setLanguage, resolveLocale, currentLocale };
-}
-
 /** Vue plugin exposing `$t` to every template. */
 export const i18n = {
   install(app: App) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { classifySyncError, describeSyncResult, syncNowConfirmingDeletes, type SyncResult } from "../cloudSync";
+import { classifySyncError, describeSyncResult, syncNowConfirmingDeletes, type SyncResult } from "../live/cloudSync";
 import { setLanguage } from "../i18n";
 
 describe("classifySyncError (mirrors cloud_sync.rs ERR_* texts)", () => {
@@ -21,7 +21,7 @@ import {
   SYNC_USERNAME_RE,
   SYNC_MIN_PASSWORD_LENGTH,
   validateRegistration,
-} from "../cloudSync";
+} from "../live/cloudSync";
 
 // These rules must stay identical to the AuraXLab server's register endpoint
 // (app/api/sync.py: auraterm_sync_register). This suite locks the client side.
@@ -182,7 +182,7 @@ describe("describeSyncResult (the result in the user's language)", () => {
   });
 });
 
-import { runExclusiveSync, syncRunning } from "../cloudSync";
+import { runExclusiveSync, syncRunning } from "../live/cloudSync";
 
 describe("runExclusiveSync", () => {
   it("runs one sync at a time and frees the slot afterwards, even on failure", async () => {

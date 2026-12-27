@@ -6,7 +6,7 @@ import {
   runConnectionTest,
   summarizeTestReport,
   type ConnectionTestReport,
-} from "../connectionTest";
+} from "../connections/connectionTest";
 import { setLanguage, t } from "../i18n";
 import en from "../i18n/locales/en";
 import zhCN from "../i18n/locales/zh-CN";

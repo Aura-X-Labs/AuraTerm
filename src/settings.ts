@@ -1,6 +1,6 @@
-import { normalizeBookmarkPath } from "./bookmarks";
+import { normalizeBookmarkPath } from "./bookmarks/bookmarks";
 import type { AppLanguage } from "./i18n";
-import type { SerialTransport } from "./types";
+import type { SerialConfig } from "./types";
 import { defaultFilesDir } from "./distribution";
 
 export interface TerminalTheme {
@@ -186,22 +186,9 @@ export interface OutputRule {
   cooldownMs: number;
 }
 
-export interface SerialHistoryItem {
+export interface SerialHistoryItem extends SerialConfig {
   id: string;
   name: string;
-  portName: string;
-  /** Absent means a local port, so history saved before network serial existed
-   *  keeps loading. */
-  transport?: SerialTransport;
-  host?: string;
-  netPort?: number;
-  adoptServerParams?: boolean;
-  autoReconnect?: boolean;
-  baudRate: number;
-  dataBits: 5 | 6 | 7 | 8;
-  stopBits: 1 | 2;
-  parity: "none" | "odd" | "even";
-  flowControl: "none" | "hardware" | "software";
 }
 
 /** Maintained by the backend; `save_settings` ignores the copy sent with it. */

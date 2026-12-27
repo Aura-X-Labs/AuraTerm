@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandGenerationSystemPrompt, extractCommand } from "../aiPrompts";
+import { commandGenerationSystemPrompt, extractCommand } from "../ai/aiPrompts";
 
 describe("extractCommand", () => {
   it("returns a plain command unchanged", () => {

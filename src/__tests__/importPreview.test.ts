@@ -7,7 +7,7 @@ import {
   type ImportAction,
   type ImportPlanEntry,
   type ImportRisks,
-} from "../importPreview";
+} from "../bookmarks/importPreview";
 
 const noRisks: ImportRisks = {
   postConnectCommands: 0,

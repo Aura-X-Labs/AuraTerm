@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatShareTime, looksLikeShareCode } from "../bookmarkShare";
+import { formatShareTime, looksLikeShareCode } from "../bookmarks/bookmarkShare";
 
 describe("share codes", () => {
   it("recognizes a code however the user pasted it", () => {

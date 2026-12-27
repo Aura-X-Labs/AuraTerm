@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import BookmarkManager from "../BookmarkManager.vue";
+import BookmarkManager from "../bookmarks/BookmarkManager.vue";
 import { i18n } from "../i18n";
 import type { SavedConnection } from "../types";
 
@@ -14,10 +14,10 @@ const prompt = vi.hoisted(() => ({ promptText: vi.fn(async () => "" as string | 
 const transfer = vi.hoisted(() => ({ downloadText: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
-vi.mock("../nativeDialogs", () => dialogs);
-vi.mock("../promptDialog", () => prompt);
-vi.mock("../bookmarkTransfer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../bookmarkTransfer")>(),
+vi.mock("../dialogs/nativeDialogs", () => dialogs);
+vi.mock("../dialogs/promptDialog", () => prompt);
+vi.mock("../bookmarks/bookmarkTransfer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../bookmarks/bookmarkTransfer")>(),
   downloadText: transfer.downloadText,
 }));
 

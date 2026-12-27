@@ -1,10 +1,10 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
-import LiveRelayDialog from "../LiveRelayDialog.vue";
+import LiveRelayDialog from "../live/LiveRelayDialog.vue";
 
 const mocks = vi.hoisted(() => ({ relayListDevices: vi.fn() }));
-vi.mock("../liveRelay", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../liveRelay")>(), ...mocks,
+vi.mock("../live/liveRelay", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../live/liveRelay")>(), ...mocks,
 }));
 
 describe("LiveRelayDialog login return", () => {

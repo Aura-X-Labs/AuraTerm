@@ -5,7 +5,7 @@ import {
   usePaneLayout,
   type PaneLayoutTab,
   type PaneNode,
-} from "../usePaneLayout";
+} from "../composables/usePaneLayout";
 import type { SessionConfig } from "../types";
 
 /**

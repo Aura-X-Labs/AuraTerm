@@ -7,7 +7,7 @@ import {
   normalizeOptionalLogPath,
   renderLogFileNameTemplate,
   type LogTemplateContext,
-} from "../logging";
+} from "../terminal/logging";
 import { DEFAULT_SETTINGS, type AppSettings } from "../settings";
 import type { SavedConnection } from "../types";
 

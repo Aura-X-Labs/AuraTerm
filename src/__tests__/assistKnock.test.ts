@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { respondAssistKnock, type AssistKnock } from "../assist";
+import { respondAssistKnock, type AssistKnock } from "../live/assist";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
 const knock: AssistKnock = { connectionId: "guest", displayName: "Guest", client: "desktop", fingerprint: "sas", kind: "control" };

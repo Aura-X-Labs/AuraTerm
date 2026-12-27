@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { alertDialog, confirmDialog } from "../nativeDialogs";
+import { alertDialog, confirmDialog } from "../dialogs/nativeDialogs";
 
 const plugin = vi.hoisted(() => ({ confirm: vi.fn(), message: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => plugin);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
-import { usePaneLayout, type PaneLayoutTab } from "../usePaneLayout";
+import { usePaneLayout, type PaneLayoutTab } from "../composables/usePaneLayout";
 import type { SessionConfig } from "../types";
 
 /**

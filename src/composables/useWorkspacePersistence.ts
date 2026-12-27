@@ -1,14 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Ref, ShallowRef } from "vue";
+import { onBeforeUnmount, type Ref } from "vue";
 import { normalizeAppSettings, type AppSettings } from "../settings";
 
-// Accept either Ref<T> or ShallowRef<T> so callers can pick the cheaper reactivity flavor
-// when a value is always replaced wholesale (AppSettings is one such value).
-type AnyRef<T> = Ref<T> | ShallowRef<T>;
-
 interface UseWorkspacePersistenceOptions {
-  settings: AnyRef<AppSettings>;
-  settingsRef: AnyRef<AppSettings>;
+  settings: Ref<AppSettings>;
   hasLoadedSettings: Ref<boolean>;
   createPersistedPaneLayoutState: () => unknown;
   createPersistedWorkspaceState: (restoreEnabled: boolean) => unknown;
@@ -16,7 +11,6 @@ interface UseWorkspacePersistenceOptions {
 
 export function useWorkspacePersistence({
   settings,
-  settingsRef,
   hasLoadedSettings,
   createPersistedPaneLayoutState,
   createPersistedWorkspaceState,
@@ -44,15 +38,15 @@ export function useWorkspacePersistence({
       return;
     }
 
-    lastPersistedPaneLayoutSnapshot = snapshotState(settingsRef.value.paneLayout);
-    lastPersistedWorkspaceStateSnapshot = snapshotState(settingsRef.value.workspaceState);
+    lastPersistedPaneLayoutSnapshot = snapshotState(settings.value.paneLayout);
+    lastPersistedWorkspaceStateSnapshot = snapshotState(settings.value.workspaceState);
   }
 
-  function prepareSettingsForSave(baseSettings: AppSettings, restoreEnabled = baseSettings.restoreTabsOnStartup) {
+  function prepareSettingsForSave(baseSettings: AppSettings) {
     return normalizeAppSettings({
       ...baseSettings,
       paneLayout: createPersistedPaneLayoutState(),
-      workspaceState: createPersistedWorkspaceState(restoreEnabled),
+      workspaceState: createPersistedWorkspaceState(baseSettings.restoreTabsOnStartup),
     });
   }
 
@@ -66,16 +60,14 @@ export function useWorkspacePersistence({
   function persistNormalizedSettings(normalizedSettings: AppSettings) {
     lastPersistedPaneLayoutSnapshot = snapshotState(normalizedSettings.paneLayout);
     lastPersistedWorkspaceStateSnapshot = snapshotState(normalizedSettings.workspaceState);
-    settingsRef.value = normalizedSettings;
     settings.value = normalizedSettings;
-    void invoke("save_settings", { settings: normalizedSettings }).catch((error) => {
+    return invoke<void>("save_settings", { settings: normalizedSettings }).catch((error) => {
       console.error("save_settings failed", error);
     });
   }
 
   function persistSettingsSilently(newSettings: AppSettings) {
-    const normalizedSettings = prepareSettingsForSave(newSettings, newSettings.restoreTabsOnStartup);
-    persistNormalizedSettings(normalizedSettings);
+    return persistNormalizedSettings(prepareSettingsForSave(newSettings));
   }
 
   function scheduleWorkspaceStatePersistence() {
@@ -88,7 +80,7 @@ export function useWorkspacePersistence({
       persistWorkspaceStateTimer = null;
       ensurePersistedStateSnapshots();
 
-      const nextSettings = prepareSettingsForSave(settingsRef.value);
+      const nextSettings = prepareSettingsForSave(settings.value);
       const nextPaneLayoutSnapshot = snapshotState(nextSettings.paneLayout);
       const nextWorkspaceStateSnapshot = snapshotState(nextSettings.workspaceState);
       if (lastPersistedPaneLayoutSnapshot === nextPaneLayoutSnapshot
@@ -96,14 +88,16 @@ export function useWorkspacePersistence({
         return;
       }
 
-      persistNormalizedSettings(nextSettings);
+      void persistNormalizedSettings(nextSettings);
     }, PERSIST_WORKSPACE_DEBOUNCE_MS);
   }
 
-  return {
-    prepareSettingsForSave,
-    persistSettingsSilently,
-    scheduleWorkspaceStatePersistence,
-    clearScheduledWorkspacePersistence,
-  };
+  onBeforeUnmount(() => {
+    clearScheduledWorkspacePersistence();
+    if (hasLoadedSettings.value) {
+      void persistSettingsSilently(settings.value);
+    }
+  });
+
+  return { persistSettingsSilently, scheduleWorkspaceStatePersistence };
 }

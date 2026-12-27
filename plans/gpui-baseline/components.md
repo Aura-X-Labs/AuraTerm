@@ -45,4 +45,4 @@
 
 0.4.2 的 [Rust 渠道限制](../../src-tauri/src/distribution.rs) 与 [前端开关](../../src/distribution.ts) 只在 **Mac App Store** 禁用本地 Shell。菜单、本地启动和远端打开本地会话都要拒绝。默认日志和下载改用 `~/Downloads/AuraTerm`。当前 [MSIX 脚本](../../scripts/package-msix.ps1) 没有设置该特性。路线提到的商店版限制在切换前需逐渠道核对，不能据此改动稳定版 MSIX 行为。
 
-三平台共用 [标签](../../src/composables/useTabManager.ts)、[布局](../../src/usePaneLayout.ts)、[恢复](../../src/composables/useWorkspacePersistence.ts) 和 [搜索](../../src/composables/useTerminalSearch.ts) 行为作为对照。额外检查窗口位置、侧栏宽度、折叠状态的保存或明确重置，旧数据往返使用副本，关闭自动云同步。
+三平台共用 [标签](../../src/composables/useTabManager.ts)、[布局](../../src/composables/usePaneLayout.ts)、[恢复](../../src/composables/useWorkspacePersistence.ts) 和 [搜索](../../src/composables/useTerminalSearch.ts) 行为作为对照。额外检查窗口位置、侧栏宽度、折叠状态的保存或明确重置，旧数据往返使用副本，关闭自动云同步。

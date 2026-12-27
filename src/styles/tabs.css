@@ -58,10 +58,6 @@
   z-index: 20;
 }
 
-.tab-bar.no-titlebar {
-  margin-top: 0;
-}
-
 .tab-strip {
   flex: 1;
   min-width: 0;

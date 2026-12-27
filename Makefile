@@ -63,6 +63,7 @@ release:
 # in AuraTerm going red, so they carry their own tests.
 test-scripts:
 	@python -m unittest discover -s scripts -p "test_*.py"
+	@python -m unittest discover -s scripts/gpui-baseline -p "test_*.py"
 
 # Bring dependencies up to the newest versions the manifests already allow.
 # `npm install` comes first on purpose: it re-syncs node_modules with

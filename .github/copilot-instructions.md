@@ -17,10 +17,10 @@
 
 - Frontend code lives in `src/`.
 - `src/App.vue` coordinates the main layout, tabs, dialogs, and pane orchestration.
-- `src/TerminalComponent.vue` owns Xterm rendering and terminal event handling.
+- `src/terminal/TerminalComponent.vue` owns Xterm rendering and terminal event handling.
 - `src/composables/` holds shared frontend behavior.
 - Backend code lives in `src-tauri/src/`.
-- Keep protocol-specific logic in dedicated Rust modules such as `ssh.rs`, `serial.rs`, `telnet.rs`, `connections.rs`, and `settings.rs`.
+- Keep protocol-specific logic in dedicated Rust modules such as `ssh/mod.rs`, `serial.rs`, `telnet.rs`, `connections.rs`, and `settings.rs`.
 - Register Tauri commands in `src-tauri/src/main.rs`.
 
 ## Conventions
@@ -30,7 +30,7 @@
 - Use Rust Tauri commands for custom titlebar minimize, maximize, and close actions.
 - Derive UI theme through `settings.uiThemeMode` and `deriveUiTheme(theme, uiThemeMode)`.
 - Keep screen reconnect TERM selection dynamic; do not assume the remote host has a specific terminfo entry.
-- Be careful when changing Xterm addon versions; search functionality is currently tied to the Xterm 5.x line.
+- Be careful when changing Xterm addon versions; search functionality is currently tied to the Xterm 6.x line.
 
 ## Documentation
 

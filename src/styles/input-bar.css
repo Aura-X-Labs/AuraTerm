@@ -55,20 +55,6 @@
   height: 8px;
 }
 
-.terminal-input-collapsed-hint {
-  font-size: 10px;
-  color: var(--app-text-dim);
-  text-transform: uppercase;
-  letter-spacing: 1px;
-  pointer-events: none;
-  user-select: none;
-  transition: color 0.2s;
-}
-
-.terminal-input-resize-handle.collapsed:hover .terminal-input-collapsed-hint {
-  color: var(--app-accent);
-}
-
 /* Quick buttons row */
 .quick-buttons-bar {
   display: flex;

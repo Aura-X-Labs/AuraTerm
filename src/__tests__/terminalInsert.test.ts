@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { insertAiCommand, sendInputText } from "../terminalInsert";
+import { insertAiCommand, sendInputText } from "../terminal/terminalInsert";
 
 function fakeHandle() {
   return {

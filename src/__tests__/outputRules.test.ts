@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OutputRuleEngine, ruleAppliesToHost, stripTerminalSequences } from "../outputRules";
+import { OutputRuleEngine, ruleAppliesToHost, stripTerminalSequences } from "../terminal/outputRules";
 import type { OutputRule } from "../settings";
 
 function rule(overrides: Partial<OutputRule> = {}): OutputRule {

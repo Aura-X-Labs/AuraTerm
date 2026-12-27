@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ShellIntegration, type ShellTerminalLike } from "../shellIntegration";
+import { ShellIntegration, type ShellTerminalLike } from "../terminal/shellIntegration";
 
 function harness() {
   let osc: (data: string) => boolean | Promise<boolean> = () => false;

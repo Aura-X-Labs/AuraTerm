@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectImportFormat, exportFileName, shareFileName } from "../bookmarkTransfer";
+import { detectImportFormat, exportFileName, shareFileName } from "../bookmarks/bookmarkTransfer";
 
 describe("bookmark transfer", () => {
   it("recognizes an AuraTerm export by its marker, whatever the file is called", () => {

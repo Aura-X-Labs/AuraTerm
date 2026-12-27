@@ -7,8 +7,8 @@ import {
 } from "../settings";
 
 interface UseTerminalFontSizeOptions {
-  /** Latest settings snapshot (the persistence-facing ref). */
-  settingsRef: ShallowRef<AppSettings>;
+  /** Current app settings. */
+  settings: ShallowRef<AppSettings>;
   /** Persist a new settings object without surfacing a dialog. */
   persistSettingsSilently: (settings: AppSettings) => void;
   /** Close any open app/context menus before applying a change. */
@@ -20,7 +20,7 @@ interface UseTerminalFontSizeOptions {
  * Clamps to the configured min/max and persists silently.
  */
 export function useTerminalFontSize({
-  settingsRef,
+  settings,
   persistSettingsSilently,
   closeOpenMenus,
 }: UseTerminalFontSizeOptions) {
@@ -28,15 +28,15 @@ export function useTerminalFontSize({
     closeOpenMenus();
     const nextFontSize = Math.min(
       MAX_TERMINAL_FONT_SIZE,
-      Math.max(MIN_TERMINAL_FONT_SIZE, settingsRef.value.fontSize + delta),
+      Math.max(MIN_TERMINAL_FONT_SIZE, settings.value.fontSize + delta),
     );
 
-    if (nextFontSize === settingsRef.value.fontSize) {
+    if (nextFontSize === settings.value.fontSize) {
       return;
     }
 
     persistSettingsSilently({
-      ...settingsRef.value,
+      ...settings.value,
       fontSize: nextFontSize,
     });
   }
@@ -51,11 +51,11 @@ export function useTerminalFontSize({
 
   function handleResetTerminalFontSize() {
     closeOpenMenus();
-    if (settingsRef.value.fontSize === DEFAULT_SETTINGS.fontSize) {
+    if (settings.value.fontSize === DEFAULT_SETTINGS.fontSize) {
       return;
     }
     persistSettingsSilently({
-      ...settingsRef.value,
+      ...settings.value,
       fontSize: DEFAULT_SETTINGS.fontSize,
     });
   }

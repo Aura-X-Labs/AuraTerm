@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ITerminalOptions } from "@xterm/xterm";
-import TerminalComponent from "../TerminalComponent.vue";
+import TerminalComponent from "../terminal/TerminalComponent.vue";
 import { DEFAULT_SETTINGS } from "../settings";
 import { i18n } from "../i18n";
 import type { SessionConfig } from "../types";

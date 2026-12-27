@@ -4,7 +4,6 @@ Sync version from package.json to Tauri config, Cargo.toml, and package-lock.jso
 """
 
 import json
-import os
 import re
 from pathlib import Path
 

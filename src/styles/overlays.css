@@ -74,15 +74,6 @@
   box-shadow: 0 0 0 2px var(--app-accent-soft-strong);
 }
 
-.reconnect-option-prefix {
-  opacity: 0.45;
-  font-weight: normal;
-}
-
-.reconnect-option-name {
-  font-weight: 500;
-}
-
 .password-retry-actions {
   display: flex;
   gap: 8px;
@@ -115,31 +106,6 @@
 
 .password-retry-btn.retry:hover {
   background: var(--app-accent-hover);
-}
-
-/* ─── Toast notification ──────────────────────────────────────────────────── */
-.toast-notification {
-  position: fixed;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--app-panel-bg-strong);
-  color: var(--app-text);
-  padding: 10px 20px;
-  border-radius: 6px;
-  font-size: 13px;
-  max-width: 480px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  box-shadow: 0 4px 16px var(--app-shadow);
-  z-index: 9999;
-  animation: toastFadeIn 0.2s ease-out;
-  pointer-events: none;
-}
-
-@keyframes toastFadeIn {
-  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
-  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
 /* ─── New-tab choice dialog ───────────────────────────────────────────────── */

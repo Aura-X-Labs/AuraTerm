@@ -1,10 +1,10 @@
 import { mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
-import LiveSyncStatusBar from "../LiveSyncStatusBar.vue";
-import { consoleStatus, relayStatus, shareStatus, syncStatus, type FeatureStatus } from "../liveSyncStatus";
-import type { CloudBridgeStatus } from "../cloudBridge";
-import type { AssistStatus } from "../assist";
-import type { SyncConfigView } from "../cloudSync";
+import LiveSyncStatusBar from "../live/LiveSyncStatusBar.vue";
+import { consoleStatus, relayStatus, shareStatus, syncStatus, type FeatureStatus } from "../live/liveSyncStatus";
+import type { CloudBridgeStatus } from "../live/cloudBridge";
+import type { AssistStatus } from "../live/assist";
+import type { SyncConfigView } from "../live/cloudSync";
 import { setLanguage } from "../i18n";
 
 setLanguage("en");
