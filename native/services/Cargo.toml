@@ -10,6 +10,7 @@ app-store = []
 
 [dependencies]
 auraterm-command = { path = "command" }
+auraterm-protocols = { workspace = true, features = ["ssh"] }
 inventory = "0.3"
 tempfile = "3"
 auraterm-session-core = { path = "../../crates/session-core" }
@@ -20,10 +21,9 @@ tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "fs
 async-trait = "0.1.89"
 anyhow = "1.0.102"
 libc = "0.2"
-russh = "0.67.1"
+russh.workspace = true
 russh-sftp = "2.1.1"
 zmodem2 = "0.7.1"
-serialport = { version = "4.8.1", default-features = false }
 aes-gcm = "0.10"
 p256 = { version = "0.13", features = ["ecdh"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }

@@ -30,7 +30,7 @@ On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command
 | --- | --- |
 | `make run NATIVE_ARGS=--p3-smoke` | Open an isolated test window that exits automatically |
 | `make build` or `make build-native` | Build `native/target/release/auraterm-native` with an `.exe` suffix on Windows |
-| `make test-native` | Run Rust tests for the app and services |
+| `make test-native` | Run Rust tests for the app, protocols and services |
 | `make test` | Also run the shared libraries and Python script tests. Requires Python 3 |
 | `make help` | Show all targets |
 
@@ -48,6 +48,7 @@ On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command
 | GPUI | [Workspace](native/src/workspace_ui.rs) manages tabs and splits. [Pane](native/src/pane.rs) handles input and draws the terminal grid. |
 | Terminal | [Session](native/src/session.rs) feeds output from the [session core](crates/session-core) into the [terminal model](crates/terminal-model). |
 | Connections | [Endpoint](native/src/transport/endpoint.rs) parses commands and saved sessions. [Transport](native/src/transport.rs) handles connection I/O. |
+| Protocols | The app and services share [connection probes, serial settings, RFC 2217, Telnet, Zmodem detection and SSH authentication](native/protocols/src/lib.rs) through Cargo. |
 | Services | [Workflows](native/src/workflows.rs) connects the UI to [native services](native/services/src) such as file transfers and sync. |
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and run `make test` before opening a pull request.

@@ -1,0 +1,19 @@
+[package]
+name = "auraterm-protocols"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+ssh = ["dep:russh"]
+
+[dependencies]
+russh = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"] }
+serialport.workspace = true
+tokio = { version = "1.53", features = ["net", "time"] }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1.53", features = ["macros", "rt"] }

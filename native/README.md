@@ -30,6 +30,7 @@ GPUI 0.2.2 固定依赖 taffy 0.9.0。为兼容其声明的 grid 0.18 接口，[
 cargo run --locked --manifest-path native/Cargo.toml
 cargo run --locked --manifest-path native/Cargo.toml -- --window-smoke
 python scripts/gpui-baseline/p0.py --output window.json
+cargo test --locked --manifest-path native/Cargo.toml -p auraterm-protocols
 cargo test --locked --manifest-path native/Cargo.toml --workspace --all-features
 cargo test --locked --manifest-path crates/session-core/Cargo.toml
 cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
@@ -66,5 +67,5 @@ cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --ssh HOS
 
 - [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
 - [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
-- 原生模块共用 [SSH 认证](services/src/ssh/auth.rs) 和 [Zmodem 检测](services/src/zmodem/detector.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
+- 应用和服务通过 [auraterm-protocols](protocols/src/lib.rs) 共用连接探测、串口参数、RFC 2217、Telnet 和 [Zmodem 检测](protocols/src/zmodem.rs)。应用启用 `ssh` 时才引入 [SSH 认证](protocols/src/ssh_auth.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
 - [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写稳定版配置，开发命令的调整不影响稳定版安装和更新。

@@ -16,9 +16,10 @@ mac-app-store = ["workflows", "auraterm-services/app-store"]
 default = ["ui"]
 workflows = ["ssh", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
 ui = ["dep:gpui"]
-ssh = ["dep:russh"]
+ssh = ["dep:russh", "auraterm-protocols/ssh"]
 
 [dependencies]
+auraterm-protocols.workspace = true
 sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }
 auraterm-services = { path = "services", optional = true }
@@ -28,10 +29,10 @@ auraterm-session-core = { path = "../crates/session-core" }
 auraterm-terminal-model = { path = "../crates/terminal-model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serialport = { version = "=4.9.0", default-features = false }
+serialport.workspace = true
 socket2 = "0.6"
 gpui = { version = "=0.2.2", optional = true }
-russh = { version = "=0.67.1", optional = true }
+russh = { workspace = true, optional = true }
 tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"] }
 
 [dev-dependencies]
@@ -48,8 +49,13 @@ strip = true
 panic = "abort"
 
 [workspace]
-members = ["services", "services/command"]
+members = ["protocols", "services", "services/command"]
 resolver = "2"
+
+[workspace.dependencies]
+auraterm-protocols = { path = "protocols" }
+russh = "=0.67.1"
+serialport = { version = "=4.9.0", default-features = false }
 
 [patch.crates-io]
 # GPUI 0.2.2 pins taffy 0.9.0, which requests grid 0.18. Remove this

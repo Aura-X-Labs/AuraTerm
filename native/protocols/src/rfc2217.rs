@@ -6,15 +6,15 @@
 //! be exercised in unit tests.
 //!
 //! The framing layer (IAC parsing, WILL/DO bookkeeping) stays in
-//! [`crate::util::TelnetIacFilter`], which hands complete subnegotiation
+//! [`crate::telnet_codec::TelnetIacFilter`], which hands complete subnegotiation
 //! payloads to [`ComPortState`]. The transport that owns a socket lives in
-//! [`crate::serial_link`].
+//! the native application's `serial_link` module.
 
 use crate::serial_params::{
     LineErrors, ModemLines, PurgeTarget, SerialFlowControl, SerialParams, SerialParamsConfirmed,
     SerialParity, SerialSignals,
 };
-use crate::util::{IAC, SB, SE};
+use crate::telnet_codec::{IAC, SB, SE};
 
 /// Telnet option code for COM-PORT-OPTION.
 pub const COM_PORT_OPTION: u8 = 44;

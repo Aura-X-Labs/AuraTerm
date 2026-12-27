@@ -30,7 +30,7 @@ Windows 上安装了 MinGW Make 时使用 `mingw32-make run`。也可以直接�
 | --- | --- |
 | `make run NATIVE_ARGS=--p3-smoke` | 打开隔离测试窗口并自动退出 |
 | `make build` 或 `make build-native` | 生成优化版 `native/target/release/auraterm-native`，Windows 后缀为 `.exe` |
-| `make test-native` | 运行应用和服务的 Rust 测试 |
+| `make test-native` | 运行应用、协议库和服务的 Rust 测试 |
 | `make test` | 额外运行共享库及 Python 脚本测试，需要 Python 3 |
 | `make help` | 查看全部命令 |
 
@@ -48,6 +48,7 @@ Windows 上安装了 MinGW Make 时使用 `mingw32-make run`。也可以直接�
 | GPUI 界面 | [工作区](native/src/workspace_ui.rs)管理标签页和分屏，[窗格](native/src/pane.rs)处理输入并绘制终端网格。 |
 | 终端 | [会话](native/src/session.rs)将[会话核心](crates/session-core)分发的输出交给[终端模型](crates/terminal-model)解析。 |
 | 连接 | [连接配置](native/src/transport/endpoint.rs)解析命令和已保存的会话，[传输层](native/src/transport.rs)负责读写。 |
+| 协议 | 应用和服务通过 Cargo 共用[协议库](native/protocols/src/lib.rs)，包括连接探测、串口参数、RFC 2217、Telnet、Zmodem 检测和 SSH 认证。 |
 | 服务 | [工作流](native/src/workflows.rs)将界面与文件传输、同步等[原生服务](native/services/src)连接起来。 |
 
 贡献前请阅读[贡献指南](CONTRIBUTING.md)并运行 `make test`。

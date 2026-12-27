@@ -1,6 +1,7 @@
 //! In-process GPUI services with isolated storage and a Tokio runtime.
 pub use async_trait::async_trait;
 pub use auraterm_command::command;
+pub use auraterm_protocols::{connection_test, rfc2217, serial_params};
 use auraterm_session_core::terminal_event_hub;
 use serde::Serialize;
 use serde_json::Value;
@@ -24,7 +25,6 @@ pub mod bookmark_share;
 pub mod cloud_bridge;
 pub mod cloud_sync;
 pub mod cloud_sync_legacy;
-pub mod connection_test;
 pub mod connections;
 pub mod distribution;
 pub mod e2ee;
@@ -35,8 +35,6 @@ pub mod peer_key_auth;
 pub mod relay_client;
 pub mod relay_provider;
 pub mod remote_tab;
-pub mod rfc2217;
-pub mod serial_params;
 pub mod settings;
 pub mod shared_session;
 pub mod ssh;

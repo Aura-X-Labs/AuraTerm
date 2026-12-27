@@ -1,4 +1,5 @@
 use crate::ServiceContext;
+use auraterm_protocols::zmodem::{Detector, Direction};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Write;
@@ -9,11 +10,6 @@ use std::time::{Duration, Instant};
 use tempfile::NamedTempFile as File;
 use zmodem2::{Action, Event, FileInfo, Position, Receiver, Sender};
 
-#[path = "zmodem/detector.rs"]
-mod detector;
-#[cfg(test)]
-use detector::{find_signature, longest_signature_prefix_suffix};
-use detector::{Detector, Direction};
 const PROGRESS_STEP: u64 = 64 * 1024;
 const MAX_BROWSER_UPLOAD: usize = 256 * 1024 * 1024;
 /// How long a transfer may go without a byte from the remote before it is
@@ -701,10 +697,7 @@ pub fn zmodem_cancel(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        find_signature, longest_signature_prefix_suffix, safe_file_name, Detector, Direction,
-        StreamSession, Transfer, ZmodemState, IDLE_TIMEOUT,
-    };
+    use super::{safe_file_name, Direction, StreamSession, Transfer, ZmodemState, IDLE_TIMEOUT};
     use std::time::{Duration, Instant};
 
     fn awaiting_upload(last_activity: Instant) -> StreamSession {
@@ -748,26 +741,6 @@ mod tests {
         drop(sessions);
         // Reported once, not on every sweep.
         assert!(state.take_idle(now).is_empty());
-    }
-
-    #[test]
-    fn detector_preserves_normal_output_and_split_signatures() {
-        let mut detector = Detector::default();
-        let (first, found) = detector.push(b"hello **\x18");
-        assert_eq!(first, b"hello ");
-        assert!(found.is_none());
-        let (second, found) = detector.push(b"B00000000000000");
-        assert!(second.is_empty());
-        assert!(matches!(found, Some((Direction::Download, _))));
-    }
-
-    #[test]
-    fn detector_identifies_upload_handshake() {
-        assert!(matches!(
-            find_signature(b"rz\r**\x18B0100"),
-            Some((3, Direction::Upload))
-        ));
-        assert_eq!(longest_signature_prefix_suffix(b"text*"), 1);
     }
 
     #[test]

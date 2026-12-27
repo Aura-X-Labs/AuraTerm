@@ -1,8 +1,8 @@
-// ── Telnet IAC (Interpret As Command) stream filter ───────────────────────────
+//! Stateful Telnet IAC parsing and outbound escaping for terminal and RFC 2217 sessions.
 
-pub(crate) const IAC: u8 = 255; // Interpret As Command
-pub(crate) const SB: u8 = 250; // Subnegotiation begin
-pub(crate) const SE: u8 = 240; // Subnegotiation end
+pub const IAC: u8 = 255; // Interpret As Command
+pub const SB: u8 = 250; // Subnegotiation begin
+pub const SE: u8 = 240; // Subnegotiation end
 const WILL: u8 = 251;
 const WONT: u8 = 252;
 const DO: u8 = 253;
@@ -16,7 +16,7 @@ const TERMINAL_TYPE_IS: u8 = 0;
 const TERMINAL_TYPE_SEND: u8 = 1;
 /// Longest subnegotiation payload kept. The ones we act on (TERMINAL-TYPE,
 /// COM-PORT-OPTION) are a few bytes; a longer block is skipped, not buffered.
-pub(crate) const MAX_SUBNEGOTIATION_LEN: usize = 1024;
+const MAX_SUBNEGOTIATION_LEN: usize = 1024;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum TelnetParse {
@@ -100,13 +100,20 @@ impl TelnetIacFilter {
     }
 
     pub fn with_window_size(cols: u16, rows: u16) -> Self {
-        Self { cols, rows, ..Self::default() }
+        Self {
+            cols,
+            rows,
+            ..Self::default()
+        }
     }
 
     /// Build a filter in RFC 2217 mode, driving `com_port` through the option
     /// 44 handshake.
     pub fn with_com_port(com_port: crate::rfc2217::ComPortState) -> Self {
-        Self { com_port: Some(com_port), ..Self::default() }
+        Self {
+            com_port: Some(com_port),
+            ..Self::default()
+        }
     }
 
     /// Bytes to send immediately after the socket connects.
@@ -330,7 +337,12 @@ impl TelnetIacFilter {
 
     fn naws_response(&self) -> Vec<u8> {
         let mut response = vec![IAC, SB, TELNET_NAWS];
-        for byte in self.cols.to_be_bytes().into_iter().chain(self.rows.to_be_bytes()) {
+        for byte in self
+            .cols
+            .to_be_bytes()
+            .into_iter()
+            .chain(self.rows.to_be_bytes())
+        {
             response.push(byte);
             if byte == IAC {
                 response.push(IAC);
@@ -352,7 +364,10 @@ impl TelnetIacFilter {
                 TELNET_BINARY | TELNET_SGA | crate::rfc2217::COM_PORT_OPTION
             );
         }
-        matches!(option, TELNET_BINARY | TELNET_SGA | TELNET_TERMINAL_TYPE | TELNET_NAWS)
+        matches!(
+            option,
+            TELNET_BINARY | TELNET_SGA | TELNET_TERMINAL_TYPE | TELNET_NAWS
+        )
     }
 }
 
@@ -362,7 +377,7 @@ impl TelnetIacFilter {
 /// itself a command. Skipping it is invisible on ordinary text and then
 /// corrupts any 8-bit payload (ZMODEM, a firmware image, a paste of binary
 /// data) the moment a `0xFF` shows up.
-pub(crate) fn telnet_escape_iac(data: &[u8]) -> Vec<u8> {
+fn telnet_escape_iac(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     for &byte in data {
         out.push(byte);
@@ -375,11 +390,11 @@ pub(crate) fn telnet_escape_iac(data: &[u8]) -> Vec<u8> {
 
 /// Escape user data for a Telnet stream.
 ///
-/// In BINARY mode this is just [`telnet_escape_iac`]. Otherwise the stream is
+/// In BINARY mode this is just `telnet_escape_iac`. Otherwise the stream is
 /// NVT, where a bare CR must be followed by NUL (RFC 854) — without it a peer
 /// may read the CR as a line ending nobody asked for. `CR LF` is already a
 /// complete NVT line ending and passes through untouched.
-pub(crate) fn telnet_escape_outbound(data: &[u8], binary: bool) -> Vec<u8> {
+pub fn telnet_escape_outbound(data: &[u8], binary: bool) -> Vec<u8> {
     if binary {
         return telnet_escape_iac(data);
     }
@@ -410,4 +425,388 @@ pub(crate) fn telnet_escape_outbound(data: &[u8], binary: bool) -> Vec<u8> {
 
 fn supports_remote(option: u8) -> bool {
     matches!(option, TELNET_BINARY | TELNET_ECHO | TELNET_SGA)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        telnet_escape_iac, telnet_escape_outbound, TelnetIacFilter, DO, DONT, IAC,
+        MAX_SUBNEGOTIATION_LEN, SB, SE, TELNET_BINARY, TELNET_ECHO, TELNET_NAWS, TELNET_SGA,
+        TELNET_TERMINAL_TYPE, TERMINAL_TYPE_SEND, WILL, WONT,
+    };
+    use crate::rfc2217::{
+        subnegotiation, ComPortState, COM_PORT_OPTION, SET_BAUDRATE, SET_DATASIZE,
+    };
+    use crate::serial_params::{SerialFlowControl, SerialParams, SerialParity};
+
+    #[test]
+    fn telnet_passes_plain_data_through() {
+        let mut filter = TelnetIacFilter::new();
+        let out = filter.push(b"hello world");
+        assert_eq!(out.data, b"hello world");
+        assert!(out.response.is_empty());
+    }
+
+    #[test]
+    fn telnet_unescapes_doubled_iac_to_literal_ff() {
+        let mut filter = TelnetIacFilter::new();
+        // IAC IAC is the wire encoding of a literal 0xFF data byte.
+        let out = filter.push(&[b'a', IAC, IAC, b'b']);
+        assert_eq!(out.data, vec![b'a', 0xFF, b'b']);
+        assert!(out.response.is_empty());
+    }
+
+    #[test]
+    fn telnet_refuses_do_with_wont() {
+        let mut filter = TelnetIacFilter::new();
+        // Unknown options are refused.
+        let out = filter.push(&[IAC, DO, 42]);
+        assert!(out.data.is_empty());
+        assert_eq!(out.response, vec![IAC, WONT, 42]);
+    }
+
+    #[test]
+    fn telnet_refuses_will_with_dont() {
+        let mut filter = TelnetIacFilter::new();
+        let out = filter.push(&[IAC, WILL, 42]);
+        assert!(out.data.is_empty());
+        assert_eq!(out.response, vec![IAC, DONT, 42]);
+    }
+
+    #[test]
+    fn telnet_does_not_reply_to_wont_dont() {
+        let mut filter = TelnetIacFilter::new();
+        let out = filter.push(&[IAC, WONT, 1, IAC, DONT, 3]);
+        assert!(out.data.is_empty());
+        assert!(out.response.is_empty());
+    }
+
+    #[test]
+    fn telnet_acknowledges_dont_and_wont_for_enabled_options() {
+        let mut filter = TelnetIacFilter::new();
+        filter.push(&[IAC, DO, TELNET_NAWS, IAC, WILL, TELNET_ECHO]);
+        // Turning off an option that is on must be acknowledged (RFC 854),
+        // or the server waits for an answer that never comes.
+        let out = filter.push(&[IAC, DONT, TELNET_NAWS, IAC, WONT, TELNET_ECHO]);
+        assert_eq!(
+            out.response,
+            vec![IAC, WONT, TELNET_NAWS, IAC, DONT, TELNET_ECHO]
+        );
+        // Once off, a repeat is not answered again (no negotiation loop).
+        let again = filter.push(&[IAC, DONT, TELNET_NAWS, IAC, WONT, TELNET_ECHO]);
+        assert!(again.response.is_empty());
+        // NAWS is off, so a resize no longer reports the window.
+        assert!(filter.update_window_size(100, 30).is_empty());
+    }
+
+    #[test]
+    fn telnet_does_not_answer_a_refusal_of_its_own_offer() {
+        let mut filter =
+            TelnetIacFilter::with_com_port(ComPortState::new(SerialParams::default(), false));
+        filter.initial_negotiation();
+        // We offered WILL/DO BINARY; DONT/WONT here is the peer saying no.
+        let out = filter.push(&[IAC, DONT, TELNET_BINARY, IAC, WONT, TELNET_BINARY]);
+        assert!(out.response.is_empty());
+    }
+
+    #[test]
+    fn telnet_drops_the_nul_after_cr_outside_binary_mode() {
+        let mut filter = TelnetIacFilter::new();
+        // RFC 854: a bare CR travels as CR NUL. The NUL is padding, not data,
+        // and left in it corrupts ZMODEM frames received over Telnet.
+        assert_eq!(filter.push(b"a\r\0b\r\nc").data, b"a\rb\r\nc");
+        // The pair can straddle two reads.
+        assert_eq!(filter.push(b"x\r").data, b"x\r");
+        assert_eq!(filter.push(b"\0y").data, b"y");
+        // A NUL that does not follow CR is data.
+        assert_eq!(filter.push(b"\0").data, b"\0");
+    }
+
+    #[test]
+    fn telnet_keeps_the_nul_after_cr_in_binary_mode() {
+        let mut filter = TelnetIacFilter::new();
+        filter.push(&[IAC, WILL, TELNET_BINARY]);
+        assert_eq!(filter.push(b"\r\0").data, b"\r\0");
+    }
+
+    #[test]
+    fn telnet_bounds_the_subnegotiation_buffer() {
+        let mut filter = TelnetIacFilter::new();
+        filter.push(&[IAC, DO, TELNET_TERMINAL_TYPE]);
+        // A peer that opens a subnegotiation and never closes it must not
+        // make us buffer without limit.
+        filter.push(&[IAC, SB, TELNET_TERMINAL_TYPE, TERMINAL_TYPE_SEND]);
+        for _ in 0..64 {
+            filter.push(&[b'z'; 4096]);
+        }
+        assert!(filter.subneg_data.len() <= MAX_SUBNEGOTIATION_LEN);
+        // An oversized block is discarded rather than acted on, and the stream
+        // carries on after it.
+        let out = filter.push(&[IAC, SE, b'o', b'k']);
+        assert!(out.response.is_empty());
+        assert_eq!(out.data, b"ok");
+    }
+
+    #[test]
+    fn telnet_strips_subnegotiation_block() {
+        let mut filter = TelnetIacFilter::new();
+        // IAC SB <option> <payload...> IAC SE, wrapped in data.
+        let out = filter.push(&[b'x', IAC, SB, 24, 0, b'A', b'B', IAC, SE, b'y']);
+        assert_eq!(out.data, b"xy");
+        assert!(out.response.is_empty());
+    }
+
+    #[test]
+    fn telnet_handles_sequence_split_across_pushes() {
+        let mut filter = TelnetIacFilter::new();
+        // An unsupported option split across reads is still refused.
+        let first = filter.push(&[b'a', IAC]);
+        assert_eq!(first.data, b"a");
+        assert!(first.response.is_empty());
+        let second = filter.push(&[DO, 42, b'b']);
+        assert_eq!(second.data, b"b");
+        assert_eq!(second.response, vec![IAC, WONT, 42]);
+    }
+
+    #[test]
+    fn telnet_accepts_echo_and_reports_window_size() {
+        let mut filter = TelnetIacFilter::with_window_size(120, 40);
+        let echo = filter.push(&[IAC, WILL, TELNET_ECHO]);
+        assert_eq!(echo.response, vec![IAC, DO, TELNET_ECHO]);
+
+        let naws = filter.push(&[IAC, DO, TELNET_NAWS]);
+        assert_eq!(
+            naws.response,
+            vec![
+                IAC,
+                WILL,
+                TELNET_NAWS,
+                IAC,
+                SB,
+                TELNET_NAWS,
+                0,
+                120,
+                0,
+                40,
+                IAC,
+                SE
+            ],
+        );
+        assert_eq!(
+            filter.update_window_size(132, 50),
+            vec![IAC, SB, TELNET_NAWS, 0, 132, 0, 50, IAC, SE],
+        );
+    }
+
+    #[test]
+    fn telnet_answers_terminal_type_subnegotiation() {
+        let mut filter = TelnetIacFilter::new();
+        assert_eq!(
+            filter.push(&[IAC, DO, TELNET_TERMINAL_TYPE]).response,
+            vec![IAC, WILL, TELNET_TERMINAL_TYPE],
+        );
+        let response = filter
+            .push(&[IAC, SB, TELNET_TERMINAL_TYPE, TERMINAL_TYPE_SEND, IAC, SE])
+            .response;
+        let mut expected = vec![IAC, SB, TELNET_TERMINAL_TYPE, 0];
+        expected.extend_from_slice(b"xterm-256color");
+        expected.extend_from_slice(&[IAC, SE]);
+        assert_eq!(response, expected);
+    }
+    // ── Outbound escaping ────────────────────────────────────────────────────
+
+    #[test]
+    fn escapes_literal_ff_on_the_way_out() {
+        assert_eq!(
+            telnet_escape_iac(&[b'a', 0xFF, b'b']),
+            vec![b'a', IAC, IAC, b'b']
+        );
+    }
+
+    #[test]
+    fn stuffs_bare_cr_with_nul_outside_binary_mode() {
+        // NVT rules: a bare CR needs a following NUL, but CR LF is already a
+        // complete line ending and must pass through untouched.
+        assert_eq!(
+            telnet_escape_outbound(b"a\rb", false),
+            vec![b'a', b'\r', 0, b'b']
+        );
+        assert_eq!(telnet_escape_outbound(b"a\r\nb", false), b"a\r\nb".to_vec());
+        // In binary mode the byte stream is passed through as-is.
+        assert_eq!(telnet_escape_outbound(b"a\rb", true), b"a\rb".to_vec());
+    }
+
+    #[test]
+    fn escapes_ff_in_both_modes() {
+        assert_eq!(telnet_escape_outbound(&[0xFF], true), vec![IAC, IAC]);
+        assert_eq!(telnet_escape_outbound(&[0xFF], false), vec![IAC, IAC]);
+    }
+
+    // ── RFC 2217 (com-port) profile ──────────────────────────────────────────
+
+    fn com_port_filter() -> TelnetIacFilter {
+        TelnetIacFilter::with_com_port(ComPortState::new(
+            SerialParams {
+                baud_rate: 115200,
+                data_bits: 8,
+                stop_bits: 1,
+                parity: SerialParity::None,
+                flow_control: SerialFlowControl::None,
+            },
+            false,
+        ))
+    }
+
+    #[test]
+    fn com_port_opens_with_binary_sga_and_option_44() {
+        let mut filter = com_port_filter();
+        assert_eq!(
+            filter.initial_negotiation(),
+            vec![
+                IAC,
+                WILL,
+                TELNET_BINARY,
+                IAC,
+                DO,
+                TELNET_BINARY,
+                IAC,
+                WILL,
+                TELNET_SGA,
+                IAC,
+                DO,
+                TELNET_SGA,
+                IAC,
+                WILL,
+                COM_PORT_OPTION,
+            ],
+        );
+    }
+
+    #[test]
+    fn com_port_mode_refuses_naws_and_terminal_type() {
+        // A device server has no window and no terminal type; offering them
+        // only puts noise on the wire.
+        let mut filter = com_port_filter();
+        assert_eq!(
+            filter.push(&[IAC, DO, TELNET_NAWS]).response,
+            vec![IAC, WONT, TELNET_NAWS],
+        );
+        assert_eq!(
+            filter.push(&[IAC, DO, TELNET_TERMINAL_TYPE]).response,
+            vec![IAC, WONT, TELNET_TERMINAL_TYPE],
+        );
+    }
+
+    #[test]
+    fn do_answering_our_offer_sends_the_parameter_block_not_another_will() {
+        let mut filter = com_port_filter();
+        filter.initial_negotiation();
+
+        let response = filter.push(&[IAC, DO, COM_PORT_OPTION]).response;
+
+        // The DO answers a WILL we already sent, so repeating it would bounce
+        // negotiation back and forth (RFC 854 loop avoidance).
+        assert!(!response.starts_with(&[IAC, WILL, COM_PORT_OPTION]));
+        assert!(response.starts_with(&subnegotiation(SET_BAUDRATE, &115200u32.to_be_bytes(),)));
+        assert!(filter.com_port().expect("com port").negotiated());
+    }
+
+    #[test]
+    fn binary_flags_track_both_directions() {
+        let mut filter = com_port_filter();
+        filter.initial_negotiation();
+        assert!(!filter.binary_out());
+
+        // Server accepts our WILL BINARY: outbound is now 8-bit clean.
+        filter.push(&[IAC, DO, TELNET_BINARY]);
+        assert!(filter.binary_out());
+        assert!(!filter.binary_both_ways());
+
+        // Server also offers BINARY inbound. It answers our DO, so we must not
+        // send another one.
+        let response = filter.push(&[IAC, WILL, TELNET_BINARY]).response;
+        assert!(response.is_empty());
+        assert!(filter.binary_both_ways());
+    }
+
+    #[test]
+    fn com_port_subnegotiation_survives_a_split_read() {
+        let mut filter = com_port_filter();
+        filter.initial_negotiation();
+        filter.push(&[IAC, DO, COM_PORT_OPTION]);
+
+        // 101 SET-BAUDRATE = 9600, arriving in two chunks.
+        filter.push(&[IAC, SB, COM_PORT_OPTION, SET_BAUDRATE + 100, 0, 0]);
+        let out = filter.push(&[0x25, 0x80, IAC, SE]);
+
+        assert!(out.data.is_empty());
+        let com_port = filter.com_port().expect("com port");
+        assert_eq!(com_port.effective().baud_rate, 9600);
+        assert_eq!(com_port.requested().baud_rate, 115200);
+    }
+
+    #[test]
+    fn com_port_unescapes_doubled_ff_inside_a_subnegotiation() {
+        let mut filter = com_port_filter();
+        filter.initial_negotiation();
+        filter.push(&[IAC, DO, COM_PORT_OPTION]);
+
+        // A server reporting 255 baud has to double the 0xFF; the framing layer
+        // collapses it before the codec sees the value.
+        filter.push(&subnegotiation(SET_BAUDRATE, &255u32.to_be_bytes()));
+        assert_eq!(
+            filter.com_port().expect("com port").effective().baud_rate,
+            255
+        );
+    }
+
+    #[test]
+    fn dont_on_option_44_degrades_instead_of_failing() {
+        let mut filter = com_port_filter();
+        filter.initial_negotiation();
+
+        let out = filter.push(&[IAC, DONT, COM_PORT_OPTION, b'h', b'i']);
+
+        // Refusing the option must not cost us the data stream.
+        assert_eq!(out.data, b"hi");
+        let com_port = filter.com_port().expect("com port");
+        assert!(com_port.settled());
+        assert!(!com_port.negotiated());
+    }
+
+    #[test]
+    fn plain_telnet_still_offers_naws_and_sends_no_opening_bytes() {
+        // The com-port profile must not leak into ordinary Telnet sessions.
+        let mut filter = TelnetIacFilter::with_window_size(80, 24);
+        assert!(filter.initial_negotiation().is_empty());
+        assert_eq!(
+            filter.push(&[IAC, DO, TELNET_NAWS]).response,
+            vec![
+                IAC,
+                WILL,
+                TELNET_NAWS,
+                IAC,
+                SB,
+                TELNET_NAWS,
+                0,
+                80,
+                0,
+                24,
+                IAC,
+                SE
+            ],
+        );
+    }
+
+    #[test]
+    fn data_size_reply_updates_the_effective_frame() {
+        let mut filter = com_port_filter();
+        filter.initial_negotiation();
+        filter.push(&[IAC, DO, COM_PORT_OPTION]);
+        filter.push(&subnegotiation(SET_DATASIZE + 100, &[7]));
+        assert_eq!(
+            filter.com_port().expect("com port").effective().data_bits,
+            7
+        );
+    }
 }
