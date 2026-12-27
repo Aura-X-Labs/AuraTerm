@@ -226,6 +226,34 @@ fn connections_roundtrip_as_sessions_and_flat_bookmarks() {
 }
 
 #[test]
+fn legacy_rfc2217_bookmark_keeps_its_port_and_line_settings() {
+    // The old bookmarks store a flat port, while sessions use serialConfig.netPort.
+    let (settings, mut bookmarks) = sample();
+    let bridge = &mut bookmarks[0];
+    bridge["adoptServerParams"] = json!(false);
+    bridge["baudRate"] = json!(57600);
+    bridge["dataBits"] = json!(7);
+    bridge["stopBits"] = Value::Null;
+    bridge["parity"] = json!("odd");
+    bridge["flowControl"] = json!("hardware");
+
+    let mut profile = Profile::import(settings, bookmarks).unwrap();
+    let endpoint = Endpoint::from_session(&profile.bookmarks[0]).unwrap();
+    assert_eq!(
+        endpoint,
+        Endpoint::parse("rfc2217 127.0.0.1 2217 57600 7 1 odd hardware").unwrap()
+    );
+    let session = endpoint.session();
+    assert_eq!(session["serialConfig"]["netPort"], 2217);
+    let restored = Endpoint::from_session(&session).unwrap();
+    profile.bookmark("Restored bridge", &restored).unwrap();
+    let saved = profile.bookmarks.last().unwrap();
+    assert_eq!(saved["port"], 2217);
+    assert!(saved.get("netPort").is_none());
+    assert_eq!(Endpoint::from_session(saved).unwrap(), endpoint);
+}
+
+#[test]
 fn serial_sessions_default_missing_and_null_fields_individually() {
     let serial = json!({"protocol": "serial", "serialConfig": {"portName": "COM100"}});
     assert_eq!(
