@@ -37,7 +37,9 @@ python scripts/native-preview/release.py drill --old ../AuraTerm-previous/native
 
 Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路径。若自行设置 CARGO_TARGET_DIR，确保两个版本分开存放。演练仅接收本地可信源码构建的程序，最终会运行它们。成功后得到每版安装包、`release.json`、`release.sig`，以及本次测试公钥和 `drill.json`。本次 Windows 工作树下的目录为 `native/target/p4/verified` 和 `native/target/p4/ubuntu`。Ubuntu 原件在独立 P4 目录 `native/target/p4/verified`。
 
-每个平台的内部 ZIP 都包含 0.2.0 和可回退的 0.1.0。先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/native-preview/faults.py native/target/release/auraterm-native`。
+以上命令使用 0.1.0 作为旧版。若要验证 0.2.0 → 0.5.0 → 0.2.0，将旧版源码提交 `c060fee` 换成 `a2e0207`，并给 `drill` 加上 `--previous-version 0.2.0`。本页原有的安装记录和文件哈希仅适用于 2026-12-26 的 0.1.0 与 0.2.0 演练。
+
+先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/native-preview/faults.py native/target/release/auraterm-native`。
 
 ### 正式签名路径
 
@@ -50,18 +52,18 @@ Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路
 
 ### 升级和程序回退
 
-先关闭应用、停止同步并做下方数据备份。分别在目标平台核验包，公钥须来自独立可信来源。内部演练额外加 `--internal`，并按平台记录核对测试公钥文件哈希。正式验证默认拒绝内部包。
+先关闭应用、停止同步并做下方数据备份。分别在目标平台核验包，公钥须来自独立可信来源。内部演练额外加 `--internal`，并按平台记录核对测试公钥文件哈希。正式验证默认拒绝内部包。以下示例在 0.2.0 和 0.5.0 之间升级和回退，`--installed` 应填写操作前实际安装的版本。
 
 ```sh
-python scripts/native-preview/release.py verify NEW_DIR --public-key TRUSTED_PEM --installed 0.1.0
-python scripts/native-preview/release.py verify OLD_DIR --public-key TRUSTED_PEM --installed 0.2.0 --rollback
+python scripts/native-preview/release.py verify NEW_DIR --public-key TRUSTED_PEM --installed 0.2.0
+python scripts/native-preview/release.py verify OLD_DIR --public-key TRUSTED_PEM --installed 0.5.0 --rollback
 ```
 
 验证通过后，Windows 使用同一预览安装目录运行 EXE，显式回退才加 `/PREVIEWROLLBACK=1`。MSIX 是独立旁加载路径，不和 EXE 混装。Ubuntu 使用系统包管理器安装选定 DEB。macOS 关闭应用后保留旧 .app，再用 DMG 中同名预览应用替换。三个平台均不覆盖 Tauri 的安装目录。安装后核对版本和开窗再恢复连接。
 
 ## 数据迁移和恢复
 
-仅处理经审核的脱敏副本。迁移工具只读指定文件，**不扫描真实配置目录，不接管稳定版凭据库**。开始前保留原始配置和凭据存储的受保护备份。下列命令用 `APP` 代表本次 0.2.0 可执行文件。每个目标目录须尚不存在，上级目录须已存在且受当前用户控制。
+仅处理经审核的脱敏副本。迁移工具只读指定文件，**不扫描真实配置目录，不接管稳定版凭据库**。开始前保留原始配置和凭据存储的受保护备份。下列命令用 `APP` 代表当前预览版可执行文件。每个目标目录须尚不存在，上级目录须已存在且受当前用户控制。
 
 ```sh
 APP --preview-data plan legacy-copy

@@ -2,13 +2,19 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 from gate import blockers
-from release import CHANNEL, VERSION, digest, keypair, public, run, target, verify, version
+from release import CHANNEL, ROOT, VERSION, digest, keypair, public, run, target, verify, version
 
 
 class PolicyTests(unittest.TestCase):
+    def test_services_report_the_preview_version(self):
+        # Cloud enrollment and assistance send the service crate's package version.
+        with (ROOT / "native/services/Cargo.toml").open("rb") as manifest:
+            self.assertEqual(tomllib.load(manifest)["package"]["version"], VERSION)
+
     def test_numeric_versions(self):
         self.assertGreater(version("0.10.0"), version("0.2.0"))
         for bad in ("01.1.1", "../0.1.2", "0.2.0-rc", "0.2", "1.65536.0", None):
