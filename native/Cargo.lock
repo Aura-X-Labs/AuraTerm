@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "auraterm-native"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-channel 2.5.0",
  "auraterm-services",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "auraterm-services"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
