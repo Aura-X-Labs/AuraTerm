@@ -1330,14 +1330,14 @@ mod tests {
         async fn auth_publickey(
             &mut self,
             _user: &str,
-            public_key: &russh::keys::PublicKey,
+            verified: server::VerifiedPublicKey<'_>,
         ) -> Result<Auth, Self::Error> {
             self.journal.record("publickey");
             let accepted = self
                 .behaviour
                 .accepted_key
                 .as_ref()
-                .is_some_and(|key| key.key_data() == public_key.key_data());
+                .is_some_and(|key| key.key_data() == verified.public_key.key_data());
             Ok(if accepted {
                 Auth::Accept
             } else {
@@ -1428,14 +1428,13 @@ mod tests {
             .public_key()
             .fingerprint(HashAlg::Sha256)
             .to_string();
-        let config = Arc::new(server::Config {
-            keys: vec![host_key],
-            methods: MethodSet::from(behaviour.methods.as_slice()),
-            auth_rejection_time: Duration::from_millis(1),
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            inactivity_timeout: Some(Duration::from_secs(30)),
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![host_key];
+        config.methods = MethodSet::from(behaviour.methods.as_slice());
+        config.auth_rejection_time = Duration::from_millis(1);
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        config.inactivity_timeout = Some(Duration::from_secs(30));
+        let config = Arc::new(config);
         let journal = Journal::default();
         let shared = journal.clone();
         tokio::spawn(async move {
@@ -1796,11 +1795,8 @@ mod tests {
         );
     }
 
-    // Partial success (a right password that is only one factor of two) is not
-    // driven end to end here: russh 0.62's server resets `partial_success` to
-    // false on every password/publickey/none rejection, so an in-process
-    // server cannot send it. `auth_rejections_are_read_by_what_is_still_on_offer`
-    // covers the verdict; the wire case is in the manual test plan.
+    // `auth_rejections_are_read_by_what_is_still_on_offer` covers the partial
+    // success verdict. The multi-factor wire case is in the manual test plan.
 
     // ── Jump hosts ──────────────────────────────────────────────────────
 

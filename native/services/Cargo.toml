@@ -20,7 +20,7 @@ tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "fs
 async-trait = "0.1.89"
 anyhow = "1.0.102"
 libc = "0.2"
-russh = "0.62.4"
+russh = "0.67.1"
 russh-sftp = "2.1.1"
 zmodem2 = "0.7.1"
 serialport = { version = "4.8.1", default-features = false }

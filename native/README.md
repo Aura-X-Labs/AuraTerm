@@ -24,6 +24,8 @@
 
 在 AuraTerm 根目录运行。工具链声明为 Rust 1.93，本机验证版本为 1.93.1。依赖锁定 GPUI 0.2.2 和 alacritty_terminal 0.26.0。参见[三平台构建条件与测量步骤](../plans/gpui-baseline/README.md)。
 
+GPUI 0.2.2 固定依赖 taffy 0.9.0。为兼容其声明的 grid 0.18 接口，[本地兼容包](compat/grid/src/lib.rs)仅转发 crates.io 上的 grid 1.x，最低版本为 1.0.1。升级到支持 taffy 0.9.2 或更高版本的 GPUI 后，可移除该包和 Cargo 补丁。
+
 ```sh
 cargo run --locked --manifest-path native/Cargo.toml
 cargo run --locked --manifest-path native/Cargo.toml -- --window-smoke

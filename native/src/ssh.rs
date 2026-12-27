@@ -15,7 +15,6 @@ use auraterm_session_core::{
 };
 #[cfg(not(feature = "workflows"))]
 use russh::client;
-use russh::keys::PublicKey;
 use russh::{ChannelMsg, keys::PrivateKey};
 use std::{
     sync::{Arc, mpsc},
@@ -38,8 +37,11 @@ struct Pinned(String);
 #[cfg(not(feature = "workflows"))]
 impl client::Handler for Pinned {
     type Error = russh::Error;
-    async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
-        Ok(auth::check_fingerprint(key, Some(&self.0)).1)
+    async fn check_server_key(
+        &mut self,
+        key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(auth::check_fingerprint(key, Some(&self.0)).is_some_and(|(_, accepted)| accepted))
     }
 }
 

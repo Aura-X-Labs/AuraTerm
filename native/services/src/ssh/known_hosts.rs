@@ -70,21 +70,19 @@ impl ClientHandler {
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
 
-    fn check_server_key(
+    async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::PublicKey,
-    ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
-        let observed = self.observed_fingerprint.clone();
-        let (fingerprint, accepted) =
-            super::auth::check_fingerprint(server_public_key, self.expected_fingerprint.as_deref());
-
-        async move {
-            if let Ok(mut guard) = observed.lock() {
-                *guard = Some(fingerprint);
-            }
-
-            Ok(accepted)
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let Some((fingerprint, accepted)) =
+            super::auth::check_fingerprint(server_public_key, self.expected_fingerprint.as_deref())
+        else {
+            return Ok(false);
+        };
+        if let Ok(mut guard) = self.observed_fingerprint.lock() {
+            *guard = Some(fingerprint);
         }
+        Ok(accepted)
     }
 
     /// Inbound connection for a remote (`-R`) forward: look up the local target
@@ -485,14 +483,11 @@ where
         remote_forwards,
         agent_forwarding,
     );
-    let config = Arc::new(client::Config {
-        // Send a keepalive every 15 s; disconnect only after 8 consecutive
-        // missing replies (= 120 s). This more frequent probing helps detect
-        // TCP silent drops by NAT/Firewall faster while maintaining tolerance.
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 8,
-        ..Default::default()
-    });
+    // Keep a two-minute tolerance for missed keepalives.
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(Duration::from_secs(15));
+    config.keepalive_max = 8;
+    let config = Arc::new(config);
 
     match tokio::time::timeout(limit, client::connect_stream(config, stream, handler)).await {
         Ok(Ok(session)) => Ok((session, observed_fingerprint_value(&observed_fingerprint))),
@@ -562,6 +557,33 @@ pub(super) async fn prompt_for_host_key_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn host_certificates_do_not_inherit_plain_key_trust() {
+        use russh::client::Handler;
+        use russh::keys::{
+            key::safe_rng, ssh_key::certificate, Algorithm, HashAlg, PrivateKey,
+            PublicKeyOrCertificate,
+        };
+
+        let mut rng = safe_rng();
+        let host = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+        let ca = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+        let mut builder =
+            certificate::Builder::new_with_random_nonce(&mut rng, host.public_key(), 1, 2).unwrap();
+        builder.cert_type(certificate::CertType::Host).unwrap();
+        builder.valid_principal("test.invalid").unwrap();
+        let cert = PublicKeyOrCertificate::Certificate(builder.sign(&ca).unwrap());
+        let pin = host.public_key().fingerprint(HashAlg::Sha256).to_string();
+
+        for expected in [None, Some(pin)] {
+            let observed = Arc::new(std::sync::Mutex::new(None));
+            let mut handler =
+                ClientHandler::new(expected, observed.clone(), Default::default(), false);
+            assert!(!handler.check_server_key(&cert).await.unwrap());
+            assert!(observed.lock().unwrap().is_none());
+        }
+    }
 
     #[tokio::test]
     async fn a_server_that_never_sends_a_banner_times_out() {

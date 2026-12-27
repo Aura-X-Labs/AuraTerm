@@ -1,15 +1,22 @@
 use russh::keys::decode_secret_key;
 use russh::{
     client,
-    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey},
+    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
 use std::sync::Arc;
 
 /// Only the service layer can defer trust decisions to its known-hosts store.
-pub(crate) fn check_fingerprint(key: &PublicKey, expected: Option<&str>) -> (String, bool) {
+pub(crate) fn check_fingerprint(
+    host_key: &PublicKeyOrCertificate,
+    expected: Option<&str>,
+) -> Option<(String, bool)> {
+    // Stored pins cover plain host keys only. We have no host CA trust policy.
+    let PublicKeyOrCertificate::PublicKey { key, .. } = host_key else {
+        return None;
+    };
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
     let accepted = expected.is_none_or(|value| value == fingerprint);
-    (fingerprint, accepted)
+    Some((fingerprint, accepted))
 }
 
 /// Decode an OpenSSH/PEM private key. An empty passphrase means none.

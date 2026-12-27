@@ -2790,10 +2790,9 @@ mod tests {
             russh::keys::Algorithm::Ed25519,
         )
         .unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        let config = Arc::new(config);
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             server::run_stream(config, stream, Server)
