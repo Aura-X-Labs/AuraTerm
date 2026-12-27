@@ -461,11 +461,19 @@ impl PtyInput {
             return Err("PTY input exceeds the 8 MiB limit".into());
         }
         // Reserve the entire write before copying, never a partial paste.
-        self.remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                n.checked_sub(bytes.len())
-            })
-            .map_err(|_| INPUT_FULL)?;
+        let mut remaining = self.remaining.load(Ordering::Relaxed);
+        loop {
+            let next = remaining.checked_sub(bytes.len()).ok_or(INPUT_FULL)?;
+            match self.remaining.compare_exchange_weak(
+                remaining,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => remaining = actual,
+            }
+        }
         self.tx
             .try_send(InputChunk {
                 bytes: bytes.to_vec(),
