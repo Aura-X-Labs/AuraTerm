@@ -31,7 +31,7 @@ serde_json = "1"
 serialport = { version = "=4.9.0", default-features = false }
 socket2 = "0.6"
 gpui = { version = "=0.2.2", optional = true }
-russh = { version = "=0.62.7", optional = true }
+russh = { version = "=0.67.1", optional = true }
 tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"] }
 
 [dev-dependencies]
@@ -50,3 +50,8 @@ panic = "abort"
 [workspace]
 members = ["services", "services/command"]
 resolver = "2"
+
+[patch.crates-io]
+# GPUI 0.2.2 pins taffy 0.9.0, which requests grid 0.18. Remove this
+# adapter once GPUI accepts taffy 0.9.2 or newer.
+grid = { path = "compat/grid" }

@@ -1,7 +1,7 @@
 use super::*;
 use russh::{
     Channel, ChannelId, Pty,
-    keys::{Algorithm, HashAlg, key::safe_rng},
+    keys::{Algorithm, HashAlg, PublicKey, key::safe_rng},
     server,
 };
 use tokio::net::TcpListener;
@@ -13,9 +13,9 @@ impl server::Handler for Echo {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        key: &PublicKey,
+        key: server::VerifiedPublicKey<'_>,
     ) -> Result<server::Auth, Self::Error> {
-        Ok(if user == "test" && key == &self.0 {
+        Ok(if user == "test" && key.public_key == &self.0 {
             server::Auth::Accept
         } else {
             server::Auth::reject()
@@ -111,10 +111,8 @@ pub(super) async fn create(
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let public = key.public_key().clone();
     let task = tokio::spawn(async move {
-        let config = server::Config {
-            keys: vec![host],
-            ..Default::default()
-        };
+        let mut config = server::Config::default();
+        config.keys = vec![host];
         let config = Arc::new(config);
         for _ in 0..connections {
             let Ok((stream, _)) = listener.accept().await else {
