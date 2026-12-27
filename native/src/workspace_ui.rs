@@ -489,27 +489,10 @@ impl Desktop {
                     .as_ref()
                     .ok_or("No preview profile in this mode")?;
                 let mut records = self.tabs.map(|p| p.read(cx).record.clone());
-                let focus = records.focused()["id"].clone();
-                while let Some((i, k)) = records.tabs.iter().enumerate().find_map(|(i, t)| {
-                    t.panes
-                        .iter()
-                        .position(|p| {
-                            matches!(p["session"]["protocol"].as_str(), Some("assist" | "relay"))
-                        })
-                        .map(|k| (i, k))
+                if !records.retain(|p| {
+                    !matches!(p["session"]["protocol"].as_str(), Some("assist" | "relay"))
                 }) {
-                    records.active = i;
-                    records.tabs[i].focus = k;
-                    if !records.close() {
-                        return Err("Guest sessions cannot be saved".into());
-                    }
-                }
-                if let Some(i) = records
-                    .tabs
-                    .iter()
-                    .position(|t| t.panes.iter().any(|p| p["id"] == focus))
-                {
-                    records.active = i
+                    return Err("Guest sessions cannot be saved".into());
                 }
                 self.ui.profile.save(path, &records)?;
                 self.ui.message = format!("Saved {}", path.display());

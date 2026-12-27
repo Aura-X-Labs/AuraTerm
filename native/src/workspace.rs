@@ -4,6 +4,8 @@ pub struct Tab<T> {
     pub panes: Vec<T>,
     pub focus: usize,
     pub tree: Tree,
+    /// Index in the original profile, independent of tab order and pane moves.
+    pub(crate) restored_group: Option<usize>,
 }
 
 pub struct Workspace<T> {
@@ -18,6 +20,7 @@ impl<T> Workspace<T> {
                 panes: vec![pane],
                 focus: 0,
                 tree: Tree::Leaf(0),
+                restored_group: None,
             }],
             active: 0,
         }
@@ -33,6 +36,7 @@ impl<T> Workspace<T> {
                     tree: tab.tree.clone(),
                     focus: tab.focus,
                     panes: tab.panes.iter().map(&mut f).collect(),
+                    restored_group: tab.restored_group,
                 })
                 .collect(),
         }
@@ -52,6 +56,7 @@ impl<T> Workspace<T> {
             panes: vec![pane],
             focus: 0,
             tree: Tree::Leaf(0),
+            restored_group: None,
         });
     }
 
@@ -96,40 +101,53 @@ impl<T> Workspace<T> {
         if src != dst && self.tabs[dst].panes.len() >= 16 {
             return;
         }
-        let t = &mut self.tabs[src];
-        let p = t.panes.remove(i);
-        if t.panes.is_empty() {
-            self.tabs.remove(src);
-            if src < dst {
-                dst -= 1
-            }
-        } else {
-            t.tree = t.tree.clone().remove(i).unwrap();
-            t.focus = t
-                .focus
-                .saturating_sub(usize::from(t.focus > i))
-                .min(t.panes.len() - 1);
-            if src == dst && i < j {
-                j -= 1
-            }
+        if src < dst && self.tabs[src].panes.len() == 1 {
+            dst -= 1;
+        } else if src == dst && i < j {
+            j -= 1;
         }
+        let p = self.remove(src, i);
         self.active = dst;
         self.tabs[dst].focus = j;
         self.split(p, edge);
     }
 
+    fn remove(&mut self, tab_index: usize, index: usize) -> T {
+        let tab = &mut self.tabs[tab_index];
+        let pane = tab.panes.remove(index);
+        if tab.panes.is_empty() {
+            self.tabs.remove(tab_index);
+            if self.active > tab_index || self.active == self.tabs.len() {
+                self.active = self.active.saturating_sub(1);
+            }
+        } else {
+            if tab.focus == index {
+                tab.focus = tab.tree.sibling(index).expect("pane in a split");
+            }
+            tab.focus -= usize::from(tab.focus > index);
+            let tree = std::mem::replace(&mut tab.tree, Tree::Leaf(0));
+            tab.tree = tree.remove(index).expect("remaining panes");
+        }
+        pane
+    }
+
+    /// Filter a snapshot without stealing focus from panes that survive.
+    /// False means no panes remain.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) -> bool {
+        for t in (0..self.tabs.len()).rev() {
+            for i in (0..self.tabs[t].panes.len()).rev() {
+                if !keep(&self.tabs[t].panes[i]) {
+                    self.remove(t, i);
+                }
+            }
+        }
+        !self.tabs.is_empty()
+    }
+
     /// Focus the next sibling if possible, otherwise the previous one.
     /// False means the workspace is empty and its window must close.
     pub fn close(&mut self) -> bool {
-        let tab = &mut self.tabs[self.active];
-        tab.panes.remove(tab.focus);
-        if tab.panes.is_empty() {
-            self.tabs.remove(self.active);
-            self.active = self.active.min(self.tabs.len().saturating_sub(1));
-        } else {
-            tab.tree = tab.tree.clone().remove(tab.focus).unwrap();
-            tab.focus = tab.focus.min(tab.panes.len() - 1);
-        }
+        self.remove(self.active, self.current().focus);
         !self.tabs.is_empty()
     }
 }
@@ -137,6 +155,50 @@ impl<T> Workspace<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nested() -> Workspace<char> {
+        // A over C on the left, B on the right. Storage order is A, B, C.
+        let mut tabs = Workspace::new('A');
+        tabs.split('B', Edge::Right);
+        tabs.tabs[0].focus = 0;
+        tabs.split('C', Edge::Bottom);
+        tabs
+    }
+
+    #[test]
+    fn close_stays_within_the_collapsed_split() {
+        let mut tabs = nested();
+        tabs.tabs[0].focus = 0;
+        assert!(tabs.close());
+        assert_eq!(*tabs.focused(), 'C');
+    }
+
+    #[test]
+    fn moving_focus_promotes_its_sibling_in_the_background_tab() {
+        let mut tabs = nested();
+        tabs.add('D');
+        tabs.relocate((0, 2), (1, 0), Edge::Left);
+        assert_eq!(*tabs.focused(), 'C');
+        tabs.active = 0;
+        assert_eq!(*tabs.focused(), 'A');
+    }
+
+    #[test]
+    fn filtering_keeps_each_tabs_focus_across_index_changes() {
+        let mut tabs = nested();
+        tabs.add('X');
+        tabs.add('D');
+        tabs.split('E', Edge::Right);
+        tabs.split('F', Edge::Bottom);
+        tabs.tabs[2].focus = 0;
+        assert!(tabs.retain(|p| !matches!(p, 'A' | 'X' | 'F')));
+        assert_eq!(tabs.active, 1);
+        assert_eq!(*tabs.focused(), 'D');
+        tabs.active = 0;
+        assert_eq!(*tabs.focused(), 'C');
+        assert!(!tabs.retain(|_| false));
+        assert!(tabs.tabs.is_empty());
+    }
 
     #[test]
     fn tab_switch_preserves_panes_and_focus_and_close_selects_nearest_sibling() {
