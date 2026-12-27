@@ -18,7 +18,7 @@
 
 ## 启动和验证
 
-P1 本地测试见 [P1 验收记录](../plans/gpui-baseline/p1/README.md)。测试入口 `--p1` 只在明确指定时运行。需要真实 PTY 时请使用隔离测试环境。
+终端快照、历史搜索和分屏保存的验证结果见[原生终端性能与可靠性复核](../plans/gpui-baseline/native-optimization.md)。P1 本地测试见 [P1 验收记录](../plans/gpui-baseline/p1/README.md)。测试入口 `--p1` 只在明确指定时运行。需要真实 PTY 时请使用隔离测试环境。
 
 在 AuraTerm 根目录运行。工具链声明为 Rust 1.93，本机验证版本为 1.93.1。依赖锁定 GPUI 0.2.2 和 alacritty_terminal 0.26.0。参见[三平台构建条件与测量步骤](../plans/gpui-baseline/README.md)。
 
@@ -43,6 +43,8 @@ cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 | 复制、粘贴 | Ctrl+Shift+C、Ctrl+Shift+V，macOS 也可用 Cmd+C、Cmd+V |
 | 字号放大、缩小、恢复 | Ctrl+=、Ctrl+-、Ctrl+0 |
 | 查看历史 | 滚轮。应用接管鼠标时，按住 Shift 可本地选择或滚动 |
+
+本地终端每个会话最多排队 128 条输入，排队和正在写入的数据合计上限为 8 MiB。粘贴按编码后的字节数计算，包含终端要求的粘贴标记。超限时，这一次输入会被整条拒绝，窗口底部会提示原因。程序恢复读取后可重试，超过单次上限的文本请分段粘贴。
 
 关闭最后一个分屏会关闭窗口。退出时 stderr 记录每个会话收到的字节数、观测到的队列峰值、最大排队时间和关闭耗时，均不含终端内容。时间单位为微秒，关闭耗时覆盖撤销订阅、请求关闭和等待解析线程退出，异步回收子进程另行检查。
 
