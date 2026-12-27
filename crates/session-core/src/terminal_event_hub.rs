@@ -34,6 +34,7 @@ pub enum TerminalEvent {
 
 type Callback = Box<dyn FnMut(&TerminalEvent) + Send>;
 
+#[derive(Clone)]
 struct Subscriber {
     token: u64,
     retired: Option<SubscriptionMark>,
@@ -64,7 +65,9 @@ impl SubscriptionMark {
 
 #[derive(Default)]
 pub struct TerminalEventHub {
-    subscribers: Mutex<HashMap<String, Vec<Subscriber>>>,
+    // One snapshot per session, shared across output events. Mutating a list
+    // only copies it if a publisher is still using the previous snapshot.
+    subscribers: Mutex<HashMap<String, Arc<Vec<Subscriber>>>>,
     next_token: AtomicU64,
 }
 
@@ -83,14 +86,12 @@ impl TerminalEventHub {
     ) -> SubscriptionToken {
         let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
-        guard
-            .entry(session_id.to_string())
-            .or_default()
-            .push(Subscriber {
-                token,
-                retired: None,
-                callback: Arc::new(Mutex::new(Box::new(callback))),
-            });
+        let list = guard.entry(session_id.to_string()).or_default();
+        Arc::make_mut(list).push(Subscriber {
+            token,
+            retired: None,
+            callback: Arc::new(Mutex::new(Box::new(callback))),
+        });
         SubscriptionToken {
             session_id: session_id.to_string(),
             token,
@@ -98,20 +99,14 @@ impl TerminalEventHub {
     }
 
     pub fn unsubscribe(&self, subscription: &SubscriptionToken) {
-        let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) = guard.get_mut(&subscription.session_id) {
-            list.retain(|s| s.token != subscription.token);
-            if list.is_empty() {
-                guard.remove(&subscription.session_id);
-            }
-        }
+        self.drop_matching(&subscription.session_id, |s| s.token == subscription.token);
     }
 
     /// Deliver `event` to every subscriber of `session_id`, in subscription
     /// order, on the calling thread. Publishing to a session nobody follows is
     /// a no-op.
     pub fn publish(&self, session_id: &str, event: &TerminalEvent) {
-        self.publish_matching(session_id, event, |s| s.retired.is_none());
+        self.publish_matching(session_id, event, None, |s, _| s.retired.is_none());
     }
 
     /// Change the audience and tag the subscribers under the same lock as
@@ -121,7 +116,7 @@ impl TerminalEventHub {
         let mark = SubscriptionMark(self.next_token.fetch_add(1, Ordering::Relaxed));
         let _ = audience.0.set(mark);
         if let Some(list) = guard.get_mut(session_id) {
-            for subscriber in list {
+            for subscriber in Arc::make_mut(list) {
                 subscriber.retired.get_or_insert(mark);
             }
         }
@@ -133,8 +128,8 @@ impl TerminalEventHub {
         event: &TerminalEvent,
         audience: &PtyAudience,
     ) {
-        self.publish_matching(session_id, event, |s| {
-            s.retired.as_ref() == audience.0.get()
+        self.publish_matching(session_id, event, Some(audience), |s, mark| {
+            s.retired == mark
         });
     }
 
@@ -154,28 +149,42 @@ impl TerminalEventHub {
 
     /// [`publish`](Self::publish), limited to subscriptions made before `mark`.
     pub fn publish_before(&self, session_id: &str, event: &TerminalEvent, mark: SubscriptionMark) {
-        self.publish_matching(session_id, event, |s| s.token < mark.0);
+        self.publish_matching(session_id, event, None, |s, _| s.token < mark.0);
     }
 
+    // Each audience occupies a contiguous run in subscription order: retiring
+    // tags the current suffix, and publish_before selects a token prefix.
     fn publish_matching(
         &self,
         session_id: &str,
         event: &TerminalEvent,
-        matches: impl Fn(&Subscriber) -> bool,
+        audience: Option<&PtyAudience>,
+        matches: impl Fn(&Subscriber, Option<SubscriptionMark>) -> bool,
     ) {
-        let callbacks: Vec<Arc<Mutex<Callback>>> = {
+        let shared;
+        let selected;
+        let subscribers: &[Subscriber] = {
             let guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.get(session_id) {
-                Some(list) => list
+            let Some(list) = guard.get(session_id) else {
+                return;
+            };
+            let mark = audience.and_then(|a| a.0.get()).copied();
+            let included = |s: &Subscriber| matches(s, mark);
+            if list.first().is_some_and(included) && list.last().is_some_and(included) {
+                shared = Arc::clone(list);
+                &shared
+            } else {
+                // A slow callback must not keep another generation's channels open.
+                selected = list
                     .iter()
-                    .filter(|s| matches(s))
-                    .map(|s| Arc::clone(&s.callback))
-                    .collect(),
-                None => return,
+                    .filter(|s| included(s))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &selected
             }
         };
-        for callback in callbacks {
-            if let Ok(mut cb) = callback.lock() {
+        for subscriber in subscribers {
+            if let Ok(mut cb) = subscriber.callback.lock() {
                 cb(event);
             }
         }
@@ -196,7 +205,7 @@ impl TerminalEventHub {
     fn drop_matching(&self, session_id: &str, matches: impl Fn(&Subscriber) -> bool) {
         let mut guard = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(list) = guard.get_mut(session_id) {
-            list.retain(|s| !matches(s));
+            Arc::make_mut(list).retain(|s| !matches(s));
             if list.is_empty() {
                 guard.remove(session_id);
             }
@@ -231,6 +240,53 @@ mod tests {
         ];
         assert_eq!(*seen_a.lock().unwrap(), expect);
         assert_eq!(*seen_b.lock().unwrap(), expect);
+    }
+
+    #[test]
+    fn retiring_during_dispatch_keeps_the_current_snapshot_and_isolates_the_next() {
+        let hub = Arc::new(TerminalEventHub::new());
+        let audience = Arc::new(PtyAudience::default());
+        let old = Arc::new(Mutex::new(Vec::new()));
+        let new = Arc::new(Mutex::new(Vec::new()));
+        let weak = Arc::downgrade(&hub);
+        let retiring = audience.clone();
+        let fresh = new.clone();
+        hub.subscribe("s1", move |_| {
+            let hub = weak.upgrade().unwrap();
+            hub.retire_pty("s1", &retiring);
+            hub.subscribe("s1", collect_into(fresh.clone()));
+        });
+        hub.subscribe("s1", collect_into(old.clone()));
+
+        let first = TerminalEvent::Output(b"old".to_vec());
+        let second = TerminalEvent::Output(b"new".to_vec());
+        hub.publish_pty("s1", &first, &audience);
+        hub.publish("s1", &second);
+
+        assert_eq!(*old.lock().unwrap(), vec![first]);
+        assert_eq!(*new.lock().unwrap(), vec![second]);
+    }
+
+    #[test]
+    fn dispatch_on_a_reused_id_does_not_hold_the_retired_channel_open() {
+        use std::sync::mpsc;
+
+        let hub = Arc::new(TerminalEventHub::new());
+        let old = PtyAudience::default();
+        let (tx, rx) = mpsc::channel();
+        hub.subscribe("s1", move |event| tx.send(event.clone()).unwrap());
+        hub.retire_pty("s1", &old);
+        let exit = TerminalEvent::Exit("done".into());
+        hub.publish_pty("s1", &exit, &old);
+        assert_eq!(rx.try_recv(), Ok(exit));
+
+        // Finish the old pump while the new one is still inside a callback.
+        let weak = Arc::downgrade(&hub);
+        hub.subscribe("s1", move |_| {
+            weak.upgrade().unwrap().drop_pty("s1", &old);
+            assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        });
+        hub.publish("s1", &TerminalEvent::Output(b"new".to_vec()));
     }
 
     #[test]

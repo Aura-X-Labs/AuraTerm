@@ -7,7 +7,13 @@ use gpui::{
     Pixels, Point, ScrollWheelEvent, TextRun, UTF16Selection, Window, canvas, div, fill, font,
     point, prelude::*, px, rgb, size,
 };
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Clone, Copy)]
 struct Metrics(f32);
@@ -29,6 +35,23 @@ const FONT: &str = if cfg!(windows) {
 };
 type Position = (usize, usize);
 
+// Receiving the notification schedules a draw, but only reading the grid
+// consumes it. A hidden tab can keep parsing without waking GPUI per packet.
+#[derive(Clone, Default)]
+struct PendingFrame(Arc<AtomicBool>);
+
+impl PendingFrame {
+    fn request(&self, tx: &async_channel::Sender<()>) {
+        if !self.0.swap(true, Ordering::Relaxed) {
+            let _ = tx.try_send(());
+        }
+    }
+
+    fn begin_draw(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 pub struct Pane {
     pub record: serde_json::Value,
     pub target: bool,
@@ -37,6 +60,7 @@ pub struct Pane {
     light: bool,
     pub focus: FocusHandle,
     pub session: Session,
+    pending: PendingFrame,
     pub smoke_marker: Option<String>,
     pub painted: bool,
     pub focused_at_draw: bool,
@@ -59,6 +83,8 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::bounded(1);
+        let pending = PendingFrame::default();
+        let signal = pending.clone();
         cx.spawn(async move |view, cx| {
             while rx.recv().await.is_ok() {
                 if view.update(cx, |_, cx| cx.notify()).is_err() {
@@ -94,7 +120,8 @@ impl Pane {
             hit: None,
             light: false,
             focus: cx.focus_handle(),
-            session: Session::start(broker, request, tx),
+            session: Session::start_notifying(broker, request, move || signal.request(&tx)),
+            pending,
             smoke_marker: None,
             painted: false,
             focused_at_draw: false,
@@ -257,15 +284,25 @@ impl Pane {
         cx.stop_propagation();
     }
 
-    fn draw(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn draw(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        snap: &mut Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.bounds = bounds;
         self.session.resize(TerminalSize {
             cols: (bounds.size.width / px(self.metrics.width())).clamp(2., 4000.) as u16,
             rows: (bounds.size.height / px(self.metrics.height())).clamp(1., 4000.) as u16,
         });
-        let (mut snap, status) = {
+        let status = {
             let state = self.session.screen.lock().unwrap();
-            (state.model.snapshot(), state.status.clone())
+            // Acknowledge under the screen lock. Later output requests a new
+            // frame even if it arrives while this one is still being painted.
+            self.pending.begin_draw();
+            state.model.snapshot_into(snap);
+            state.display_status().to_owned()
         };
         window.handle_input(
             &self.focus,
@@ -491,7 +528,18 @@ impl Render for Pane {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        view.update(cx, |pane, cx| pane.draw(bounds, window, cx));
+                        // Keep the grid buffer only while this pane is visible.
+                        // GPUI releases element state when its tab stops painting.
+                        let id = ("terminal-grid", view.entity_id()).into();
+                        window.with_global_id(id, |id, window| {
+                            window.with_element_state(id, |frame: Option<Snapshot>, window| {
+                                let mut frame = frame.unwrap_or_default();
+                                view.update(cx, |pane, cx| {
+                                    pane.draw(bounds, &mut frame, window, cx)
+                                });
+                                ((), frame)
+                            });
+                        });
                     },
                 )
                 .size_full(),
@@ -502,7 +550,7 @@ impl Render for Pane {
 impl Metrics {
     fn paint_grid(
         self,
-        snap: Snapshot,
+        snap: &Snapshot,
         selection: Option<(Position, Position)>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
@@ -676,6 +724,25 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_is_coalesced_until_the_grid_is_read_not_just_until_notification() {
+        let (tx, rx) = async_channel::bounded(1);
+        let frame = PendingFrame::default();
+        let parser = frame.clone();
+        parser.request(&tx);
+        rx.try_recv().unwrap();
+        for _ in 0..1000 {
+            parser.request(&tx);
+        }
+        assert!(rx.is_empty());
+
+        frame.begin_draw();
+        parser.request(&tx);
+        rx.try_recv().unwrap();
+        frame.begin_draw();
+        assert!(rx.is_empty());
+    }
 
     #[test]
     fn text_is_left_to_ime_and_shortcuts_to_workspace() {

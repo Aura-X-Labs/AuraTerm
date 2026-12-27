@@ -19,11 +19,24 @@ pub struct Screen {
     pub model: TerminalModel,
     pub size: TerminalSize,
     pub status: String,
+    input_error: Option<String>,
     pub bytes: u64,
     pub peak: usize,
     pub lag_us: u128,
     /// Enabled only for the deterministic P1 source, one complete record per event.
     pub checked_lines: Option<u64>,
+}
+
+impl Screen {
+    /// A rejected input is transient. Never replace a disconnect or an exit
+    /// message with the result of an in-flight write.
+    pub fn display_status(&self) -> &str {
+        if self.status.is_empty() {
+            self.input_error.as_deref().unwrap_or_default()
+        } else {
+            &self.status
+        }
+    }
 }
 
 pub fn log_record(line: u64) -> String {
@@ -48,6 +61,17 @@ impl Session {
         request: OpenTerminalRequest,
         repaint: Sender<()>,
     ) -> Self {
+        Self::start_notifying(broker, request, move || {
+            let _ = repaint.try_send(());
+        })
+    }
+
+    /// The callback runs on the parser thread and must never block on the UI.
+    pub fn start_notifying(
+        broker: Arc<PtyBroker>,
+        request: OpenTerminalRequest,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Self {
         let id = request.session_id.clone();
         let ticket = broker.begin_open(&id);
         let (tx, queue) = async_channel::bounded(CAPACITY);
@@ -56,6 +80,7 @@ impl Session {
             model: TerminalModel::new(request.size.cols, request.size.rows),
             size: request.size,
             status: "Starting".into(),
+            input_error: None,
             bytes: 0,
             peak: 0,
             lag_us: 0,
@@ -85,8 +110,9 @@ impl Session {
                         let mut state = screen.lock().unwrap();
                         lease.resize(&broker, state.size)?;
                         state.status.clear();
+                        state.input_error = None;
                     }
-                    let _ = repaint.try_send(());
+                    repaint();
                     let mut detector = crate::detector::Detector::default();
                     while let Ok((at, event)) = rx.recv_blocking() {
                         let mut state = screen.lock().unwrap();
@@ -133,7 +159,7 @@ impl Session {
                                 {
                                     // A natural exit may already have retired the PTY.
                                     // Always drain its queued tail before reporting exit.
-                                    screen.lock().unwrap().status = error;
+                                    screen.lock().unwrap().input_error = Some(error);
                                 }
                                 if transfer.is_some() {
                                     // No file writes or rendering binary data in the prototype.
@@ -144,13 +170,16 @@ impl Session {
                                 }
                             }
                             TerminalEvent::Disconnected(msg) => state.status = msg,
-                            TerminalEvent::Reconnected => state.status.clear(),
+                            TerminalEvent::Reconnected => {
+                                state.status.clear();
+                                state.input_error = None;
+                            }
                             TerminalEvent::Exit(msg) => {
                                 state.model.feed(&detector.finish());
                                 return Ok(msg);
                             }
                         }
-                        let _ = repaint.try_send(());
+                        repaint();
                     }
                     Ok("Closed".into())
                 };
@@ -165,7 +194,7 @@ impl Session {
                 }
                 let _ = lease.close(&broker);
                 screen.lock().unwrap().status = status;
-                let _ = repaint.try_send(());
+                repaint();
             })
         };
         Self {
@@ -191,9 +220,8 @@ impl Session {
         if data.is_empty() || self.queue.is_closed() {
             return;
         }
-        if let Err(error) = self.lease.write(&self.broker, data) {
-            self.screen.lock().unwrap().status = error;
-        }
+        let result = self.lease.write(&self.broker, data);
+        self.screen.lock().unwrap().input_error = result.err();
     }
 
     pub fn resize(&self, size: TerminalSize) {
