@@ -60,6 +60,74 @@ fn legacy_layout_preserves_hidden_tabs_focus_and_metadata() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn cross_tab_moves_keep_leaf_extensions_and_group_metadata_separate() {
+    let (mut settings, bookmarks) = sample();
+    settings["workspaceState"]["paneLayout"]["first"]["style"] = json!("red");
+    let legacy = Profile::import(settings, bookmarks.clone()).unwrap();
+    let mut ws = legacy.restore().unwrap().unwrap();
+    ws.relocate((0, 0), (1, 0), Edge::Left);
+    let mut saved = legacy.snapshot(&ws).unwrap();
+    let groups = &mut saved["settings"]["workspaceState"]["nativeGroups"];
+    assert_eq!(groups[0]["paneLayout"]["splitId"], "base");
+    assert_eq!(groups[1]["paneLayout"]["splitId"], "root");
+    assert_eq!(groups[1]["paneLayout"]["first"]["paneId"], "west");
+    assert_eq!(groups[1]["paneLayout"]["first"]["style"], "red");
+
+    groups[0]["name"] = json!("A");
+    groups[1]["name"] = json!("B");
+    groups[1]["paneLayout"]["second"]["style"] = json!("blue");
+    let native = Profile::import(saved["settings"].take(), bookmarks.clone()).unwrap();
+    let mut ws = native.restore().unwrap().unwrap().map(Value::clone);
+    ws.relocate((1, 0), (0, 0), Edge::Center);
+    let mut saved = native.snapshot(&ws).unwrap();
+    let groups = &saved["settings"]["workspaceState"]["nativeGroups"];
+    assert_eq!(groups[0]["name"], "A");
+    assert_eq!(groups[1]["name"], "B");
+    assert_eq!(groups[0]["paneLayout"]["first"]["style"], "red");
+    assert_eq!(groups[0]["focusedPaneId"], "west");
+    assert_eq!(groups[1]["paneLayout"]["first"]["paneId"], "north");
+    assert_eq!(groups[1]["paneLayout"]["second"]["style"], "blue");
+    let restored = Profile::import(saved["settings"].take(), bookmarks).unwrap();
+    assert_eq!(restored.restore().unwrap().unwrap().focused()["id"], "l");
+}
+
+#[test]
+fn merged_groups_disambiguate_pane_ids_before_restoring_background_focus() {
+    let (mut settings, bookmarks) = sample();
+    settings["workspaceState"]["nativeGroups"] = json!([
+        {"paneLayout":{"kind":"leaf","tabId":"l","paneId":"main"}},
+        {"paneLayout":{"kind":"leaf","tabId":"t","paneId":"main","style":"red"}}
+    ]);
+    let profile = Profile::import(settings, bookmarks.clone()).unwrap();
+    let mut ws = profile.restore().unwrap().unwrap();
+    ws.relocate((0, 0), (1, 0), Edge::Left);
+    assert_eq!(ws.focused()["id"], "l");
+    ws.active = 1;
+    let mut saved = profile.snapshot(&ws).unwrap();
+    let tree = &saved["settings"]["workspaceState"]["nativeGroups"][0]["paneLayout"];
+    assert_ne!(tree["first"]["paneId"], tree["second"]["paneId"]);
+    assert_eq!(tree["second"]["style"], "red");
+    let reloaded = Profile::import(saved["settings"].take(), bookmarks).unwrap();
+    let mut restored = reloaded.restore().unwrap().unwrap();
+    restored.active = 0;
+    assert_eq!(restored.focused()["id"], "l");
+}
+
+#[test]
+fn malformed_group_can_be_saved_after_restoring_the_fallback_layout() {
+    let (mut settings, bookmarks) = sample();
+    settings["paneLayout"]["root"] = settings["workspaceState"]["paneLayout"].clone();
+    settings["workspaceState"]["nativeGroups"] = json!(["bad"]);
+    let profile = Profile::import(settings, bookmarks).unwrap();
+    let ws = profile.restore().unwrap().unwrap();
+    let saved = profile.snapshot(&ws).unwrap();
+    let group = &saved["settings"]["workspaceState"]["nativeGroups"][0];
+    assert_eq!(group["paneLayout"]["first"]["paneId"], "west");
+    assert_eq!(group["focusedPaneId"], "east");
+}
+
 #[test]
 fn malformed_layout_deduplicates_collapses_and_excludes_transient_sessions() {
     let (mut settings, b) = sample();

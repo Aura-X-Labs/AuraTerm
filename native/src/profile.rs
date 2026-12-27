@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -132,6 +132,20 @@ impl Profile {
                 }),
         }
     }
+    fn groups(&self) -> &[Value] {
+        let state = &self.settings["workspaceState"];
+        state["nativeGroups"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(state))
+    }
+    fn layout_root<'a>(&'a self, group: &'a Value) -> &'a Value {
+        if group["paneLayout"].is_null() {
+            &self.settings["paneLayout"]["root"]
+        } else {
+            &group["paneLayout"]
+        }
+    }
     pub fn restore(&self) -> Result<Option<Workspace<Value>>, String> {
         let state = &self.settings["workspaceState"];
         if state.is_null() || self.settings["restoreTabsOnStartup"] == false {
@@ -155,20 +169,11 @@ impl Profile {
                     .is_some_and(|id| !id.is_empty() && ids.insert(id.to_owned()))
         });
         let mut tabs = vec![];
-        let groups = state["nativeGroups"]
-            .as_array()
-            .map(|v| v.iter().collect::<Vec<_>>())
-            .unwrap_or_else(|| vec![state]);
-        for group in groups {
+        for (index, group) in self.groups().iter().enumerate() {
             let mut panes = vec![];
             let mut focus = 0;
-            let root = if group["paneLayout"].is_null() {
-                &self.settings["paneLayout"]["root"]
-            } else {
-                &group["paneLayout"]
-            };
             let tree = decode(
-                root,
+                self.layout_root(group),
                 group["focusedPaneId"]
                     .as_str()
                     .or_else(|| self.settings["paneLayout"]["focusedPaneId"].as_str()),
@@ -178,7 +183,12 @@ impl Profile {
                 0,
             )?;
             if let Some(tree) = tree {
-                tabs.push(Tab { panes, tree, focus });
+                tabs.push(Tab {
+                    panes,
+                    tree,
+                    focus,
+                    restored_group: Some(index),
+                });
             }
         }
         for r in records {
@@ -186,6 +196,7 @@ impl Profile {
                 panes: vec![r],
                 focus: 0,
                 tree: Tree::Leaf(0),
+                restored_group: None,
             })
         }
         if tabs.is_empty() {
@@ -206,6 +217,11 @@ impl Profile {
         let mut all = vec![];
         let mut groups = vec![];
         let mut seen = HashSet::new();
+        let original = self.groups();
+        let mut leaves = HashMap::new();
+        for group in original {
+            index_leaves(self.layout_root(group), &mut leaves);
+        }
         for t in &tabs.tabs {
             let mut ids = vec![];
             for r in &t.panes {
@@ -217,23 +233,18 @@ impl Profile {
                 all.push(r.clone());
             }
             let mut tree = t.tree.encode(&ids, "root");
-            let state = &self.settings["workspaceState"];
-            let prior = state["nativeGroups"].as_array().and_then(|groups| {
-                groups
-                    .iter()
-                    .find(|g| find_leaf(&g["paneLayout"], &ids[t.focus]).is_some())
-            });
-            let old = prior.map(|g| &g["paneLayout"]).unwrap_or_else(|| {
-                if state["paneLayout"].is_object() {
-                    &state["paneLayout"]
-                } else {
-                    &self.settings["paneLayout"]["root"]
-                }
-            });
-            preserve_layout(&mut tree, old, old);
+            let prior = t.restored_group.and_then(|i| original.get(i));
+            let old = prior.map(|g| self.layout_root(g)).unwrap_or(&Value::Null);
+            preserve_layout(&mut tree, old, &leaves, &mut HashSet::new());
             let focused =
                 find_leaf(&tree, &ids[t.focus]).ok_or("Missing focused pane")?["paneId"].clone();
-            let mut group = prior.cloned().unwrap_or(json!({}));
+            // A legacy profile uses the entire workspace state as its layout source.
+            let mut group = prior
+                .filter(|g| {
+                    g.is_object() && self.settings["workspaceState"]["nativeGroups"].is_array()
+                })
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             group["paneLayout"] = tree;
             group["focusedPaneId"] = focused;
             groups.push(group)
@@ -352,14 +363,36 @@ fn find_leaf<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
     }
 }
 
+fn index_leaves<'a>(tree: &'a Value, leaves: &mut HashMap<&'a str, &'a Value>) {
+    match tree["kind"].as_str() {
+        Some("leaf") => {
+            if let Some(id) = tree["tabId"].as_str() {
+                leaves.entry(id).or_insert(tree);
+            }
+        }
+        Some("split") => {
+            index_leaves(&tree["first"], leaves);
+            index_leaves(&tree["second"], leaves);
+        }
+        _ => {}
+    }
+}
+
 // Stable layout extensions belong to the pane, even when it is moved.
 // Split metadata follows the same structural path on edits.
-fn preserve_layout(tree: &mut Value, prior: &Value, root: &Value) {
+fn preserve_layout(
+    tree: &mut Value,
+    prior: &Value,
+    leaves: &HashMap<&str, &Value>,
+    pane_ids: &mut HashSet<String>,
+) {
     let old = if tree["kind"] == "leaf" {
-        find_leaf(root, tree["tabId"].as_str().unwrap_or_default())
+        leaves
+            .get(tree["tabId"].as_str().unwrap_or_default())
+            .copied()
     } else {
-        preserve_layout(&mut tree["first"], &prior["first"], root);
-        preserve_layout(&mut tree["second"], &prior["second"], root);
+        preserve_layout(&mut tree["first"], &prior["first"], leaves, pane_ids);
+        preserve_layout(&mut tree["second"], &prior["second"], leaves, pane_ids);
         (prior["kind"] == "split").then_some(prior)
     };
     if let Some(fields) = old.and_then(Value::as_object) {
@@ -369,6 +402,18 @@ fn preserve_layout(tree: &mut Value, prior: &Value, root: &Value) {
             {
                 tree[k] = v.clone();
             }
+        }
+    }
+    // Different groups may use the same paneId. After a merge, focusedPaneId
+    // must still identify exactly one leaf within this group.
+    if tree["kind"] == "leaf" {
+        let id = tree["paneId"].as_str().unwrap_or_default();
+        if id.is_empty() || !pane_ids.insert(id.to_owned()) {
+            let mut fallback = format!("pane-{}", tree["tabId"].as_str().unwrap_or_default());
+            while !pane_ids.insert(fallback.clone()) {
+                fallback.push('-');
+            }
+            tree["paneId"] = Value::String(fallback);
         }
     }
 }

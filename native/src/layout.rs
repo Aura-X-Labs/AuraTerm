@@ -154,6 +154,23 @@ impl Tree {
             _ => {}
         }
     }
+    /// Pick the leaf next to the removed pane in its own split, in layout order.
+    pub(crate) fn sibling(&self, id: usize) -> Option<usize> {
+        let Self::Split { a, b, .. } = self else {
+            return None;
+        };
+        match (a.as_ref(), b.as_ref()) {
+            (Self::Leaf(i), other) if *i == id => Some(other.boundary_leaf(false)),
+            (other, Self::Leaf(i)) if *i == id => Some(other.boundary_leaf(true)),
+            _ => a.sibling(id).or_else(|| b.sibling(id)),
+        }
+    }
+    fn boundary_leaf(&self, last: bool) -> usize {
+        match self {
+            Self::Leaf(i) => *i,
+            Self::Split { a, b, .. } => (if last { b } else { a }).boundary_leaf(last),
+        }
+    }
     pub fn remove(self, id: usize) -> Option<Tree> {
         match self {
             Self::Leaf(i) if i == id => None,
