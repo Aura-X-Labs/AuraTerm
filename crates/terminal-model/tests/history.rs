@@ -60,3 +60,32 @@ fn repeated_search_in_a_single_row_wraps_back_to_the_only_hit() {
     assert_eq!(model.find("中", Some(hit), false), Some(hit));
     assert_eq!(model.find("中", Some(hit), true), Some(hit));
 }
+#[test]
+fn chunked_scan_never_scrolls_before_commit_or_reveals_a_stale_hit() {
+    use std::task::Poll;
+    let mut model = auraterm_terminal_model::TerminalModel::new(120, 3);
+    for _ in 0..180 {
+        model.feed(b"skip\r\n");
+    }
+    model.feed("target中\r\n".as_bytes());
+    for _ in 0..120 {
+        model.feed(b"next\r\n");
+    }
+    let original = model.snapshot();
+    let mut query = model.search("target中", None, false);
+    assert!(model.scan(&mut query).is_pending());
+    let found = loop {
+        if let Poll::Ready(hit) = model.scan(&mut query) {
+            break hit;
+        }
+    };
+    assert_eq!(found.unwrap().end, 7);
+    assert_eq!(model.snapshot(), original);
+    model.feed(b"new");
+    assert!(!model.current(&query));
+    assert!(model.reveal(&query, found).is_none());
+    assert_eq!(model.snapshot().lines[2][0].text, "n");
+    let mut query = model.search("missing", None, true);
+    model.resize(50, 3);
+    assert_eq!(model.scan(&mut query), Poll::Ready(None));
+}

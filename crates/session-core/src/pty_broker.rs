@@ -536,7 +536,7 @@ fn forward_pty_output(mut reader: impl Read, sender: mpsc::SyncSender<TerminalEv
             Ok(0) => break "PTY closed",
             Ok(size) => {
                 if sender
-                    .send(TerminalEvent::Output(buffer[..size].to_vec()))
+                    .send(TerminalEvent::Output(buffer[..size].to_vec().into()))
                     .is_err()
                 {
                     return;
@@ -780,7 +780,7 @@ impl ScriptedTerminalAdapter {
     pub fn emit_output(&self, session_id: &str, bytes: &[u8]) {
         let sender = self.state.lock().unwrap().senders.get(session_id).cloned();
         if let Some(sender) = sender {
-            let _ = sender.send(TerminalEvent::Output(bytes.to_vec()));
+            let _ = sender.send(TerminalEvent::Output(bytes.to_vec().into()));
         }
     }
 
@@ -952,7 +952,7 @@ mod tests {
         forward_pty_output(OnceInterrupted(true).chain(&b"after"[..]), tx);
         assert_eq!(
             rx.try_recv().unwrap(),
-            TerminalEvent::Output(b"after".to_vec())
+            TerminalEvent::Output(b"after".to_vec().into())
         );
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -972,7 +972,7 @@ mod tests {
         adapter.emit_output("s1", &chunk);
         assert_eq!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            TerminalEvent::Output(chunk)
+            TerminalEvent::Output(chunk.into())
         );
     }
 
@@ -1206,7 +1206,7 @@ mod tests {
         let (resume, paused) = mpsc::channel();
         let timeout = Duration::from_secs(5);
         hub.subscribe("slow", move |event| {
-            if matches!(event, TerminalEvent::Output(bytes) if bytes == &[0]) {
+            if matches!(event, TerminalEvent::Output(bytes) if bytes.as_ref() == [0]) {
                 started.send(()).unwrap();
                 paused.recv_timeout(timeout).unwrap();
             }
@@ -1218,7 +1218,7 @@ mod tests {
         waiting.recv_timeout(timeout).unwrap();
         for n in 1..=OUTPUT_QUEUE_CAPACITY {
             sender
-                .try_send(TerminalEvent::Output(vec![n as u8]))
+                .try_send(TerminalEvent::Output(vec![n as u8].into()))
                 .unwrap();
         }
         let exit = TerminalEvent::Exit("done".into());
@@ -1233,14 +1233,14 @@ mod tests {
         adapter.emit_output("slow", b"fresh session");
         assert_eq!(
             fresh.recv_timeout(timeout).unwrap(),
-            TerminalEvent::Output(b"fresh session".to_vec())
+            TerminalEvent::Output(b"fresh session".to_vec().into())
         );
         resume.send(()).unwrap();
         sender.send(exit.clone()).unwrap();
         for n in 0..=OUTPUT_QUEUE_CAPACITY {
             assert_eq!(
                 events.recv_timeout(timeout).unwrap(),
-                TerminalEvent::Output(vec![n as u8])
+                TerminalEvent::Output(vec![n as u8].into())
             );
         }
         assert_eq!(events.recv_timeout(timeout).unwrap(), exit);
@@ -1283,7 +1283,7 @@ mod tests {
         adapter.emit_output("s1", b"new prompt");
         assert_eq!(
             new_events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            TerminalEvent::Output(b"new prompt".to_vec())
+            TerminalEvent::Output(b"new prompt".to_vec().into())
         );
     }
 

@@ -206,7 +206,11 @@ fn pump(
                     return Err("RFC 2217 / BINARY negotiation failed".into());
                 }
                 let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-                if n > 0 && out.send(TerminalEvent::Output(buf[..n].to_vec())).is_err() {
+                if n > 0
+                    && out
+                        .send(TerminalEvent::Output(buf[..n].to_vec().into()))
+                        .is_err()
+                {
                     return Ok(());
                 }
             }
@@ -250,7 +254,10 @@ fn pump(
             match reader.read(&mut buf) {
                 Ok(0) => continue,
                 Ok(n) => {
-                    if out.send(TerminalEvent::Output(buf[..n].to_vec())).is_err() {
+                    if out
+                        .send(TerminalEvent::Output(buf[..n].to_vec().into()))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -288,7 +295,7 @@ fn pump(
                         .write_all(&parsed.response)
                         .map_err(|e| e.to_string())?;
                     if !parsed.data.is_empty()
-                        && out.send(TerminalEvent::Output(parsed.data)).is_err()
+                        && out.send(TerminalEvent::Output(parsed.data.into())).is_err()
                     {
                         break;
                     }

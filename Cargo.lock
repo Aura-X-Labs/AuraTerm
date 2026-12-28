@@ -524,12 +524,14 @@ name = "auraterm"
 version = "0.5.1"
 dependencies = [
  "async-channel 2.5.0",
+ "async-io",
  "auraterm-protocols",
  "auraterm-services",
  "auraterm-session-core",
  "auraterm-terminal-model",
  "block2",
  "chrono",
+ "futures-lite 2.6.1",
  "gpui",
  "keyring",
  "objc2",
@@ -609,6 +611,7 @@ dependencies = [
 name = "auraterm-session-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "portable-pty",
 ]
 

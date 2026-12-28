@@ -701,7 +701,12 @@ impl Desktop {
         let epoch = flow.generation();
         let (api, mut data) = match cmd {
             "log" | "unlog" => {
-                let result = flow.log(&id, cmd == "log")?;
+                let result = if cmd == "log" {
+                    flow.log(&id, true)?
+                } else {
+                    flow.stop_recording(&id)?;
+                    "Log stopped".into()
+                };
                 t.append(&format!("{result}\n"));
                 return Ok(());
             }

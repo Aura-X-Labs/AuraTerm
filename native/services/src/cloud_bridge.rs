@@ -89,7 +89,7 @@ const IDLE_PING_INTERVAL_SECS: u64 = 30;
 const IDLE_DOWNGRADE_GRACE_SECS: u64 = 60;
 
 pub(crate) struct RxRing {
-    pub(crate) chunks: VecDeque<(u64, Vec<u8>)>,
+    pub(crate) chunks: VecDeque<(u64, crate::terminal_event_hub::Bytes)>,
     bytes: usize,
     capacity: usize,
     next_seq: u64,
@@ -107,15 +107,14 @@ impl RxRing {
         }
     }
 
-    pub(crate) fn push(&mut self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        for chunk in bytes.chunks(MAX_TX_BYTES) {
+    pub(crate) fn push(&mut self, bytes: impl Into<crate::terminal_event_hub::Bytes>) {
+        let mut bytes = bytes.into();
+        while !bytes.is_empty() {
+            let chunk = bytes.split_to(bytes.len().min(MAX_TX_BYTES));
             let seq = self.next_seq;
             self.next_seq += 1;
             self.bytes += chunk.len();
-            self.chunks.push_back((seq, chunk.to_vec()));
+            self.chunks.push_back((seq, chunk));
             while self.bytes > self.capacity && self.chunks.len() > 1 {
                 if let Some((_, removed)) = self.chunks.pop_front() {
                     self.bytes -= removed.len();

@@ -10,7 +10,7 @@ use auraterm_session_core::{
         CloseReason, InputBudget, InputChunk, LocalTerminalPort, OpenTerminalRequest, PtyBroker,
         PtyLease, TerminalHandle, TerminalSize,
     },
-    terminal_event_hub::{SubscriptionToken, TerminalEvent, TerminalEventHub},
+    terminal_event_hub::{Bytes, SubscriptionToken, TerminalEvent, TerminalEventHub},
 };
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +28,7 @@ use std::{
 
 mod notices;
 mod preferences;
+mod recording;
 mod staging;
 pub use preferences::Highlight;
 pub use staging::Staging;
@@ -58,7 +59,7 @@ impl Router {
                 let sender = self.guests.lock().unwrap().get(id).cloned();
                 if let Some(tx) = sender {
                     let event = if let Some(text) = value["data"].as_str() {
-                        TerminalEvent::Output(text.as_bytes().to_owned())
+                        TerminalEvent::Output(text.as_bytes().to_owned().into())
                     } else {
                         TerminalEvent::Exit(
                             value["message"].as_str().unwrap_or("Ended").to_string(),
@@ -147,20 +148,44 @@ impl Workflows {
             protocol: Mutex::new(None),
             control: Mutex::new(None),
             armed: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             output: Mutex::default(),
         });
-        self.router
-            .streams
-            .lock()
-            .unwrap()
-            .insert(id.into(), stream.clone());
+        let mut streams = self.router.streams.lock().unwrap();
+        // A failed duplicate open must not replace a live recording.
+        if !streams.contains_key(id) || !broker.contains(id) {
+            if let Some(old) = streams.insert(id.into(), stream.clone()) {
+                old.retired.store(true, Ordering::Release);
+            }
+        } else {
+            stream.retired.store(true, Ordering::Release);
+        }
         stream
     }
     pub fn stream(&self, id: &str) -> Result<Arc<Stream>, String> {
         self.router.get(id)
     }
     pub fn end(&self, id: &str) {
-        let s = self.router.streams.lock().unwrap().remove(id);
+        self.end_matching(id, None);
+    }
+    pub(crate) fn end_lease(&self, id: &str, lease: &Arc<PtyLease>) {
+        self.end_matching(id, Some(lease));
+    }
+    fn end_matching(&self, id: &str, lease: Option<&Arc<PtyLease>>) {
+        let s = {
+            let mut streams = self.router.streams.lock().unwrap();
+            if let Some(lease) = lease
+                && !streams
+                    .get(id)
+                    .is_some_and(|s| Arc::ptr_eq(lease, &s.lease))
+            {
+                return;
+            }
+            if let Some(stream) = streams.get(id) {
+                stream.retired.store(true, Ordering::Release);
+            }
+            streams.remove(id)
+        };
         if let Some(s) = s {
             s.grant(None);
             if s.protocol.lock().unwrap().is_some() {
@@ -259,9 +284,11 @@ impl Workflows {
     }
     pub fn log(&self, id: &str, on: bool) -> Result<String, String> {
         let stream = self.stream(id)?;
-        let mut out = stream.output.lock().unwrap();
         if !on {
-            out.file = None;
+            let writer = stream.output.lock().unwrap().file.take();
+            if let Some(writer) = writer {
+                writer.finish()?;
+            }
             return Ok("Log stopped".into());
         }
         let settings = services::settings::get_settings(self.app.clone())?;
@@ -269,7 +296,7 @@ impl Workflows {
             services::util::configured_directory(&settings.log_save_path, &self.root.join("logs"));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut path = dir.join(preferences::filename(
-            &out,
+            &stream.output.lock().unwrap(),
             &settings.log_file_name_template,
         ));
         if path.exists() {
@@ -282,8 +309,23 @@ impl Workflows {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        out.file = Some(options.open(&path).map_err(|e| e.to_string())?);
+        let file = options.open(&path).map_err(|e| e.to_string())?;
+        let router = stream.router.clone();
+        let name = id.to_owned();
+        let writer = recording::Writer::start(file, move |message| {
+            if let Some(router) = router.upgrade() {
+                router.notify("log-error", json!({"id":name,"message":message}));
+            }
+        })?;
+        stream.output.lock().unwrap().file = Some(writer);
         Ok(path.display().to_string())
+    }
+
+    /// Closing the sender lets the writer drain asynchronously. Its error
+    /// callback remains live until flush completes, even after the tab closes.
+    pub fn stop_recording(&self, id: &str) -> Result<(), String> {
+        self.stream(id)?.output.lock().unwrap().file = None;
+        Ok(())
     }
 }
 
@@ -297,6 +339,7 @@ pub struct Stream {
     control: Mutex<Option<Instant>>,
     output: Mutex<Output>,
     armed: AtomicBool,
+    retired: AtomicBool,
 }
 impl Stream {
     fn matches(&self, protocol: SessionProtocol) -> bool {
@@ -327,7 +370,12 @@ impl Stream {
             seconds.map(|n| Instant::now() + Duration::from_secs(n.min(600)))
     }
     pub fn recording(&self) -> bool {
-        self.output.lock().unwrap().file.is_some()
+        self.output
+            .lock()
+            .unwrap()
+            .file
+            .as_ref()
+            .is_some_and(recording::Writer::active)
     }
     pub fn badges(&self) -> String {
         let mut badges = String::new();
@@ -338,7 +386,7 @@ impl Stream {
             badges.push_str(" ZMODEM")
         }
         let out = self.output.lock().unwrap();
-        if out.file.is_some() {
+        if out.file.as_ref().is_some_and(recording::Writer::active) {
             badges.push_str(" REC")
         }
         if out.reply.is_some() {
@@ -411,35 +459,46 @@ impl Stream {
                 .start_send(&self.app, &self.id, name.into(), b)?;
         self.write(&response)
     }
-    pub fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn decode(&self, bytes: Bytes) -> Result<Bytes, String> {
+        if self.retired.load(Ordering::Acquire) && self.armed.load(Ordering::Acquire) {
+            return Err("Session closed".into());
+        }
         if !self.armed.load(Ordering::Acquire) {
-            return Ok(bytes.to_owned());
+            return Ok(bytes);
         }
         let chunk = self
             .app
             .state::<ZmodemState>()
-            .process_incoming(&self.app, &self.id, bytes);
+            .process_incoming(&self.app, &self.id, &bytes);
         self.write(&chunk.response)?;
-        Ok(chunk.terminal)
+        Ok(chunk.terminal.into())
     }
     pub fn observe(&self, bytes: &[u8]) {
+        self.observe_shared(&Bytes::copy_from_slice(bytes));
+    }
+    pub(crate) fn observe_shared(&self, bytes: &Bytes) {
         if bytes.is_empty() {
             return;
         }
         let Some(router) = self.router.upgrade() else {
             return;
         };
-        if self.protocol.lock().unwrap().is_some() {
+        if !self.retired.load(Ordering::Acquire) && self.protocol.lock().unwrap().is_some() {
             router
                 .events
-                .publish(&self.id, &TerminalEvent::Output(bytes.to_vec()));
+                .publish(&self.id, &TerminalEvent::Output(bytes.clone()));
         }
         let mut output = self.output.lock().unwrap();
-        if let Some(file) = &mut output.file
-            && let Err(e) = file.write_all(bytes)
+        if let Some(file) = &output.file
+            && let Err(message) = file.enqueue(bytes)
         {
             output.file = None;
-            router.notify("log-error", json!({"id":self.id,"message":e.to_string()}));
+            router.notify("log-error", json!({"id":self.id,"message":message}));
+        }
+        // Drain the old recording without delivering its tail to a new
+        // session using the same logical id.
+        if self.retired.load(Ordering::Acquire) {
+            return;
         }
         self.run_triggers(&mut output, bytes, &router);
         if let Some(hit) = output.check(bytes) {
@@ -461,7 +520,7 @@ struct Output {
     host: String,
     user: String,
     protocol: String,
-    file: Option<File>,
+    file: Option<recording::Writer>,
     decoder: services::util::Utf8StreamDecoder,
     rule: Option<regex::Regex>,
     tail: String,

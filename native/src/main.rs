@@ -363,6 +363,8 @@ fn main() -> Result<(), String> {
     let success = passed.clone();
     let application = Application::new().with_assets(title_icons::Icons);
     application.run(move |cx: &mut App| {
+        cx.on_app_quit(|_| async { auraterm_native::session::drain_workers() })
+            .detach();
         #[cfg(target_os = "macos")]
         set_dock_icon();
         #[cfg(all(feature = "workflows", target_os = "macos"))]
@@ -458,6 +460,7 @@ fn main() -> Result<(), String> {
         .expect("failed to open GPUI window");
         cx.activate(true);
     });
+    auraterm_native::session::drain_workers();
     if monitor && !passed.load(Ordering::Acquire) {
         return Err("window smoke failed".into());
     }

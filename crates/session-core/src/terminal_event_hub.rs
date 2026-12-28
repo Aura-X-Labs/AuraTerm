@@ -19,11 +19,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub use bytes::Bytes;
+
 /// One event on a terminal session's output path.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalEvent {
     /// Raw bytes read from the transport (pre-Zmodem, pre-UTF-8-decode).
-    Output(Vec<u8>),
+    Output(Bytes),
     /// A recoverable transport interruption (currently SSH auto-reconnect).
     Disconnected(String),
     /// The same logical session resumed after a transport interruption.
@@ -230,8 +232,15 @@ mod tests {
         hub.subscribe("s1", collect_into(seen_b.clone()));
 
         // Raw bytes must pass through unmodified, including invalid UTF-8.
-        let raw = vec![b'h', b'i', 0xFF, 0xFE];
+        let raw = Bytes::from(vec![b'h', b'i', 0xFF, 0xFE]);
         hub.publish("s1", &TerminalEvent::Output(raw.clone()));
+        for seen in [&seen_a, &seen_b] {
+            let seen = seen.lock().unwrap();
+            let TerminalEvent::Output(bytes) = &seen[0] else {
+                panic!()
+            };
+            assert_eq!(bytes.as_ptr(), raw.as_ptr());
+        }
         hub.publish("s1", &TerminalEvent::Exit("done".into()));
 
         let expect = vec![
@@ -258,8 +267,8 @@ mod tests {
         });
         hub.subscribe("s1", collect_into(old.clone()));
 
-        let first = TerminalEvent::Output(b"old".to_vec());
-        let second = TerminalEvent::Output(b"new".to_vec());
+        let first = TerminalEvent::Output(b"old".to_vec().into());
+        let second = TerminalEvent::Output(b"new".to_vec().into());
         hub.publish_pty("s1", &first, &audience);
         hub.publish("s1", &second);
 
@@ -286,7 +295,7 @@ mod tests {
             weak.upgrade().unwrap().drop_pty("s1", &old);
             assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         });
-        hub.publish("s1", &TerminalEvent::Output(b"new".to_vec()));
+        hub.publish("s1", &TerminalEvent::Output(b"new".to_vec().into()));
     }
 
     #[test]
@@ -295,7 +304,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         hub.subscribe("s1", collect_into(seen.clone()));
 
-        hub.publish("other", &TerminalEvent::Output(b"x".to_vec()));
+        hub.publish("other", &TerminalEvent::Output(b"x".to_vec().into()));
         assert!(seen.lock().unwrap().is_empty());
     }
 
@@ -305,9 +314,9 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let token = hub.subscribe("s1", collect_into(seen.clone()));
 
-        hub.publish("s1", &TerminalEvent::Output(b"1".to_vec()));
+        hub.publish("s1", &TerminalEvent::Output(b"1".to_vec().into()));
         hub.unsubscribe(&token);
-        hub.publish("s1", &TerminalEvent::Output(b"2".to_vec()));
+        hub.publish("s1", &TerminalEvent::Output(b"2".to_vec().into()));
 
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
@@ -320,7 +329,7 @@ mod tests {
         hub.subscribe("s1", collect_into(seen.clone()));
 
         hub.drop_session("s1");
-        hub.publish("s1", &TerminalEvent::Output(b"x".to_vec()));
+        hub.publish("s1", &TerminalEvent::Output(b"x".to_vec().into()));
         assert!(seen.lock().unwrap().is_empty());
     }
 
@@ -332,7 +341,7 @@ mod tests {
         let other_clone = other.clone();
         hub.subscribe("s1", move |_| hub_clone.unsubscribe(&other_clone));
 
-        hub.publish("s1", &TerminalEvent::Output(b"x".to_vec()));
+        hub.publish("s1", &TerminalEvent::Output(b"x".to_vec().into()));
         // s2's subscriber is gone: publishing to it reaches nobody.
         hub.publish("s2", &TerminalEvent::Exit("ignored".into()));
     }

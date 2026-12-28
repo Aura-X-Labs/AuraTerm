@@ -7,13 +7,38 @@ use auraterm_session_core::{
 };
 use auraterm_terminal_model::TerminalModel;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     thread::{self, JoinHandle},
     time::Instant,
 };
 
 const CAPACITY: usize = 32;
 type Packet = (Instant, TerminalEvent);
+
+// Retire leases synchronously, but never wait for a pending open or queued
+// parser tail on the window thread. Threads release their own resources.
+static RETIRED: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+pub(crate) fn retire(worker: JoinHandle<()>) {
+    let mut threads = RETIRED.lock().unwrap();
+    threads.retain(|t| !t.is_finished());
+    threads.push(worker);
+}
+
+/// Called after GPUI drops its windows. A parser may itself retire a log writer.
+pub fn drain_workers() {
+    loop {
+        let batch = std::mem::take(&mut *RETIRED.lock().unwrap());
+        if batch.is_empty() {
+            break;
+        }
+        for handle in batch {
+            if handle.join().is_err() {
+                eprintln!("Terminal worker failed during shutdown");
+            }
+        }
+    }
+}
 
 pub struct Screen {
     pub model: TerminalModel,
@@ -53,6 +78,7 @@ pub struct Session {
     pub screen: Arc<Mutex<Screen>>,
     queue: Receiver<Packet>,
     first_activity: Receiver<()>,
+    closing: Arc<OnceLock<Instant>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -91,8 +117,9 @@ impl Session {
         let stream =
             crate::workflows::current().map(|flow| flow.register(&id, &broker, lease.clone()));
         let (activity, first_activity) = async_channel::bounded(1);
+        let closing = Arc::new(OnceLock::<Instant>::new());
         let worker = {
-            #[cfg(feature = "workflows")]
+            let closing = closing.clone();
             let lease_id = id.clone();
             let broker = broker.clone();
             let lease = lease.clone();
@@ -117,40 +144,83 @@ impl Session {
                     repaint();
                     let mut activity = Some(activity);
                     let mut detector = auraterm_protocols::zmodem::Detector::default();
-                    while let Ok((at, event)) = rx.recv_blocking() {
+                    let mut deadline = None;
+                    let reply = |bytes: Vec<u8>| {
+                        // Always drain the queued tail even if a natural exit
+                        // has already retired the transport.
+                        if !bytes.is_empty()
+                            && let Err(error) = lease.write(&broker, &bytes)
+                        {
+                            screen.lock().unwrap().input_error = Some(error);
+                        }
+                    };
+                    loop {
+                        // Idle parsers block indefinitely. Arm a one-shot timer only
+                        // while the VT parser buffers a synchronized update.
+                        let packet = match deadline {
+                            None => Some(rx.recv_blocking()),
+                            Some(at) => futures_lite::future::block_on(futures_lite::future::or(
+                                async {
+                                    async_io::Timer::at(at).await;
+                                    None
+                                },
+                                async { Some(rx.recv().await) },
+                            )),
+                        };
+                        let Some(packet) = packet else {
+                            let mut state = screen.lock().unwrap();
+                            state.model.flush_expired();
+                            deadline = state.model.sync_deadline();
+                            let replies = state.model.take_replies();
+                            drop(state);
+                            reply(replies);
+                            repaint();
+                            continue;
+                        };
+                        let (at, event) = packet.unwrap_or_else(|_| {
+                            (Instant::now(), TerminalEvent::Exit("Closed".into()))
+                        });
                         if matches!(event, TerminalEvent::Output(_) | TerminalEvent::Reconnected)
                             && let Some(signal) = activity.take()
                         {
                             let _ = signal.try_send(());
                         }
-                        let mut state = screen.lock().unwrap();
-                        state.peak = state.peak.max((rx.len() + 1).min(CAPACITY));
-                        state.lag_us = state.lag_us.max(at.elapsed().as_micros());
+                        let queued = (rx.len() + 1).min(CAPACITY);
+                        let lag = at.elapsed().as_micros();
+                        let lock_screen = || {
+                            let mut state = screen.lock().unwrap();
+                            state.peak = state.peak.max(queued);
+                            state.lag_us = state.lag_us.max(lag);
+                            state
+                        };
                         match event {
                             TerminalEvent::Output(data) => {
-                                state.bytes += data.len() as u64;
+                                let size = data.len() as u64;
                                 #[cfg(feature = "workflows")]
                                 let data = if let Some(port) = &stream {
-                                    drop(state);
-                                    let text = port.decode(&data)?;
-                                    state = screen.lock().unwrap();
-                                    text
+                                    port.decode(data)?
                                 } else {
                                     data
                                 };
-                                let (text, transfer) = detector.push(&data);
+                                let (text, transfer) = if detector.passthrough(&data) {
+                                    (data, None)
+                                } else {
+                                    let (text, transfer) = detector.push(&data);
+                                    (text.into(), transfer)
+                                };
                                 #[cfg(feature = "workflows")]
                                 if let Some(port) = &stream {
-                                    drop(state);
-                                    port.observe(&text);
-                                    state = screen.lock().unwrap();
+                                    port.observe_shared(&text);
                                 }
+                                let mut state = lock_screen();
+                                state.bytes += size;
                                 state.model.feed(&text);
+                                deadline = state.model.sync_deadline();
                                 if let Some(previous) = state.checked_lines {
                                     let n = previous + 1;
                                     let expected =
                                         format!("{n:09} AuraTerm 中文 e\u{301} status=ok");
-                                    if data != log_record(n).as_bytes()
+                                    if text != log_record(n).as_bytes()
                                         || state
                                             .model
                                             .preceding_row()
@@ -162,13 +232,7 @@ impl Session {
                                 }
                                 let replies = state.model.take_replies();
                                 drop(state);
-                                if !replies.is_empty()
-                                    && let Err(error) = lease.write(&broker, &replies)
-                                {
-                                    // A natural exit may already have retired the PTY.
-                                    // Always drain its queued tail before reporting exit.
-                                    screen.lock().unwrap().input_error = Some(error);
-                                }
+                                reply(replies);
                                 if transfer.is_some() {
                                     // No file writes or rendering binary data in the prototype.
                                     return Err(
@@ -177,32 +241,50 @@ impl Session {
                                     );
                                 }
                             }
-                            TerminalEvent::Disconnected(msg) => state.status = msg,
+                            TerminalEvent::Disconnected(msg) => lock_screen().status = msg,
                             TerminalEvent::Reconnected => {
+                                let mut state = lock_screen();
                                 state.status.clear();
                                 state.input_error = None;
                             }
                             TerminalEvent::Exit(msg) => {
-                                state.model.feed(&detector.finish());
+                                let tail = detector.finish();
+                                #[cfg(feature = "workflows")]
+                                if !tail.is_empty()
+                                    && let Some(port) = &stream
+                                {
+                                    port.observe(&tail);
+                                }
+                                if !tail.is_empty() {
+                                    lock_screen().model.feed(&tail);
+                                }
                                 return Ok(msg);
                             }
                         }
                         repaint();
                     }
-                    Ok("Closed".into())
                 };
                 let status = run().unwrap_or_else(|error| error);
+                let start = closing.get_or_init(Instant::now);
                 #[cfg(feature = "workflows")]
                 if let Some(flow) = crate::workflows::current() {
-                    flow.end(&lease_id);
+                    flow.end_lease(&lease_id, &lease);
                 }
                 rx.close();
                 if let Some(token) = token {
                     broker.hub().unsubscribe(&token)
                 }
                 let _ = lease.close(&broker);
-                screen.lock().unwrap().status = status;
+                let mut state = screen.lock().unwrap();
+                state.model.finish_stream();
+                state.status = status;
+                let (bytes, peak, lag) = (state.bytes, state.peak, state.lag_us);
+                drop(state);
                 repaint();
+                eprintln!(
+                    "{lease_id} bytes={bytes} queue_peak={peak} max_lag_us={lag} close_us={}",
+                    start.elapsed().as_micros()
+                );
             })
         };
         Self {
@@ -212,6 +294,7 @@ impl Session {
             screen,
             queue,
             first_activity,
+            closing,
             worker: Some(worker),
         }
     }
@@ -223,11 +306,12 @@ impl Session {
     }
 
     pub fn disconnect(&self) {
+        self.closing.get_or_init(Instant::now);
+        self.queue.close();
         #[cfg(feature = "workflows")]
         if let Some(flow) = crate::workflows::current() {
-            flow.end(&self.id);
+            flow.end_lease(&self.id, &self.lease);
         }
-        self.queue.close();
         let _ = self.lease.close(&self.broker);
     }
 
@@ -252,10 +336,14 @@ impl Session {
 
     /// Read the grid at the requested size without releasing the lock between
     /// reflow and the read. On resize failure the previous grid stays visible.
-    pub fn with_resized_screen<R>(&self, size: TerminalSize, read: impl FnOnce(&Screen) -> R) -> R {
+    pub fn with_resized_screen<R>(
+        &self,
+        size: TerminalSize,
+        read: impl FnOnce(&mut Screen) -> R,
+    ) -> R {
         let mut screen = self.screen.lock().unwrap();
         self.resize_locked(&mut screen, size);
-        read(&screen)
+        read(&mut screen)
     }
 
     fn resize_locked(&self, screen: &mut Screen, size: TerminalSize) {
@@ -284,24 +372,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let start = Instant::now();
-        #[cfg(feature = "workflows")]
-        if let Some(flow) = crate::workflows::current() {
-            flow.end(&self.id);
-        }
-        self.queue.close();
-        let _ = self.lease.close(&self.broker);
+        self.disconnect();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            retire(worker);
         }
-        let state = self.screen.lock().unwrap();
-        eprintln!(
-            "{} bytes={} queue_peak={} max_lag_us={} close_us={}",
-            self.id,
-            state.bytes,
-            state.peak,
-            state.lag_us,
-            start.elapsed().as_micros()
-        );
     }
 }

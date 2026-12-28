@@ -1,6 +1,9 @@
 use auraterm_native::session::Session;
 use auraterm_session_core::pty_broker::{OpenTerminalRequest, PtyBroker, TerminalSize};
-use auraterm_terminal_model::{BACKGROUND, MouseAction, Snapshot};
+use auraterm_terminal_model::{
+    BACKGROUND, Cell, CursorShape, CursorStyle, Flags, HistorySearch, Match, MouseAction, Snapshot,
+    Viewport,
+};
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -16,11 +19,11 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-struct Metrics(f32);
+struct Metrics(f32, f32);
 
 impl Metrics {
     fn width(self) -> f32 {
-        (self.0 * 0.6).round()
+        self.1
     }
     fn height(self) -> f32 {
         (self.0 * 1.33).round()
@@ -141,6 +144,10 @@ pub struct Pane {
     pub recipients: Vec<gpui::WeakEntity<Pane>>,
     pub broadcast_error: Option<String>,
     pub hit: Option<auraterm_terminal_model::Match>,
+    pub interaction: u64,
+    search_ready: Option<async_channel::Sender<()>>,
+    blink: Option<gpui::Task<()>>,
+    blink_off: bool,
     background: u32,
     cursor: u32,
     selection_bg: u32,
@@ -190,32 +197,16 @@ impl Pane {
             }
         })
         .detach();
-        cx.spawn(async move |view, cx| {
-            loop {
-                gpui::Timer::after(std::time::Duration::from_millis(100)).await;
-                if view
-                    .update(cx, |pane, cx| {
-                        let mut screen = pane.session.screen.lock().unwrap();
-                        if screen.model.flush_expired() {
-                            let replies = screen.model.take_replies();
-                            drop(screen);
-                            pane.session.send(&replies);
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
             record: serde_json::json!({"id":auraterm_native::profile::unique_id(),"title":"Local","session":{"protocol":"local"}}),
             target: false,
             recipients: vec![],
             broadcast_error: None,
             hit: None,
+            interaction: 0,
+            search_ready: None,
+            blink: None,
+            blink_off: false,
             background: BACKGROUND,
             cursor: 0x89e2ca,
             selection_bg: 0x324f76,
@@ -238,7 +229,7 @@ impl Pane {
             focused_at_draw: false,
             frames: None,
             painted_at: None,
-            metrics: Metrics(15.),
+            metrics: Metrics(15., 9.),
             last_motion: None,
             bounds: Bounds::default(),
             caret: Bounds::default(),
@@ -272,12 +263,17 @@ impl Pane {
             self.configured = true;
         }
         self.language = language;
-        self.metrics = Metrics(font_size);
         self.family = terminal_font(settings["fontFamily"].as_str(), |name| {
             is_monospace(text_system, name)
         })
         .to_owned()
         .into();
+        let id = text_system.resolve_font(&font(self.family.clone()));
+        let advance = text_system
+            .ch_advance(id, px(font_size))
+            .map(f32::from)
+            .unwrap_or(font_size * 0.6);
+        self.metrics = Metrics(font_size, advance.round().max(1.));
         let color = |key: &str| {
             settings["theme"][key]
                 .as_str()
@@ -314,24 +310,42 @@ impl Pane {
         (self.copy_on_select, self.ctrl_copy) = copy_settings(settings);
         self.ctrl_paste = settings["ctrlVPaste"] != false;
         self.middle_paste = settings["middleClickPaste"] != false;
-        self.session.screen.lock().unwrap().model.configure(
+        let style = CursorStyle {
+            shape: match settings["cursorStyle"].as_str() {
+                Some("block") => CursorShape::Block,
+                Some("underline") => CursorShape::Underline,
+                _ => CursorShape::Beam,
+            },
+            blinking: settings["cursorBlink"].as_bool().unwrap_or(false),
+        };
+        self.session.screen.lock().unwrap().model.configure_display(
             settings["scrollback"].as_u64().unwrap_or(10_000) as usize,
             ansi,
             color("foreground").or(light.then_some(0x172333)),
             Some(self.background),
+            style,
+            Some(self.cursor),
         );
         self.selection = None;
         self.hit = None;
     }
 
-    pub fn find(&mut self, query: &str, repeat: bool, reverse: bool) -> bool {
-        self.hit = self.session.screen.lock().unwrap().model.find(
-            query,
-            if repeat { self.hit } else { None },
-            reverse,
-        );
+    // Dismissing Find restores the input bar and can reflow the grid. Wait
+    // for that draw's resize before scanning, including on occluded windows.
+    pub fn after_layout(&mut self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.search_ready = Some(tx);
+        rx
+    }
+
+    pub fn apply_search(&mut self, search: &HistorySearch, hit: Option<Match>) -> Option<bool> {
+        let mut screen = self.session.screen.lock().unwrap();
+        if !screen.model.current(search) {
+            return None;
+        }
+        self.hit = screen.model.reveal(search, hit);
         self.selection = self.hit.map(|m| ((m.start, m.row), (m.end, m.row)));
-        self.hit.is_some()
+        Some(self.hit.is_some())
     }
 
     #[cfg(feature = "workflows")]
@@ -398,6 +412,9 @@ impl Pane {
     }
 
     fn send_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Result<(), String> {
+        self.interaction = self.interaction.wrapping_add(1);
+        self.blink_off = false;
+        self.blink = None;
         self.hit = None;
         self.selection = None;
         self.session.screen.lock().unwrap().model.scroll_to_bottom();
@@ -509,7 +526,7 @@ impl Pane {
     fn draw(
         &mut self,
         bounds: Bounds<Pixels>,
-        snap: &mut Snapshot,
+        grid_state: &mut GridState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -519,9 +536,13 @@ impl Pane {
             // Acknowledge under the screen lock. Later output requests a new
             // frame even if it arrives while this one is still being painted.
             self.pending.begin_draw();
-            state.model.snapshot_into(snap);
+            state.model.update_viewport(&mut grid_state.viewport);
             state.display_status().to_owned()
         });
+        if let Some(ready) = self.search_ready.take() {
+            let _ = ready.try_send(());
+        }
+        let snap = &mut grid_state.viewport.frame;
         window.handle_input(
             &self.focus,
             ElementInputHandler::new(bounds, cx.entity()),
@@ -535,7 +556,8 @@ impl Pane {
         };
         #[cfg(feature = "workflows")]
         if !self.highlights.is_empty() {
-            for cells in &mut snap.lines {
+            for &row in &grid_state.viewport.dirty {
+                let cells = &mut snap.lines[row];
                 let text = cells.iter().map(|c| c.text.as_str()).collect::<String>();
                 for rule in &self.highlights {
                     let mut matches = rule
@@ -581,7 +603,12 @@ impl Pane {
                         .contains(marker)
                 })
             });
-        painter.paint_grid(snap, self.selection, bounds, window, cx);
+        grid_state.rows.resize_with(snap.lines.len(), Vec::new);
+        let budget = 512 / snap.lines.len();
+        for &row in &grid_state.viewport.dirty {
+            painter.shape_row(&snap.lines[row], &mut grid_state.rows[row], budget, window);
+        }
+        painter.paint_grid(snap, &grid_state.rows, self.selection, bounds, window, cx);
         if let Some(frames) = &mut self.frames {
             frames.push(std::time::Instant::now());
         }
@@ -594,22 +621,45 @@ impl Pane {
                 pane.painted_at = Some(std::time::Instant::now());
             });
         }
-        if self.focused_at_draw {
-            if !self.marked.is_empty() {
-                painter.paint_text(
-                    String::from_utf16_lossy(&self.marked),
-                    (0x101820, Some(0x9de7dc)),
-                    self.caret.origin,
-                    false,
-                    window,
-                    cx,
-                );
-            } else if cursor_visible {
-                window.paint_quad(fill(
-                    Bounds::new(self.caret.origin, size(px(2.), px(self.metrics.height()))),
-                    rgb(self.cursor),
-                ));
-            }
+        let active = self.focused_at_draw && window.is_window_active();
+        let blinking =
+            active && cursor_visible && snap.cursor_style.blinking && self.marked.is_empty();
+        if blinking && self.blink.is_none() {
+            self.blink = Some(cx.spawn(async move |pane, cx| {
+                gpui::Timer::after(std::time::Duration::from_millis(530)).await;
+                let _ = pane.update(cx, |pane, cx| {
+                    pane.blink_off = !pane.blink_off;
+                    pane.blink = None;
+                    cx.notify();
+                });
+            }));
+        } else if !blinking {
+            self.blink = None;
+            self.blink_off = false;
+        }
+        if self.focused_at_draw && !self.marked.is_empty() {
+            painter.paint_text(
+                String::from_utf16_lossy(&self.marked),
+                (0x101820, Some(0x9de7dc)),
+                self.caret.origin,
+                false,
+                window,
+                cx,
+            );
+        } else if cursor_visible && !self.blink_off {
+            let shape = if active {
+                snap.cursor_style.shape
+            } else {
+                CursorShape::HollowBlock
+            };
+            painter.cursor(
+                &snap.lines[cursor.1][cursor.0],
+                shape,
+                snap.cursor_color.unwrap_or(self.cursor),
+                self.caret.origin,
+                window,
+                cx,
+            );
         }
         let status = self.broadcast_error.as_deref().unwrap_or(&status);
         if !status.is_empty() {
@@ -718,6 +768,7 @@ impl Render for Pane {
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
                     let pos = this.cell(e.position);
+                    this.interaction = this.interaction.wrapping_add(1);
                     this.selection = if this.mouse(MouseAction::Press, pos, e.modifiers, 1) {
                         None
                     } else {
@@ -770,6 +821,7 @@ impl Render for Pane {
                     e.delta.pixel_delta(px(this.metrics.height())).y / px(this.metrics.height());
                 let lines = this.scroll.trunc() as i32;
                 if lines != 0 {
+                    this.interaction = this.interaction.wrapping_add(1);
                     this.scroll -= lines as f32;
                     this.selection = None;
                     let action = if lines > 0 {
@@ -796,7 +848,7 @@ impl Render for Pane {
                         // GPUI releases element state when its tab stops painting.
                         let id = ("terminal-grid", view.entity_id()).into();
                         window.with_global_id(id, |id, window| {
-                            window.with_element_state(id, |frame: Option<Snapshot>, window| {
+                            window.with_element_state(id, |frame: Option<GridState>, window| {
                                 let mut frame = frame.unwrap_or_default();
                                 view.update(cx, |pane, cx| {
                                     pane.draw(bounds, &mut frame, window, cx)
@@ -809,6 +861,19 @@ impl Render for Pane {
                 .size_full(),
             )
     }
+}
+
+#[derive(Default)]
+struct GridState {
+    viewport: Viewport,
+    rows: Vec<Vec<(usize, GlyphRun)>>,
+}
+
+// A GPUI ShapedLine contains 32 inline decoration slots. Retain at most
+// 512 per visible pane even on CJK grids or alternating per-cell colors.
+enum GlyphRun {
+    Shaped(Box<gpui::ShapedLine>),
+    Text(gpui::SharedString),
 }
 
 #[derive(Clone, Copy)]
@@ -829,6 +894,7 @@ impl Painter<'_> {
     fn paint_grid(
         self,
         snap: &Snapshot,
+        rows: &[Vec<(usize, GlyphRun)>],
         selection: Option<(Position, Position)>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
@@ -862,31 +928,222 @@ impl Painter<'_> {
                     ));
                 }
             }
-            // Batch ASCII runs. Shape wide and combining cells separately, keeping
-            // their following glyphs anchored to the terminal's column positions.
-            col = 0;
+            for (start, run) in &rows[row] {
+                let temporary;
+                let line = match run {
+                    GlyphRun::Shaped(line) => line.as_ref(),
+                    GlyphRun::Text(text) => {
+                        let cell = &cells[*start];
+                        temporary =
+                            self.shape(text.clone(), cell.fg, cell.flags, text.is_ascii(), window);
+                        &temporary
+                    }
+                };
+                let _ = line.paint(pos(*start), px(self.height()), window, cx);
+            }
+            // Decorations include styled spaces and wide character spacers.
+            let mut col = 0;
             while col < cells.len() {
                 let cell = &cells[col];
                 let start = col;
                 col += 1;
-                if cell.text.is_empty() || cell.text == " " {
+                let style = cell.flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+                if style.is_empty() || cell.flags.contains(Flags::HIDDEN) {
                     continue;
                 }
-                let mut text = cell.text.clone();
-                let ascii = text.len() == 1;
-                while ascii
-                    && self.batch
-                    && col < cells.len()
+                while col < cells.len()
+                    && cells[col].flags == cell.flags
                     && cells[col].fg == cell.fg
-                    && cells[col].text.len() == 1
+                    && cells[col].underline_color == cell.underline_color
                 {
-                    text.push_str(&cells[col].text);
                     col += 1;
                 }
-                text.truncate(text.trim_end().len());
-                self.paint_text(text, (cell.fg, None), pos(start), ascii, window, cx);
+                self.decorate(
+                    cell,
+                    pos(start),
+                    self.width() * (col - start) as f32,
+                    window,
+                );
             }
         }
+    }
+
+    fn decorate(self, cell: &Cell, pos: Point<Pixels>, width: f32, window: &mut Window) {
+        let flags = cell.flags;
+        let height = self.height();
+        let color = cell.underline_color.unwrap_or(cell.fg);
+        let mut stroke = |offset: f32, y: f32, length: f32, fg| {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(pos.x + px(offset), pos.y + px(y)),
+                    size(px(length), px(1.)),
+                ),
+                rgb(fg),
+            ));
+        };
+        if flags.contains(Flags::STRIKEOUT) {
+            stroke(0., (height * 0.55).round(), width, cell.fg);
+        }
+        if flags.contains(Flags::UNDERCURL) {
+            window.paint_underline(
+                point(pos.x, pos.y + px(height - 4.)),
+                px(width),
+                &gpui::UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(rgb(color).into()),
+                    wavy: true,
+                },
+            );
+        } else if flags.intersects(Flags::DASHED_UNDERLINE | Flags::DOTTED_UNDERLINE) {
+            let dash: f32 = if flags.contains(Flags::DOTTED_UNDERLINE) {
+                1.
+            } else {
+                4.
+            };
+            let mut x = 0.;
+            while x < width {
+                stroke(x, height - 2., dash.min(width - x), color);
+                x += dash + 2.;
+            }
+        } else if flags.intersects(Flags::ALL_UNDERLINES) {
+            stroke(0., height - 2., width, color);
+            if flags.contains(Flags::DOUBLE_UNDERLINE) {
+                stroke(0., height - 4., width, color);
+            }
+        }
+    }
+
+    fn cursor(
+        self,
+        cell: &Cell,
+        shape: CursorShape,
+        color: u32,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let w = self.width()
+            * if cell.flags.contains(Flags::WIDE_CHAR) {
+                2.
+            } else {
+                1.
+            };
+        let h = self.height();
+        let mut rect = |x, y, w, h| {
+            window.paint_quad(fill(
+                Bounds::new(point(pos.x + px(x), pos.y + px(y)), size(px(w), px(h))),
+                rgb(color),
+            ))
+        };
+        match shape {
+            CursorShape::Beam => rect(0., 0., 2., h),
+            CursorShape::Underline => rect(0., h - 2., w, 2.),
+            CursorShape::HollowBlock => {
+                rect(0., 0., w, 1.);
+                rect(0., h - 1., w, 1.);
+                rect(0., 0., 1., h);
+                rect(w - 1., 0., 1., h);
+            }
+            CursorShape::Block => {
+                rect(0., 0., w, h);
+                if !cell.text.trim().is_empty() {
+                    let fg = if cell.bg == color {
+                        color ^ 0xffffff
+                    } else {
+                        cell.bg
+                    };
+                    let line = self.shape(
+                        cell.text.clone().into(),
+                        fg,
+                        cell.flags,
+                        cell.text.len() == 1,
+                        window,
+                    );
+                    let _ = line.paint(pos, px(h), window, cx);
+                }
+            }
+            CursorShape::Hidden => {}
+        }
+    }
+
+    fn shape_row(
+        self,
+        cells: &[Cell],
+        runs: &mut Vec<(usize, GlyphRun)>,
+        budget: usize,
+        window: &Window,
+    ) {
+        let mut count = 0;
+        let mut col = 0;
+        let font_flags = Flags::BOLD | Flags::ITALIC;
+        while col < cells.len() {
+            let cell = &cells[col];
+            let start = col;
+            col += 1;
+            if cell.text.is_empty() || cell.text == " " {
+                continue;
+            }
+            let ascii = cell.text.len() == 1;
+            while ascii
+                && self.batch
+                && col < cells.len()
+                && cells[col].fg == cell.fg
+                && cells[col].flags & font_flags == cell.flags & font_flags
+                && cells[col].text.len() == 1
+            {
+                col += 1;
+            }
+            let mut text = String::with_capacity((col - start).max(cell.text.len()));
+            for c in &cells[start..col] {
+                text.push_str(&c.text);
+            }
+            text.truncate(text.trim_end().len());
+            if count < budget {
+                let line = self.shape(text.into(), cell.fg, cell.flags, ascii, window);
+                if let Some((offset, GlyphRun::Shaped(old))) = runs.get_mut(count) {
+                    *offset = start;
+                    **old = line;
+                } else {
+                    runs.truncate(count);
+                    runs.push((start, GlyphRun::Shaped(Box::new(line))));
+                }
+            } else {
+                if count == budget {
+                    runs.truncate(count);
+                }
+                runs.push((start, GlyphRun::Text(text.into())));
+            }
+            count += 1;
+        }
+        runs.truncate(count);
+    }
+
+    fn shape(
+        self,
+        text: gpui::SharedString,
+        fg: u32,
+        flags: Flags,
+        fixed: bool,
+        window: &Window,
+    ) -> gpui::ShapedLine {
+        let mut face = font(self.family.clone());
+        if flags.contains(Flags::BOLD) {
+            face = face.bold();
+        }
+        if flags.contains(Flags::ITALIC) {
+            face = face.italic();
+        }
+        let run = TextRun {
+            len: text.len(),
+            font: face,
+            color: rgb(fg).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(text, px(self.0), &[run], fixed.then(|| px(self.width())))
     }
 
     fn paint_text(
@@ -1061,7 +1318,7 @@ mod tests {
 
     #[test]
     fn viewport_counts_whole_cells_and_clamps_grid_dimensions() {
-        let grid = |w, h| Metrics(15.).grid_size(size(px(w), px(h)));
+        let grid = |w, h| Metrics(15., 9.).grid_size(size(px(w), px(h)));
         assert_eq!(grid(0., 0.), TerminalSize { cols: 2, rows: 1 });
         assert_eq!(grid(728., 499.), TerminalSize { cols: 80, rows: 24 });
         assert_eq!(

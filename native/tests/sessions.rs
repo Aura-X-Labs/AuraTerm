@@ -178,6 +178,52 @@ fn rejected_input_clears_on_retry_without_hiding_disconnects() {
 }
 
 #[test]
+fn closing_detaches_the_lease_even_when_the_parser_is_busy() {
+    let (_, broker) = setup();
+    let (entered, busy) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel::<()>();
+    let pane = Session::start_notifying(broker.clone(), request("busy"), move || {
+        let _ = entered.send(());
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+    });
+    busy.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (finished, closed) = std::sync::mpsc::channel();
+    let closer = thread::spawn(move || {
+        drop(pane);
+        finished.send(()).unwrap();
+    });
+    closed.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!broker.contains("busy"));
+    drop(resume);
+    closer.join().unwrap();
+    auraterm_native::session::drain_workers();
+}
+
+#[test]
+fn idle_parser_expires_only_pending_synchronized_updates() {
+    let (adapter, broker) = setup();
+    let (tx, rx) = async_channel::unbounded();
+    let pane = Session::start(broker, request("sync"), tx);
+    eventually(|| rx.try_recv().is_ok());
+    assert!(pane.screen.lock().unwrap().model.sync_deadline().is_none());
+    adapter.emit_output("sync", b"\x1b[?2026hhello\x1b[6n");
+    eventually(|| !adapter.state.lock().unwrap().writes.is_empty());
+    assert_eq!(
+        adapter.state.lock().unwrap().writes,
+        [("sync".into(), b"\x1b[1;6R".to_vec())]
+    );
+    assert!(pane.screen.lock().unwrap().model.sync_deadline().is_none());
+    eventually(|| rx.len() == 2);
+    adapter.emit_output("sync", b"\x1b[?2026h last");
+    adapter.emit_exit("sync", "done");
+    eventually(|| pane.screen.lock().unwrap().status == "done");
+    assert_eq!(
+        pane.screen.lock().unwrap().model.selection((0, 0), (9, 0)),
+        "hello last"
+    );
+}
+
+#[test]
 fn natural_exit_drains_the_last_bytes_and_partial_signature() {
     let (adapter, broker) = setup();
     let (tx, _) = async_channel::bounded(1);

@@ -14,6 +14,14 @@ pub struct Detector {
 }
 
 impl Detector {
+    /// Ordinary output needs no staging. Preserve candidates at packet boundaries.
+    pub fn passthrough(&self, bytes: &[u8]) -> bool {
+        self.pending.is_empty()
+            && !bytes.ends_with(b"*")
+            && (!bytes.contains(&0x18)
+                || (find_signature(bytes).is_none() && longest_signature_prefix_suffix(bytes) == 0))
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<(Direction, Vec<u8>)>) {
         self.pending.extend_from_slice(bytes);
         if let Some((index, direction)) = find_signature(&self.pending) {
@@ -65,6 +73,26 @@ fn longest_signature_prefix_suffix(bytes: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{find_signature, longest_signature_prefix_suffix, Detector, Direction};
+
+    #[test]
+    fn ordinary_output_bypasses_staging_without_missing_split_headers() {
+        let mut detector = Detector::default();
+        for bytes in [b"normal".as_slice(), b"status * bar", b"hello\x18X"] {
+            assert!(detector.passthrough(bytes));
+        }
+        for cut in 1..=super::RECEIVE_SIGNATURE.len() {
+            let (head, tail) = super::RECEIVE_SIGNATURE.split_at(cut);
+            assert!(!detector.passthrough(head));
+            let (_, transfer) = detector.push(head);
+            if !tail.is_empty() {
+                assert!(!detector.passthrough(tail));
+                assert!(detector.push(tail).1.is_some());
+            } else {
+                assert!(transfer.is_some());
+            }
+            assert!(detector.passthrough(b"plain"));
+        }
+    }
 
     #[test]
     fn detector_preserves_normal_output_and_split_signatures() {

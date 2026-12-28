@@ -18,16 +18,19 @@ async fn pinned_session_resizes_and_echoes_and_rejects_mismatch() {
                 let events = handle.take_events().unwrap();
                 let read = || events.recv_timeout(Duration::from_secs(10)).unwrap();
                 if valid {
-                    assert_eq!(read(), TerminalEvent::Output(b"ready".to_vec()));
+                    assert_eq!(read(), TerminalEvent::Output(b"ready".to_vec().into()));
                     handle
                         .resize(TerminalSize {
                             cols: 100,
                             rows: 30,
                         })
                         .unwrap();
-                    assert_eq!(read(), TerminalEvent::Output(b"100x30".to_vec()));
+                    assert_eq!(read(), TerminalEvent::Output(b"100x30".to_vec().into()));
                     handle.write("你好".as_bytes()).unwrap();
-                    assert_eq!(read(), TerminalEvent::Output("你好".as_bytes().to_vec()));
+                    assert_eq!(
+                        read(),
+                        TerminalEvent::Output("你好".as_bytes().to_vec().into())
+                    );
                     handle.close(CloseReason::LocalRequest).unwrap();
                     assert!(matches!(read(), TerminalEvent::Exit(_)));
                 } else {
@@ -294,7 +297,7 @@ async fn password_then_two_challenges_through_two_jump_hosts() {
     }
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     h.close(CloseReason::LocalRequest).unwrap();
 }
@@ -313,7 +316,7 @@ async fn connection_loss_reauthenticates_without_replaying_offline_input() {
         .unwrap();
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     sockets
         .recv()
@@ -327,7 +330,7 @@ async fn connection_loss_reauthenticates_without_replaying_offline_input() {
     assert_eq!(event(&events).await, TerminalEvent::Reconnected);
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     assert!(
         h.write(&vec![
@@ -338,7 +341,10 @@ async fn connection_loss_reauthenticates_without_replaying_offline_input() {
         .contains("8 MiB")
     );
     h.write(b"ok").unwrap();
-    assert_eq!(event(&events).await, TerminalEvent::Output(b"ok".to_vec()));
+    assert_eq!(
+        event(&events).await,
+        TerminalEvent::Output(b"ok".to_vec().into())
+    );
     h.close(CloseReason::LocalRequest).unwrap();
 }
 #[tokio::test]
@@ -416,7 +422,7 @@ async fn encrypted_key_then_additional_password() {
     prompt.reply.send(" demo password ".into()).unwrap();
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     h.close(CloseReason::LocalRequest).unwrap();
 }
@@ -445,7 +451,7 @@ async fn reconnect_reprompts_for_mfa_and_manual_close_interrupts_backoff() {
         }
         assert_eq!(
             event(&events).await,
-            TerminalEvent::Output(b"connected".to_vec())
+            TerminalEvent::Output(b"connected".to_vec().into())
         );
         sockets
             .recv()
@@ -504,7 +510,7 @@ async fn dialog_probe_and_login_keep_hop_credentials_scoped() {
     prompt.reply.send(" demo password ".into()).unwrap();
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     h.close(CloseReason::LocalRequest).unwrap();
 }
@@ -550,7 +556,7 @@ async fn remember_only_accepted_password_and_reopen_without_prompt() {
         if ok {
             assert_eq!(
                 event(&events).await,
-                TerminalEvent::Output(b"connected".to_vec())
+                TerminalEvent::Output(b"connected".to_vec().into())
             );
         } else {
             assert!(matches!(event(&events).await, TerminalEvent::Exit(_)));
@@ -561,7 +567,7 @@ async fn remember_only_accepted_password_and_reopen_without_prompt() {
     let (mut h, events, rx) = start();
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     assert!(rx.is_empty());
     h.close(CloseReason::LocalRequest).unwrap();
@@ -584,13 +590,13 @@ async fn remember_only_accepted_password_and_reopen_without_prompt() {
     prompt.reply.send(" demo password ".into()).unwrap();
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     h.close(CloseReason::LocalRequest).unwrap();
     let (mut h, events, rx) = start();
     assert_eq!(
         event(&events).await,
-        TerminalEvent::Output(b"connected".to_vec())
+        TerminalEvent::Output(b"connected".to_vec().into())
     );
     assert!(rx.is_empty());
     h.close(CloseReason::LocalRequest).unwrap();

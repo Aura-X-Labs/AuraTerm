@@ -26,8 +26,16 @@ fn matches_xterm_6_at_every_byte_boundary() {
         // well as an unsplit stream and every possible first split offset.
         for chunk_size in 1..=input.len() {
             let mut model = TerminalModel::new(case.cols, case.rows);
+            let mut viewport = auraterm_terminal_model::Viewport::default();
             for chunk in input.chunks(chunk_size) {
                 model.feed(chunk);
+                model.update_viewport(&mut viewport);
+                assert_eq!(
+                    viewport.frame,
+                    model.snapshot(),
+                    "incremental {}",
+                    case.name
+                );
             }
             model.scroll(case.scroll);
             let snapshot = model.snapshot();

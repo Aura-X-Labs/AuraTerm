@@ -7,10 +7,12 @@ use std::time::Instant;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::{Cell as GridCell, Flags, LineLength};
+pub use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell as GridCell, LineLength};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{point_to_viewport, viewport_to_point, Config, Osc52, TermMode};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
+pub use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use alacritty_terminal::Term;
 
 /// Colors are packed 0xRRGGBB, using the stable client's DEFAULT_THEME.
@@ -27,6 +29,8 @@ pub struct Cell {
     pub text: String,
     pub fg: u32,
     pub bg: u32,
+    pub flags: Flags,
+    pub underline_color: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,6 +38,17 @@ pub struct Snapshot {
     pub lines: Vec<Vec<Cell>>,
     /// Zero-based column and row in the visible grid.
     pub cursor: Option<(usize, usize)>,
+    pub cursor_style: CursorStyle,
+    pub cursor_color: Option<u32>,
+}
+
+/// A single viewport consumes damage. Switching buffers forces a complete
+/// refresh, including when a hidden tab recreates its element state.
+#[derive(Default)]
+pub struct Viewport {
+    pub frame: Snapshot,
+    pub dirty: Vec<usize>,
+    owner: Arc<()>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +107,20 @@ impl Dimensions for Size {
     }
 }
 
+pub struct HistorySearch {
+    revision: u64,
+    needle: String,
+    previous: Option<Match>,
+    reverse: bool,
+    next: i32,
+    row: String,
+    columns: Vec<usize>,
+}
+
 pub struct TerminalModel {
+    viewport: Option<Arc<()>>,
+    revision: u64,
+    changed: bool,
     term: Term<Replies>,
     parser: Processor,
     replies: Replies,
@@ -109,6 +137,9 @@ impl TerminalModel {
         };
         Self {
             term: Term::new(config, &Size(cols, rows), replies.clone()),
+            revision: 0,
+            viewport: None,
+            changed: true,
             palette: Colors::default(),
             parser: Processor::new(),
             replies,
@@ -123,7 +154,21 @@ impl TerminalModel {
         fg: Option<u32>,
         bg: Option<u32>,
     ) {
+        self.configure_display(history, ansi, fg, bg, CursorStyle::default(), None);
+    }
+
+    pub fn configure_display(
+        &mut self,
+        history: usize,
+        ansi: [Option<u32>; 16],
+        fg: Option<u32>,
+        bg: Option<u32>,
+        cursor: CursorStyle,
+        cursor_color: Option<u32>,
+    ) {
+        self.invalidate();
         self.term.set_options(Config {
+            default_cursor_style: cursor,
             scrolling_history: history.min(100_000),
             osc52: Osc52::Disabled,
             ..Config::default()
@@ -138,14 +183,32 @@ impl TerminalModel {
         }
         self.palette[NamedColor::Foreground] = fg.map(rgb);
         self.palette[NamedColor::Background] = bg.map(rgb);
+        self.palette[NamedColor::Cursor] = cursor_color.map(rgb);
+    }
+
+    fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.changed = true;
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.invalidate();
         self.flush_expired();
         self.parser.advance(&mut self.term, bytes);
     }
 
-    /// Poll during idle periods to flush an unterminated synchronized update.
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    pub fn finish_stream(&mut self) {
+        if self.sync_deadline().is_some() {
+            self.invalidate();
+            self.parser.stop_sync(&mut self.term);
+        }
+    }
+
+    /// Flush an unterminated synchronized update at its deadline.
     /// A true result means the caller should drain replies and schedule a draw.
     pub fn flush_expired(&mut self) -> bool {
         if self
@@ -154,6 +217,7 @@ impl TerminalModel {
             .sync_timeout()
             .is_some_and(|t| t <= Instant::now())
         {
+            self.invalidate();
             self.parser.stop_sync(&mut self.term);
             true
         } else {
@@ -162,11 +226,13 @@ impl TerminalModel {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.invalidate();
         self.term.resize(Size(cols, rows));
     }
 
     /// Positive deltas move towards older lines. Never moves the PTY cursor.
     pub fn scroll(&mut self, lines: i32) {
+        self.changed = true;
         // The underlying delta is added to the current display offset as i32.
         let history = self.term.history_size() as i32;
         self.term
@@ -174,29 +240,64 @@ impl TerminalModel {
     }
 
     pub fn scroll_to_bottom(&mut self) {
+        self.changed = true;
         self.term.scroll_display(Scroll::Bottom);
     }
 
     /// Search logical cell contents, retaining the physical column occupied
     /// by each UTF-8 byte. Wide spacers are not additional characters.
     pub fn find(&mut self, text: &str, previous: Option<Match>, reverse: bool) -> Option<Match> {
-        if text.is_empty() {
-            return None;
+        let mut search = self.search(text, previous, reverse);
+        loop {
+            match self.scan(&mut search) {
+                std::task::Poll::Pending => continue,
+                std::task::Poll::Ready(hit) => return self.reveal(&search, hit),
+            }
         }
+    }
+
+    pub fn search(&self, text: &str, previous: Option<Match>, reverse: bool) -> HistorySearch {
         let mut needle = String::with_capacity(text.len());
         for c in text.chars() {
             push_search_char(&mut needle, c);
         }
+        HistorySearch {
+            revision: self.revision,
+            needle,
+            previous,
+            reverse,
+            next: 0,
+            row: String::with_capacity(self.term.columns()),
+            columns: Vec::with_capacity(self.term.columns()),
+        }
+    }
+
+    pub fn current(&self, search: &HistorySearch) -> bool {
+        self.revision == search.revision
+    }
+
+    /// Bound each lock acquisition by the grid width. No scrolling occurs
+    /// until the UI accepts this exact request and revision.
+    pub fn scan(&self, search: &mut HistorySearch) -> std::task::Poll<Option<Match>> {
+        use std::task::Poll;
+        if !self.current(search) || search.needle.is_empty() {
+            return Poll::Ready(None);
+        }
+        let previous = search.previous;
+        let reverse = search.reverse;
+        let needle = &search.needle;
+        let row = &mut search.row;
+        let columns = &mut search.columns;
         let oldest = -(self.term.history_size() as i32);
         let newest = self.term.screen_lines() as i32 - 1;
         let first = previous
             .map(|m| m.line.clamp(oldest, newest))
             .unwrap_or(if reverse { newest } else { oldest });
         let span = newest - oldest + 1;
-        let mut row = String::with_capacity(self.term.columns());
-        let mut columns = Vec::with_capacity(self.term.columns());
-        // Only a repeat search skips part of the first row and must revisit it.
-        for step in 0..span + i32::from(previous.is_some()) {
+        let limit = span + i32::from(previous.is_some());
+        let budget = (8192 / self.term.columns()).clamp(1, 128) as i32;
+        let stop = limit.min(search.next + budget);
+        for step in search.next..stop {
             let line =
                 oldest + (first - oldest + if reverse { -step } else { step }).rem_euclid(span);
             let cells = &self.term.grid()[Line(line)];
@@ -212,25 +313,28 @@ impl TerminalModel {
                 if cell.flags.contains(Flags::HIDDEN) {
                     row.push(' ')
                 } else {
-                    push_search_char(&mut row, cell.c);
+                    push_search_char(row, cell.c);
                     if let Some(marks) = cell.zerowidth() {
                         for &c in marks {
-                            push_search_char(&mut row, c);
+                            push_search_char(row, c);
                         }
                     }
                 }
                 columns.resize(row.len(), col);
             }
-            let mut hits = row.trim_end().match_indices(&needle).filter(|(offset, _)| {
-                step != 0
-                    || previous.is_none_or(|m| {
-                        if reverse {
-                            columns[*offset] < m.start
-                        } else {
-                            columns[*offset] > m.start
-                        }
-                    })
-            });
+            let mut hits = row
+                .trim_end()
+                .match_indices(needle.as_str())
+                .filter(|(offset, _)| {
+                    step != 0
+                        || previous.is_none_or(|m| {
+                            if reverse {
+                                columns[*offset] < m.start
+                            } else {
+                                columns[*offset] > m.start
+                            }
+                        })
+                });
             let Some((offset, _)) = (if reverse { hits.last() } else { hits.next() }) else {
                 continue;
             };
@@ -239,17 +343,33 @@ impl TerminalModel {
             if cells[Column(end)].flags.contains(Flags::WIDE_CHAR) {
                 end += 1
             }
-            let old = self.term.grid().display_offset() as i32;
-            let desired = (newest / 2 - line).clamp(0, -oldest);
-            self.term.scroll_display(Scroll::Delta(desired - old));
-            return Some(Match {
+            return Poll::Ready(Some(Match {
                 line,
                 start,
                 end,
-                row: (line + desired) as usize,
-            });
+                row: 0,
+            }));
         }
-        None
+        search.next = stop;
+        if stop == limit {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    }
+
+    pub fn reveal(&mut self, search: &HistorySearch, hit: Option<Match>) -> Option<Match> {
+        if !self.current(search) {
+            return None;
+        }
+        let mut hit = hit?;
+        let newest = self.term.screen_lines() as i32 - 1;
+        let old = self.term.grid().display_offset() as i32;
+        let desired = (newest / 2 - hit.line).clamp(0, self.term.history_size() as i32);
+        self.term.scroll_display(Scroll::Delta(desired - old));
+        self.changed = true;
+        hit.row = (hit.line + desired) as usize;
+        Some(hit)
     }
 
     pub fn application_cursor(&self) -> bool {
@@ -334,7 +454,11 @@ impl TerminalModel {
             let reply = match event {
                 Event::PtyWrite(text) => text,
                 Event::ColorRequest(index, format) => {
-                    let [_, r, g, b] = palette(self.term.colors(), index).to_be_bytes();
+                    let [_, r, g, b] = self.term.colors()[index]
+                        .or(self.palette[index])
+                        .map(packed)
+                        .unwrap_or_else(|| palette(self.term.colors(), index))
+                        .to_be_bytes();
                     format(Rgb { r, g, b })
                 }
                 Event::TextAreaSizeRequest(format) => format(WindowSize {
@@ -405,25 +529,62 @@ impl TerminalModel {
     /// Overwrite the entire visible frame, reusing row and cell allocations.
     /// The caller can style the previous frame without affecting the next one.
     pub fn snapshot_into(&self, frame: &mut Snapshot) {
+        self.render_rows(frame, 0..self.term.screen_lines());
+    }
+
+    pub fn update_viewport(&mut self, viewport: &mut Viewport) {
+        let same = self
+            .viewport
+            .as_ref()
+            .is_some_and(|v| Arc::ptr_eq(v, &viewport.owner));
+        viewport.dirty.clear();
+        if same && !self.changed {
+            return;
+        }
+        let rows = self.term.screen_lines();
+        match self.term.damage() {
+            alacritty_terminal::term::TermDamage::Partial(lines) if same => {
+                viewport.dirty.extend(lines.map(|line| line.line));
+            }
+            _ => viewport.dirty.extend(0..rows),
+        }
+        self.render_rows(&mut viewport.frame, viewport.dirty.iter().copied());
+        self.term.reset_damage();
+        self.changed = false;
+        if !same {
+            self.viewport = Some(viewport.owner.clone());
+        }
+    }
+
+    fn render_rows(&self, frame: &mut Snapshot, dirty: impl Iterator<Item = usize>) {
         let view = self.term.renderable_content();
         let rows = self.term.screen_lines();
         frame.cursor = point_to_viewport(view.display_offset, view.cursor.point)
             .filter(|p| view.cursor.shape != CursorShape::Hidden && p.line < rows)
             .map(|p| (p.column.0, p.line));
+        frame.cursor_style = self.term.cursor_style();
+        frame.cursor_style.shape = view.cursor.shape;
+        frame.cursor_color = view.colors[NamedColor::Cursor]
+            .or(self.palette[NamedColor::Cursor])
+            .map(packed);
         frame.lines.resize_with(rows, Vec::new);
-        for line in &mut frame.lines {
-            line.resize_with(self.term.columns(), || Cell {
-                text: String::new(),
-                fg: FOREGROUND,
-                bg: BACKGROUND,
-            });
-        }
         let mut colors = *view.colors;
         for i in (0..16).chain(256..=257) {
             colors[i] = colors[i].or(self.palette[i]);
         }
-        for (out, cell) in frame.lines.iter_mut().flatten().zip(view.display_iter) {
-            render_into(cell.cell, &colors, out);
+        for row in dirty {
+            let line = &mut frame.lines[row];
+            line.resize_with(self.term.columns(), || Cell {
+                text: String::new(),
+                fg: FOREGROUND,
+                bg: BACKGROUND,
+                flags: Flags::empty(),
+                underline_color: None,
+            });
+            let cells = &self.term.grid()[Line(row as i32 - view.display_offset as i32)];
+            for (col, out) in line.iter_mut().enumerate() {
+                render_into(&cells[Column(col)], &colors, out);
+            }
         }
     }
 }
@@ -445,7 +606,14 @@ fn render_into(cell: &GridCell, colors: &Colors, out: &mut Cell) {
         }
     }
 
+    out.flags = cell.flags;
+    out.underline_color = cell.underline_color().map(|c| resolve(colors, c, false));
     out.fg = resolve(colors, cell.fg, cell.flags.contains(Flags::BOLD));
+    if cell.flags.contains(Flags::DIM) {
+        let [_, r, g, b] = out.fg.to_be_bytes();
+        let dim = |v: u8| (u16::from(v) * 2 / 3) as u8;
+        out.fg = u32::from_be_bytes([0, dim(r), dim(g), dim(b)]);
+    }
     out.bg = resolve(colors, cell.bg, false);
     if cell.flags.contains(Flags::INVERSE) {
         std::mem::swap(&mut out.fg, &mut out.bg);
