@@ -129,13 +129,16 @@ pub(super) async fn create(
             }
         }
     });
-    let client = SshPort {
-        host: "127.0.0.1".into(),
-        port,
-        user: "test".into(),
-        pin,
-        key: Arc::new(key),
-    };
+    let client = SshPort::with_key(
+        Host {
+            host: "127.0.0.1".into(),
+            port,
+            user: "test".into(),
+            host_fingerprint: pin,
+            auth_type: Auth::Key,
+        },
+        Arc::new(key),
+    );
     Ok((client, task))
 }
 

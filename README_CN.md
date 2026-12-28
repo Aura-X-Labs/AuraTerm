@@ -36,10 +36,12 @@ Windows 上安装了 MinGW Make 时使用 `mingw32-make run`。也可以直接�
 
 ## 使用与开发
 
+点击「SSH」可选择密码、私钥或多因素认证，配置多级跳板机和断线自动重连。点击「设置」可选简体中文、英文或跟随系统。详见[连接与迁移说明](native/README.md)。
+
 - [原生终端与快捷键](native/README.md)涵盖本地 PTY、标签、分屏和输入。
 - [工作区与连接](plans/gpui-baseline/p2/README.md)涵盖 SSH、串口、RFC 2217、Telnet、TCP、搜索、广播和书签。用 Ctrl+Shift+S 保存布局和设置。
 - [服务与限制](plans/gpui-baseline/p3/README.md)涵盖文件传输、隧道、日志、AI、同步与协助。同步默认关闭，主动执行的远程操作会访问真实服务。
-- [安装、迁移和回退](plans/gpui-baseline/p4/README.md)使用独立的预览数据目录。只导入脱敏副本。`make release` 将 `STABLE_VERSION` 与更新日志同步到本地网站仓库，不发布原生预览包。
+- [安装、迁移和回退](plans/gpui-baseline/p4/README.md)使用独立的预览数据目录。首次无参数启动会在工作区不存在时自动迁移同一渠道的旧设置、书签和本机主机指纹，跳过密码和私钥。使用 `--profile FILE` 可隔离测试。`make release` 将 `STABLE_VERSION` 与更新日志同步到本地网站仓库，不发布原生预览包。
 
 ## 项目结构
 

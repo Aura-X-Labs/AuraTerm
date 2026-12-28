@@ -4,6 +4,7 @@ use gpui::{
     Point, UTF16Selection, Window, canvas, div, prelude::*, rgb,
 };
 use std::ops::Range;
+use zeroize::{Zeroize, Zeroizing};
 
 pub struct Field {
     pub focus: FocusHandle,
@@ -14,7 +15,20 @@ pub struct Field {
     bounds: Bounds<Pixels>,
 }
 
+impl Drop for Field {
+    fn drop(&mut self) {
+        if self.secret {
+            self.text.zeroize();
+            self.marked.zeroize();
+        }
+    }
+}
 impl Field {
+    pub fn take_text(&mut self) -> String {
+        self.cursor = 0;
+        self.marked.zeroize();
+        std::mem::take(&mut self.text)
+    }
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
         Self {
             secret: false,
@@ -26,11 +40,13 @@ impl Field {
         }
     }
     fn insert(&mut self, input: &str) {
-        let clean: String = input
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(4096)
-            .collect();
+        let clean = Zeroizing::new(
+            input
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(4096)
+                .collect::<String>(),
+        );
         if self.text.len() + clean.len() <= 4096 {
             self.text.insert_str(self.cursor, &clean);
             self.cursor += clean.len();
@@ -61,7 +77,7 @@ impl Field {
             }
             "delete" => self.text.replace_range(self.cursor..next, ""),
             "u" if k.modifiers.control => {
-                self.text.clear();
+                self.text.zeroize();
                 self.cursor = 0
             }
             "v" if k.modifiers.control || k.modifiers.platform => {
@@ -150,7 +166,7 @@ impl EntityInputHandler for Field {
         (!self.marked.is_empty()).then_some(0..self.marked.len())
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked.clear();
+        self.marked.zeroize();
         cx.notify()
     }
     fn replace_text_in_range(

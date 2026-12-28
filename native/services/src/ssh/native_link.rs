@@ -1,47 +1,29 @@
 //! Register the same pinned connection used for the native terminal.
 use super::*;
 
+pub use super::known_hosts::ClientHandler;
+
+/// Keep forwarding state paired with the native connection across terminal,
+/// SFTP and tunnel operations. Authentication is owned by the native transport.
+#[derive(Default)]
 pub struct Link {
-    connection: SharedSshHandle,
     forwards: forwarding::RemoteForwardRegistry,
 }
 
 impl Link {
-    pub async fn connect(
-        host: String,
-        port: u16,
-        user: String,
-        pin: String,
-        key: Arc<russh::keys::PrivateKey>,
-    ) -> Result<Self, String> {
-        let forwards = forwarding::new_remote_forward_registry();
-        let handler =
-            known_hosts::ClientHandler::new(Some(pin), Default::default(), forwards.clone(), false);
-        let mut connection = client::connect(
-            Arc::new(client::Config::default()),
-            (host.as_str(), port),
-            handler,
-        )
-        .await
-        .map_err(|e| format!("SSH handshake or host fingerprint check failed ({e})"))?;
-        if !auth::authenticate_with_decoded_key(&mut connection, user, key)
-            .await?
-            .success()
-        {
-            return Err("SSH public-key authentication failed".into());
-        }
-        Ok(Self {
-            connection: Arc::new(connection),
-            forwards,
-        })
+    pub fn handler(&self, pin: String) -> ClientHandler {
+        ClientHandler::new(Some(pin), Default::default(), self.forwards.clone(), false)
     }
-    pub async fn channel_open_session(&self) -> Result<russh::Channel<client::Msg>, russh::Error> {
-        self.connection.channel_open_session().await
-    }
-    pub async fn attach(&self, app: &ServiceContext, id: &str) {
+
+    pub async fn attach(
+        &self,
+        app: &ServiceContext,
+        id: &str,
+        connection: Arc<client::Handle<ClientHandler>>,
+    ) {
         app.state::<SshState>()
             .upsert_session(id, |s| {
-                s.handle = Some(self.connection.clone());
+                s.handle = Some(connection);
                 s.remote_forwards = Some(self.forwards.clone());
             })
             .await;

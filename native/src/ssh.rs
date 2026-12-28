@@ -1,34 +1,32 @@
-//! Optional single-hop test transport. Never reads the stable app's trust
-//! database. A pinned host key is mandatory before offering the test key.
+//! A pinned route owns its jump connections, interactive prompts and reconnect loop.
+mod login;
 mod loopback;
+pub use login::{Prompt, Question};
 pub use loopback::numbered_echo;
 #[cfg(test)]
 mod tests;
+use crate::transport::route::{Auth, Host, Route};
 use auraterm_protocols::ssh_auth as auth;
+#[cfg(feature = "workflows")]
+use auraterm_services::ssh::native_link::{ClientHandler as Pinned, Link};
 use auraterm_session_core::{
     pty_broker::{
         CloseReason, LocalTerminalPort, OpenTerminalRequest, TerminalHandle, TerminalSize,
     },
     terminal_event_hub::TerminalEvent,
 };
-#[cfg(not(feature = "workflows"))]
-use russh::client;
-use russh::{ChannelMsg, keys::PrivateKey};
+use russh::{ChannelMsg, client, keys::PrivateKey};
 use std::{
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
-use tokio::sync::{mpsc as input, oneshot};
-
-#[derive(Clone)]
-pub struct SshPort {
-    host: String,
-    port: u16,
-    user: String,
-    pin: String,
-    key: Arc<PrivateKey>,
-}
+use tokio::sync::{mpsc as input, oneshot, watch};
+use tokio::time::timeout;
 
 #[cfg(not(feature = "workflows"))]
 struct Pinned(String);
@@ -39,21 +37,49 @@ impl client::Handler for Pinned {
         &mut self,
         key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(auth::check_fingerprint(key, Some(&self.0)).is_some_and(|(_, accepted)| accepted))
+        Ok(auth::check_fingerprint(key, Some(&self.0)).is_some_and(|(_, ok)| ok))
     }
 }
-
-enum Input {
-    Bytes(Vec<u8>),
-    Resize(TerminalSize),
+type Connection = client::Handle<Pinned>;
+const DEADLINE: Duration = Duration::from_secs(20);
+#[derive(Clone)]
+pub struct SshPort {
+    route: Route,
+    key: Option<Arc<PrivateKey>>,
+    prompts: login::Sender,
 }
+
 struct Handle {
-    tx: input::Sender<Input>,
+    tx: input::Sender<(usize, Vec<u8>)>,
+    size: watch::Sender<TerminalSize>,
+    generation: Arc<AtomicUsize>,
     stop: Option<oneshot::Sender<()>>,
     events: Option<mpsc::Receiver<TerminalEvent>>,
 }
+struct Worker {
+    port: SshPort,
+    #[cfg(feature = "workflows")]
+    id: String,
+    connected_at: Option<std::time::Instant>,
+    credentials: Vec<login::Credentials>,
+    commands: input::Receiver<(usize, Vec<u8>)>,
+    size: watch::Receiver<TerminalSize>,
+    generation: Arc<AtomicUsize>,
+    out: mpsc::SyncSender<TerminalEvent>,
+}
 
 impl SshPort {
+    fn with_key(host: Host, key: Arc<PrivateKey>) -> Self {
+        Self {
+            route: Route {
+                target: host,
+                jump_hosts: vec![],
+                auto_reconnect: false,
+            },
+            key: Some(key),
+            prompts: async_channel::bounded(1).0,
+        }
+    }
     pub fn new(
         host: &str,
         port: &str,
@@ -61,55 +87,100 @@ impl SshPort {
         pin: &str,
         key_file: &str,
     ) -> Result<Self, String> {
-        if !pin.starts_with("SHA256:") || pin.len() != 50 {
+        let target = Host {
+            host: host.into(),
+            port: port.parse().map_err(|_| "Expected a numeric SSH port")?,
+            user: user.into(),
+            host_fingerprint: pin.into(),
+            auth_type: Auth::Key,
+        };
+        if !crate::transport::route::valid_pin(pin) {
             return Err("Expected a SHA256 host fingerprint".into());
         }
-        let port = port.parse().map_err(|_| "Expected a numeric SSH port")?;
-        let pem = std::fs::read_to_string(key_file).map_err(|e| e.to_string())?;
-        let key = Arc::new(auth::decode_private_key(&pem, None)?);
-        Ok(Self {
-            host: host.into(),
-            port,
-            user: user.into(),
-            pin: pin.into(),
-            key,
-        })
+        let pem =
+            zeroize::Zeroizing::new(std::fs::read_to_string(key_file).map_err(|e| e.to_string())?);
+        Ok(Self::with_key(
+            target,
+            Arc::new(auth::decode_private_key(&pem, None)?),
+        ))
     }
+    pub fn interactive(route: Route) -> (Self, async_channel::Receiver<Prompt>) {
+        let (prompts, rx) = async_channel::bounded(1);
+        (
+            Self {
+                route,
+                key: None,
+                prompts,
+            },
+            rx,
+        )
+    }
+}
 
-    async fn run(
-        self,
-        size: TerminalSize,
-        _id: &str,
-        mut commands: input::Receiver<Input>,
-        out: &mpsc::SyncSender<TerminalEvent>,
-    ) -> Result<(), String> {
-        let connect = async {
+enum Failure {
+    Network(String),
+    Stop(String),
+}
+fn network(e: impl std::fmt::Display) -> Failure {
+    Failure::Network(e.to_string())
+}
+
+impl Worker {
+    async fn attempt(&mut self, epoch: usize) -> Result<(), Failure> {
+        let mut chain: Vec<Arc<Connection>> = Vec::new();
+        #[cfg(feature = "workflows")]
+        let link = Link::default();
+        for (i, host) in self.port.route.hosts().enumerate() {
+            let pin = host.host_fingerprint.clone();
             #[cfg(feature = "workflows")]
-            let session = auraterm_services::ssh::native_link::Link::connect(
-                self.host, self.port, self.user, self.pin, self.key,
-            )
-            .await?;
-            #[cfg(not(feature = "workflows"))]
-            let session = {
-                let mut session = client::connect(
-                    Arc::new(client::Config::default()),
-                    (self.host.as_str(), self.port),
-                    Pinned(self.pin),
-                )
-                .await
-                .map_err(|e| format!("SSH handshake or host fingerprint check failed ({e})"))?;
-                if !auth::authenticate_with_decoded_key(&mut session, self.user, self.key)
-                    .await?
-                    .success()
-                {
-                    return Err("SSH public-key authentication failed".to_owned());
-                }
-                session
+            let handler = if i == self.port.route.jump_hosts.len() {
+                link.handler(pin)
+            } else {
+                Link::default().handler(pin)
             };
-            let channel = session
-                .channel_open_session()
+            #[cfg(not(feature = "workflows"))]
+            let handler = Pinned(pin);
+            let mut settings = client::Config::default();
+            settings.keepalive_interval = Some(Duration::from_secs(15));
+            settings.keepalive_max = 3;
+            let config = Arc::new(settings);
+            let handshake = async {
+                if let Some(prev) = chain.last() {
+                    let channel = prev
+                        .channel_open_direct_tcpip(
+                            host.host.clone(),
+                            u32::from(host.port),
+                            "127.0.0.1",
+                            0,
+                        )
+                        .await?;
+                    client::connect_stream(config, channel.into_stream(), handler).await
+                } else {
+                    client::connect(config, (host.host.as_str(), host.port), handler).await
+                }
+            };
+            let mut connection = timeout(DEADLINE, handshake)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(network)?
+                .map_err(|e| match e {
+                    russh::Error::UnknownKey => {
+                        Failure::Stop(format!("{}: SSH host fingerprint mismatch", host.label()))
+                    }
+                    _ => network(format!("{}: SSH handshake failed ({e})", host.label())),
+                })?;
+            timeout(
+                Duration::from_secs(360),
+                self.credentials[i].authenticate(&mut connection, host, &self.port.prompts),
+            )
+            .await
+            .map_err(|_| Failure::Stop("SSH authentication timed out".into()))?
+            .map_err(|e| Failure::Stop(format!("{}: {e}", host.label())))?;
+            chain.push(Arc::new(connection));
+        }
+        let session = chain.last().unwrap();
+        let size = *self.size.borrow_and_update();
+        let mut channel = timeout(DEADLINE, async {
+            let channel = session.channel_open_session().await?;
             channel
                 .request_pty(
                     true,
@@ -120,95 +191,187 @@ impl SshPort {
                     0,
                     &[],
                 )
-                .await
-                .map_err(|e| e.to_string())?;
-            channel
-                .request_shell(true)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>((session, channel))
-        };
-        let (_session, mut channel) = tokio::time::timeout(Duration::from_secs(20), connect)
-            .await
-            .map_err(|_| "SSH connection timed out")??;
+                .await?;
+            // Wait for both acknowledgements before accepting input or announcing reconnection.
+            let mut channel = channel;
+            for request in 0..2 {
+                if request == 1 {
+                    channel.request_shell(true).await?;
+                }
+                loop {
+                    match channel.wait().await {
+                        Some(ChannelMsg::Success) => break,
+                        Some(ChannelMsg::Failure) => return Err(russh::Error::RequestDenied),
+                        Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                            let _ = self.out.send(TerminalEvent::Output(data.to_vec()));
+                        }
+                        None | Some(ChannelMsg::Close | ChannelMsg::Eof) => {
+                            return Err(russh::Error::Disconnect);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok::<_, russh::Error>(channel)
+        })
+        .await
+        .map_err(network)?
+        .map_err(|e| match e {
+            russh::Error::RequestDenied => {
+                Failure::Stop("SSH PTY or shell request rejected".into())
+            }
+            _ => network(e),
+        })?;
         #[cfg(feature = "workflows")]
         if let Some(flow) = crate::workflows::current() {
-            _session.attach(&flow.app, _id).await;
+            link.attach(&flow.app, &self.id, session.clone()).await;
         }
+        self.connected_at = Some(std::time::Instant::now());
+        self.generation.store(epoch, Ordering::Release);
+        if epoch > 1 {
+            let _ = self.out.send(TerminalEvent::Reconnected);
+        }
+        let mut exited = false;
         loop {
             tokio::select! {
-                message = channel.wait() => match message {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        if out.send(TerminalEvent::Output(data.to_vec())).is_err() {
-                            break;
-                        }
+                message=channel.wait()=>match message{
+                    Some(ChannelMsg::Data{data}|ChannelMsg::ExtendedData{data,..})=>{
+                        if self.out.send(TerminalEvent::Output(data.to_vec())).is_err(){return Ok(())}
                     }
-                    Some(ChannelMsg::Failure) => return Err("SSH PTY or shell request rejected".into()),
-                    Some(ChannelMsg::Close | ChannelMsg::Eof) | None => break,
-                    _ => {}
+                    Some(ChannelMsg::Failure)=>return Err(Failure::Stop("SSH PTY or shell request rejected".into())),
+                    Some(ChannelMsg::ExitStatus{..}|ChannelMsg::ExitSignal{..})=>exited=true,
+                    Some(ChannelMsg::Eof|ChannelMsg::Close)=>return Ok(()),
+                    None if exited=>return Ok(()),
+                    None=>return Err(network("SSH connection lost")),
+                    _=>{}
                 },
-                command = commands.recv() => match command {
-                    Some(Input::Bytes(bytes)) => channel.data_bytes(bytes).await.map_err(|e| e.to_string())?,
-                    Some(Input::Resize(s)) => channel.window_change(s.cols.into(), s.rows.into(), 0, 0)
-                        .await.map_err(|e| e.to_string())?,
-                    None => break,
+                command=self.commands.recv()=>match command{
+                    Some((n,bytes)) if n==epoch=>channel.data_bytes(bytes).await.map_err(network)?,
+                    Some(_)=>continue,
+                    None=>return Ok(())
+                },
+                resized=self.size.changed()=>{
+                    if resized.is_err(){return Ok(())}
+                    let size=*self.size.borrow_and_update();
+                    channel.window_change(size.cols.into(),size.rows.into(),0,0).await.map_err(network)?;
+                }
+            }
+        }
+    }
+    async fn run(&mut self) -> Result<(), String> {
+        let mut retries = 0;
+        for epoch in 1.. {
+            let result = self.attempt(epoch).await;
+            self.generation.store(0, Ordering::Release);
+            let connected = self.connected_at.take();
+            match result {
+                Ok(()) => return Ok(()),
+                Err(Failure::Stop(e)) => return Err(e),
+                Err(Failure::Network(e)) => {
+                    if connected.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)) {
+                        retries = 0;
+                    }
+                    if !self.port.route.auto_reconnect || retries >= 6 {
+                        return Err(e);
+                    }
+                    #[cfg(feature = "workflows")]
+                    if connected.is_some()
+                        && let Some(flow) = crate::workflows::current()
+                    {
+                        auraterm_services::ssh::native_link::detach(&flow.app, &self.id).await;
+                    }
+                    let seconds = (1u64 << retries).min(30);
+                    retries += 1;
+                    if self
+                        .out
+                        .send(TerminalEvent::Disconnected(format!(
+                            "SSH reconnect {retries}/6 · {seconds}s · {e}"
+                        )))
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_secs(seconds)).await;
                 }
             }
         }
         Ok(())
     }
 }
-
 impl LocalTerminalPort for SshPort {
     fn open(&self, request: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {
-        let (tx, rx) = input::channel(128);
+        self.route.validate()?;
+        if self.route.hosts().any(|h| h.host_fingerprint.is_empty()) {
+            return Err("Missing SSH host fingerprint".into());
+        }
+        let (tx, commands) = input::channel(128);
+        let (size, sizes) = watch::channel(request.size);
         let (stop, cancel) = oneshot::channel();
         let (out, events) = mpsc::sync_channel(32);
-        let port = self.clone();
-        let size = request.size;
-        let id = request.session_id.clone();
+        let generation = Arc::new(AtomicUsize::new(0));
+        let mut credentials = self
+            .route
+            .hosts()
+            .map(|_| login::Credentials::default())
+            .collect::<Vec<_>>();
+        credentials.last_mut().unwrap().key = self.key.clone();
+        let mut worker = Worker {
+            port: self.clone(),
+            #[cfg(feature = "workflows")]
+            id: request.session_id.clone(),
+            connected_at: None,
+            credentials,
+            commands,
+            size: sizes,
+            generation: generation.clone(),
+            out,
+        };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
         thread::spawn(move || {
             let result = runtime.block_on(async {
-                tokio::select! {
-                    _ = cancel => Ok(()),
-                    result = port.run(size, &id,rx, &out) => result,
-                }
+                tokio::select! {biased; _=cancel=>Ok(()),result=worker.run()=>result}
             });
+            worker.generation.store(0, Ordering::Release);
             #[cfg(feature = "workflows")]
             if let Some(flow) = crate::workflows::current() {
-                runtime.block_on(auraterm_services::ssh::native_link::detach(&flow.app, &id));
+                runtime.block_on(auraterm_services::ssh::native_link::detach(
+                    &flow.app, &worker.id,
+                ));
             }
-            let _ = out.send(TerminalEvent::Exit(
+            let _ = worker.out.send(TerminalEvent::Exit(
                 result.err().unwrap_or_else(|| "SSH closed".into()),
             ));
         });
         Ok(Box::new(Handle {
             tx,
+            size,
+            generation,
             stop: Some(stop),
             events: Some(events),
         }))
     }
 }
-
 impl TerminalHandle for Handle {
     fn take_events(&mut self) -> Option<mpsc::Receiver<TerminalEvent>> {
         self.events.take()
     }
     fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        let epoch = self.generation.load(Ordering::Acquire);
+        if epoch == 0 {
+            return Err("SSH is offline".into());
+        }
         self.tx
-            .try_send(Input::Bytes(bytes.to_vec()))
+            .try_send((epoch, bytes.to_vec()))
             .map_err(|e| format!("SSH input rejected ({e})"))
     }
     fn resize(&self, size: TerminalSize) -> Result<(), String> {
-        self.tx
-            .try_send(Input::Resize(size))
-            .map_err(|e| format!("SSH resize rejected ({e})"))
+        self.size.send(size).map_err(|_| "SSH closed".into())
     }
     fn close(&mut self, _: CloseReason) -> Result<(), String> {
+        self.generation.store(0, Ordering::Release);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }

@@ -2096,10 +2096,12 @@ mod tests {
             },
         ];
         let state = open_state(policy, targets);
-        assert_eq!(
-            decide_open(&state, "local_shell", "shell").unwrap().id,
-            "shell"
-        );
+        let opened = decide_open(&state, "local_shell", "shell");
+        if crate::distribution::APP_STORE {
+            assert_eq!(opened, Err("open_kind_disabled"));
+        } else {
+            assert_eq!(opened.unwrap().id, "shell");
+        }
         assert_eq!(
             decide_open(&state, "serial", "bm:s"),
             Err("open_kind_disabled")
@@ -2149,24 +2151,25 @@ mod tests {
     fn open_respects_the_concurrency_cap() {
         crate::runtime().block_on(async {
             let mut policy = enabled_policy(false);
-            policy.allow_open_shell = true;
+            policy.allow_open_bookmark = true;
             policy.max_concurrent_peers = 1;
             let mut harness = harness(policy);
-            harness.state.inner.lock().unwrap().relay.targets = vec![shell_target()];
+            harness.state.inner.lock().unwrap().relay.targets = vec![RelayOpenTarget {
+                kind: "bookmark".into(),
+                id: "bm:b".into(),
+                label: "prod".into(),
+            }];
             // No peers yet: allowed.
             {
                 let guard = harness.state.inner.lock().unwrap();
-                assert!(decide_open(&guard.relay, "local_shell", "shell").is_ok());
+                assert!(decide_open(&guard.relay, "bookmark", "bm:b").is_ok());
             }
             // One peer attaches, filling the cap.
             let cipher = knock(&mut harness).await;
             let _state = next_decrypted(&mut harness, &cipher).await;
             let _snapshot = next_decrypted(&mut harness, &cipher).await;
             let guard = harness.state.inner.lock().unwrap();
-            assert_eq!(
-                decide_open(&guard.relay, "local_shell", "shell"),
-                Err("busy")
-            );
+            assert_eq!(decide_open(&guard.relay, "bookmark", "bm:b"), Err("busy"));
         });
     }
 

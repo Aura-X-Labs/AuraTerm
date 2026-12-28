@@ -68,7 +68,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Enable Zmodem",
                 "arm",
-                "Type ENABLE to allow incoming files in preview downloads for this pane",
+                "Type ENABLE to allow incoming files in Downloads for this pane",
             ),
             Tool(
                 "Zmodem send",
@@ -125,7 +125,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Set key",
                 "apikey",
-                "API key · stored by the preview credential service",
+                "API key · stored by the credential service",
             ),
             Tool("Clear key", "ai_clear_api_key", ""),
             Tool("Test", "ai_test_connection", ""),
@@ -156,7 +156,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Enable console",
                 "enable",
-                "Email|password · enroll this preview device",
+                "Email|password · enroll this device",
             ),
             Tool("Pause console", "auraxlab_account_pause_console", ""),
             Tool("Sign out", "auraxlab_account_logout", ""),
@@ -175,7 +175,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Merge",
                 "sync",
-                "Type SYNC to merge preview bookmarks and display preferences with your account",
+                "Type SYNC to merge workspace bookmarks and display preferences with your account",
             ),
             Tool(
                 "Confirm deletes",
@@ -330,6 +330,7 @@ impl Desktop {
                 if view
                     .update(cx, |d, cx| {
                         for (name, v) in events {
+                            let lang = Language::from_settings(&d.ui.profile.settings);
                             let tools = &mut d.ui.tools;
                             if name == "transfer-ended" {
                                 tools.transfers.retain(|_, id| v != *id);
@@ -373,7 +374,9 @@ impl Desktop {
                                                 d.ui.configure(p, cx)
                                             }
                                         }
-                                        d.ui.tools.append("Copy applied · Save to persist\n");
+                                        d.ui.tools
+                                            .append(lang.tr("Copy applied · Save to persist"));
+                                        d.ui.tools.append("\n");
                                     }
                                     Err(e) => tools.append(&e),
                                 }
@@ -393,6 +396,8 @@ impl Desktop {
                                     || name.starts_with("zmodem:")
                                 {
                                     v.to_string()
+                                } else if v.is_null() {
+                                    lang.tr("Done").to_owned()
                                 } else {
                                     show(v)
                                 };
@@ -494,6 +499,8 @@ impl Desktop {
     ) -> Result<(), String> {
         let flow = current().ok_or("No service runtime")?;
         let Tool(label, cmd, _) = tool;
+        let lang = Language::from_settings(&self.ui.profile.settings);
+        let label = lang.tr(label);
         let delete_email = self.ui.tools.delete_email.take();
         if cmd == "delete-check" {
             let email = text
@@ -715,7 +722,8 @@ impl Desktop {
                     max_tokens: None,
                 };
                 svc::settings::save_settings(app, s)?;
-                t.append("Model configured · set a key for this endpoint\n");
+                t.append(lang.tr("Model configured · set a key for this endpoint"));
+                t.append("\n");
                 return Ok(());
             }
             "apikey" => {
@@ -727,7 +735,7 @@ impl Desktop {
             }
             "context" => {
                 let s = pane.context_text();
-                t.output = format!("Review before sending\n{s}\n");
+                t.output = format!("{}\n{s}\n", lang.tr("Review before sending"));
                 t.excerpt = Some((id, s));
                 return Ok(());
             }
@@ -761,7 +769,7 @@ impl Desktop {
                 } else {
                     "auraxlab_account_login"
                 },
-                json!({"email":arg(0)?,"password":password_field(text,2)?,"device_label":"AuraTerm Native Preview","platform":std::env::consts::OS,"enable_console":false}),
+                json!({"email":arg(0)?,"password":password_field(text,2)?,"device_label":if MAC_SANDBOX { "AuraTerm" } else { "AuraTerm Native Preview" },"platform":std::env::consts::OS,"enable_console":false}),
             ),
             "signup" => (
                 "auraxlab_register",
@@ -962,7 +970,7 @@ impl Desktop {
                     );
                 }
                 if matches!(cmd, "pull" | "sync" | "sync-delete") {
-                    app.invoke("set_sync_config",json!({"input":{"includeSettings":true,"includeKnownHosts":false,"includeCredentials":false,"autoSync":false,"deviceLabel":"Native Preview"}})).await?;
+                    app.invoke("set_sync_config",json!({"input":{"includeSettings":true,"includeKnownHosts":false,"includeCredentials":false,"autoSync":false,"deviceLabel":if MAC_SANDBOX { "AuraTerm" } else { "Native Preview" }}})).await?;
                 }
                 if matches!(cmd, "local" | "dynamic" | "remote")
                     && !svc::ssh::native_link::connected(&app, &id).await
@@ -1077,7 +1085,7 @@ impl Desktop {
                             d.command(Cmd::Run(GROUPS[3].1[5]), w, cx);
                         }
                         4 => {
-                            if !output.contains("Review before sending") || !output.contains("AURA_P3_OK") {
+                            if !output.contains(Language::from_settings(&d.ui.profile.settings).tr("Review before sending")) || !output.contains("AURA_P3_OK") {
                                 return false;
                             }
                             d.command(Cmd::Group(5), w, cx);

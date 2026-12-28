@@ -1,4 +1,5 @@
 mod field;
+mod i18n;
 mod pane;
 mod probe;
 mod workspace_ui;
@@ -227,7 +228,12 @@ fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--version"] {
         println!(
-            "AuraTerm Native Preview {} {} {}",
+            "{} {} {} {}",
+            if auraterm_native::transport::MAC_SANDBOX {
+                "AuraTerm"
+            } else {
+                "AuraTerm Native Preview"
+            },
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH
@@ -280,6 +286,12 @@ fn main() -> Result<(), String> {
         }
         _ if p2 || p3 => (Box::new(SmokePtyAdapter), "Local"),
         _ if smoke => (Box::new(SmokePtyAdapter), "Smoke"),
+        _ if MAC_SANDBOX && (ui.path.is_some() || args.is_empty()) => (
+            Box::new(Endpoint::Inactive(
+                "Choose Connect to open a remote or serial session".into(),
+            )),
+            "Local",
+        ),
         _ if ui.path.is_some() || args.is_empty() => (Box::new(Endpoint::Local), "Local"),
         _ => {
             return Err(concat!(
@@ -337,12 +349,23 @@ fn main() -> Result<(), String> {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("com.auraterm.native.preview".into()),
+                app_id: Some(
+                    if MAC_SANDBOX {
+                        "com.auraxlabs.auraterm"
+                    } else {
+                        "com.auraterm.native.preview"
+                    }
+                    .into(),
+                ),
                 window_min_size: Some(size(px(420.), px(240.))),
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title("AuraTerm · Native Preview");
+                window.set_window_title(if MAC_SANDBOX {
+                    "AuraTerm"
+                } else {
+                    "AuraTerm · Native Preview"
+                });
                 let broker = Arc::new(PtyBroker::new(port, Arc::new(TerminalEventHub::new())));
                 let mut next = 0;
                 let tabs = ui.launch(tabs, &broker, &mut next, cx);
