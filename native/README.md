@@ -1,6 +1,8 @@
 # AuraTerm 原生验证程序
 
-在仓库根目录运行 `make run` 启动 GPUI 原生预览版，包含 SSH 和 P3 工作流。使用 `make run NATIVE_ARGS=--p3-smoke` 运行自动关闭的窗口测试。使用 `make build-native` 构建优化版，使用 `make test-native` 运行原生测试。
+在仓库根目录执行 `cargo run` 启动原生预览版。默认启用 `ui` 和 `workflows`，包括 SSH。使用 `cargo build --release` 构建优化版，`cargo test` 运行工作区测试，`cargo run -- --p3-smoke` 运行自动关闭的窗口测试。
+
+根目录的 `Cargo.toml` 和 `Cargo.lock` 统一管理应用、服务和共享库。构建产物仍在 `native/target`。如需最小界面构建，使用 `cargo run -p auraterm --no-default-features --features ui`。将 `ui` 换成 `ui,ssh` 可额外启用 SSH。
 
 启用 `workflows` 的原生版首次无参数启动时，如果没有原生工作区，会从同一发行渠道的旧目录读取 `settings.json`、`connections.json` 和本机 `ssh_known_hosts.json`，将设置、布局、书签和匹配的主机指纹复制到独立工作区。旧文件保持原样，已有工作区不会被覆盖。迁移的工作区文件排除凭据、自动登录规则、连接后命令、输入历史和临时共享会话，默认关闭云同步。SSH 密码可以在「设置 → 安全」批量迁移，也可在解锁旧凭据时按书签迁移。迁移后的会话需手动重连。源文件损坏时会提示错误，修复后可在保存新工作区前重启重试。
 
@@ -53,7 +55,7 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 当前原生预览版本为 **0.5.1**。主要变化和兼容性限制见[更新日志](../Changelog.md#051)。
 
-在仓库根目录运行 `cargo build --locked --release --features workflows --manifest-path native/Cargo.toml`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--preview-data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](../plans/gpui-baseline/p4/README.md)。
+在仓库根目录运行 `cargo build --locked --release`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--preview-data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](../plans/gpui-baseline/p4/README.md)。
 
 ## P3 原生工作流
 
@@ -74,7 +76,7 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 ## P2 工作区与连接
 
-[操作、复测和已知限制](../plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run --locked --manifest-path native/Cargo.toml --features ssh` 启动完整预览。点击「+」新建会话，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
+[操作、复测和已知限制](../plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run` 启动完整预览。点击「+」新建会话，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
 
 ## 启动和验证
 
@@ -85,13 +87,12 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 GPUI 0.2.2 固定依赖 taffy 0.9.0。为兼容其声明的 grid 0.18 接口，[本地兼容包](compat/grid/src/lib.rs)仅转发 crates.io 上的 grid 1.x，最低版本为 1.0.1。升级到支持 taffy 0.9.2 或更高版本的 GPUI 后，可移除该包和 Cargo 补丁。
 
 ```sh
-cargo run --locked --manifest-path native/Cargo.toml
-cargo run --locked --manifest-path native/Cargo.toml -- --window-smoke
+cargo run
+cargo run -- --window-smoke
 python scripts/gpui-baseline/p0.py --output window.json
-cargo test --locked --manifest-path native/Cargo.toml -p auraterm-protocols
-cargo test --locked --manifest-path native/Cargo.toml --workspace --all-features
-cargo test --locked --manifest-path crates/session-core/Cargo.toml
-cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
+cargo test
+cargo test -p auraterm-protocols
+cargo test --locked --workspace --all-features
 ```
 
 `--window-smoke` 在真实窗口打开四个本地会话。测试进程清空 Shell 继承的环境，指定 Windows 的 `cmd.exe /D` 或 Unix 的 `/bin/sh -i`，避免加载个人启动脚本。它逐一聚焦并通过 GPUI 模拟输入包含中文和分屏编号的 echo 命令。每屏必须在聚焦绘制时读到对应结果，再进入下一帧。窗口内等待上限为 20 秒。
@@ -127,10 +128,10 @@ cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 - 「连接」也接受 `ssh server.example 22 alice password via gateway.example 22 bob key auto`。其中 `password` 和 `key` 是认证方式名称。请勿在命令栏输入密码或私钥内容。
 - 如需保存该路线，连接后点「文件 → 添加书签」，填好名称后点击「保存」。
 
-仅运行默认 Cargo 特性时不启用 SSH。全特性测试通过回环地址和临时密钥验证主机指纹、认证、PTY、改变行列、中文回显和断开，并验证指纹不符时拒绝连接。要手动连接已授权的测试主机，可传入独立测试密钥文件的路径和事先核对过的主机指纹。
+默认构建已启用 SSH。全特性测试通过回环地址和临时密钥验证主机指纹、认证、PTY、改变行列、中文回显和断开，并验证指纹不符时拒绝连接。要手动连接已授权的测试主机，可传入独立测试密钥文件的路径和事先核对过的主机指纹。
 
 ```sh
-cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY_PATH
+cargo run -- --ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY_PATH
 ```
 
 此模式下新标签和分屏均使用同一测试目标，每个会话单独连接。只支持单跳和无需口令的测试私钥。不会自动记录首次信任或覆盖主机指纹。普通窗口的「SSH」按钮支持上述完整流程。

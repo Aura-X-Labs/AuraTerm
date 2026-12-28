@@ -54,10 +54,7 @@ jobs:
           components: clippy, rustfmt
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: |
-            crates/session-core -> target
-            crates/terminal-model -> target
-            native -> target
+          workspaces: . -> native/target
       - name: Install GPUI libraries
         if: runner.os == 'Linux'
         run: |
@@ -71,26 +68,17 @@ jobs:
             Sort-Object FullName -Descending | Select-Object -First 1
           if (!$fxc) { throw 'Windows SDK FXC not found' }
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
-      - name: Test shared sessions and replay
-        shell: bash
+      - name: Check the Rust workspace
         run: |
-          for lib in crates/session-core crates/terminal-model; do
-            cargo fmt --manifest-path "$lib/Cargo.toml" --check
-            cargo test --locked --manifest-path "$lib/Cargo.toml"
-            cargo clippy --locked --manifest-path "$lib/Cargo.toml" --all-targets -- -D warnings
-          done
-          python scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
-          cargo run --locked --manifest-path crates/terminal-model/Cargo.toml --example replay -- fixture.bin
-      - name: Check native application and test adapters
-        working-directory: native
-        run: |
-          cargo fmt --check
+          cargo fmt --all --check
           cargo test --locked --workspace --all-features
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-
-      - name: Build native application
+      - name: Replay the terminal fixture
+        run: |
+          python scripts/gpui-baseline/workload.py logs --lines 12000 --file fixture.bin
+          cargo run --locked -p auraterm-terminal-model --example replay -- fixture.bin
+      - name: Check the default application entry point
         if: >-
           github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        working-directory: native
-        run: cargo build --locked --features workflows
+        run: cargo run --locked -- --version

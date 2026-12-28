@@ -6,6 +6,9 @@ on:
     branches: ['p4/native-preview-*']
     paths:
       - '.github/workflows/gpui-p4.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
       - 'native/**'
       - 'crates/**'
       - 'scripts/native-preview/**'
@@ -43,7 +46,7 @@ jobs:
           components: clippy,rustfmt
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: native -> target
+          workspaces: . -> native/target
       - name: Prepare Linux desktop
         if: runner.os == 'Linux'
         run: |
@@ -69,14 +72,14 @@ jobs:
         run: |
           set -euo pipefail
           python -m unittest discover -s scripts/native-preview -p 'test_*.py'
-          cargo fmt --manifest-path native/Cargo.toml --check
-          cargo test --manifest-path native/Cargo.toml --locked --workspace --all-features
-          cargo clippy --manifest-path native/Cargo.toml --locked --all-targets --all-features -- -D warnings
+          cargo fmt --all --check
+          cargo test --locked --workspace --all-features
+          cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
           cargo build --manifest-path previous/native/Cargo.toml --target-dir native/target --locked --features workflows --release
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           cp "native/target/release/auraterm-native$ext" "previous-preview$ext"
-          cargo build --manifest-path native/Cargo.toml --locked --features workflows --release
+          cargo build --locked --release
       - name: Test internal packages only
         shell: bash
         run: |
@@ -103,7 +106,7 @@ jobs:
       - name: Check the sandbox variant separately from direct downloads
         if: runner.os == 'macOS'
         run: |
-          cargo build --manifest-path native/Cargo.toml --locked --release --features mac-app-store
+          cargo build --locked --release -p auraterm --features mac-app-store
           python scripts/native-preview/sandbox.py
       - name: Preserve verified test packages only
         uses: actions/upload-artifact@v7

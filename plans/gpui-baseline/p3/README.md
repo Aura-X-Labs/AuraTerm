@@ -7,10 +7,10 @@
 在仓库根目录运行，沿用 [P0 构建条件](../README.md)和 [P2 工作区](../p2/README.md)。
 
 ```sh
-cargo run --locked --manifest-path native/Cargo.toml --features workflows -- --profile ./native/target/lab.json
+cargo run -- --profile ./native/target/lab.json
 ```
 
-- `workflows` 包含 SSH。只开默认功能或 `--features ssh` 可保留原验证路径。请在普通预览窗口选择「+ → SSH」创建 SSH 连接。单独的 `--ssh` 参数仍是验证入口。
+- 默认启用 `workflows`，包含 SSH。验证精简版时使用 `-p auraterm --no-default-features --features ui` 或 `-p auraterm --no-default-features --features ui,ssh`。请在普通预览窗口选择「+ → SSH」创建 SSH 连接。单独的 `--ssh` 参数仍是验证入口。
 - 示例工作区写到 `lab.json`，服务写到同目录 `lab.services/`。省略参数时使用预览目录下的 `workspace.json` 和 `workspace.services/`。不要指定稳定版目录。保存工作区和保存服务配置彼此独立。服务设置及密钥会立即写入预览目录，退出时不会自动删除。
 - [进程内服务](../../../native/services/src/lib.rs)和应用现在通过 Cargo 共用[协议库](../../../native/protocols/src/lib.rs)。[命令适配器](../../../native/services/command/src/lib.rs)按签名注入状态，限制可调用命令。[会话路由](../../../native/src/workflows.rs)使用当前窗格租约，SSH 文件和隧道复用已校验指纹的连接。
 - 点击窗口右上角的[工具菜单](../../../native/src/workspace_ui/menu.rs)或按 Ctrl+Shift+M，选择[工具操作](../../../native/src/workspace_ui/tools.rs)。账号、同步、协助和中继在「云端」菜单。macOS 也可使用系统菜单栏的「工具」或「云端」。Ctrl+Shift+P 开关底部结果面板，输入框按 Enter 提交、Esc 放弃、Ctrl+U 清空。按 Ctrl+Shift+K 或 macOS 的 ⌘⇧P 可搜索命令。多字段操作用 Tab 切换输入框，密码单独输入并保留空格。单行最多 4096 字节。传输路径暂不支持竖线。Copy 会复制整个结果区，可能包含邀请码、路径和终端内容，使用后可点 Clear。日志为明文。

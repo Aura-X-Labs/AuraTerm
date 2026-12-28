@@ -1,0 +1,31 @@
+[workspace]
+members = [
+    "native",
+    "native/protocols",
+    "native/services",
+    "native/services/command",
+    "crates/session-core",
+    "crates/terminal-model",
+]
+resolver = "2"
+
+[workspace.dependencies]
+auraterm-protocols = { path = "native/protocols" }
+gpui = "=0.2.2"
+russh = "=0.67.1"
+serialport = { version = "=4.9.0", default-features = false }
+
+[patch.crates-io]
+# GPUI 0.2.2 pins taffy 0.9.0, which requests grid 0.18. Remove this
+# adapter once GPUI accepts taffy 0.9.2 or newer.
+grid = { path = "native/compat/grid" }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

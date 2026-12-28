@@ -20,21 +20,22 @@ Use Rust 1.93 or newer. Windows needs MSVC and the Windows SDK shader compiler. 
 sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig1-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev
 ```
 
+Run from the repository root.
+
 ```sh
-make run
+cargo run
 ```
 
-On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command is `cargo run --locked --manifest-path native/Cargo.toml --features workflows`.
-
-On macOS, Make switches to runtime shader compilation when the Xcode Metal Toolchain is unavailable. For direct Cargo commands in that environment, add `--features gpui/runtime_shaders`.
+The default build includes the UI, SSH and workflows. macOS builds compile Metal shaders at runtime, so the separate Metal Toolchain is optional. Use `cargo run -- --profile native/target/lab.json` for an isolated workspace.
 
 | Command | Purpose |
 | --- | --- |
-| `make run NATIVE_ARGS=--p3-smoke` | Open an isolated test window that exits automatically |
-| `make build` or `make build-native` | Build `native/target/release/auraterm` with an `.exe` suffix on Windows |
-| `make test-native` | Run Rust tests for the app, protocols and services |
-| `make test` | Also run the shared libraries and Python script tests. Requires Python 3 |
-| `make help` | Show all targets |
+| `cargo build` | Build the development binary in `native/target/debug` |
+| `cargo build --release` | Build `native/target/release/auraterm` with an `.exe` suffix on Windows |
+| `cargo test` | Run the Rust workspace tests with default features |
+| `cargo run -- --p3-smoke` | Open an isolated test window that exits automatically |
+| `make test` | Test all Rust features and run the Python script tests |
+| `make help` | List Make targets, including `make run`, `make build` and `make preview-macos` |
 
 ## Using and developing AuraTerm
 

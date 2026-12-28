@@ -20,21 +20,22 @@ AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。当前�
 sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig1-dev libwayland-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev
 ```
 
+在仓库根目录执行以下命令。
+
 ```sh
-make run
+cargo run
 ```
 
-Windows 上安装了 MinGW Make 时使用 `mingw32-make run`。也可以直接执行 `cargo run --locked --manifest-path native/Cargo.toml --features workflows`。
-
-在 macOS 上，如果 Xcode 的 Metal Toolchain 不可用，Make 会自动改为在运行时编译着色器。此时直接使用 Cargo 命令需加上 `--features gpui/runtime_shaders`。
+默认启用界面、SSH 和完整工作流。macOS 在运行时编译 Metal 着色器，无需单独安装 Metal Toolchain。使用 `cargo run -- --profile native/target/lab.json` 可启动隔离工作区。
 
 | 命令 | 用途 |
 | --- | --- |
-| `make run NATIVE_ARGS=--p3-smoke` | 打开隔离测试窗口并自动退出 |
-| `make build` 或 `make build-native` | 生成优化版 `native/target/release/auraterm`，Windows 后缀为 `.exe` |
-| `make test-native` | 运行应用、协议库和服务的 Rust 测试 |
-| `make test` | 额外运行共享库及 Python 脚本测试，需要 Python 3 |
-| `make help` | 查看全部命令 |
+| `cargo build` | 在 `native/target/debug` 生成开发版 |
+| `cargo build --release` | 生成优化版 `native/target/release/auraterm`，Windows 后缀为 `.exe` |
+| `cargo test` | 运行整个 Rust 工作区的默认特性测试 |
+| `cargo run -- --p3-smoke` | 打开隔离测试窗口并自动退出 |
+| `make test` | 运行 Rust 全特性测试和 Python 脚本测试 |
+| `make help` | 查看 Make 命令，包括 `make run`、`make build` 和 `make preview-macos` |
 
 ## 使用与开发
 

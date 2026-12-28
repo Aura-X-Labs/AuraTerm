@@ -18,7 +18,7 @@ OUT = NATIVE / "target/appstore"
 def gpui_override():
     # macOS 12+ uses NSVisualEffectView. Remove the private pre-12 WindowServer
     # fallback and the two undocumented diagonal resize cursor selectors.
-    lock = tomllib.loads((NATIVE / "Cargo.lock").read_text())
+    lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
     gpui, = (p for p in lock["package"] if p["name"] == "gpui")
     name = "gpui-" + gpui["version"]
     cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
@@ -43,7 +43,7 @@ def main():
     subprocess.run(["cargo", "fetch", *manifest, "--target", "aarch64-apple-darwin"], check=True)
     config = "paths = " + json.dumps([str(gpui_override())])
     subprocess.run(["cargo", "build", *manifest, "--config", config, "--release",
-                    "--features", "mac-app-store,gpui/runtime_shaders"],
+                    "--features", "mac-app-store"],
                    env={**os.environ, "CARGO_TARGET_DIR": str(NATIVE / "target")}, check=True)
     binary = NATIVE / "target/release/auraterm"
     if subprocess.check_output(["lipo", "-archs", binary]).strip() != b"arm64":

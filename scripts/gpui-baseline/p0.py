@@ -16,7 +16,6 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "native/Cargo.toml"
 TARGETS = {
     "win32": "x86_64-pc-windows-msvc",
     "darwin": "aarch64-apple-darwin",
@@ -79,7 +78,8 @@ def environment():
 def build():
     # Read Cargo's actual executable path, including configured target directories.
     output = subprocess.check_output(
-        ["cargo", "build", "--locked", "--manifest-path", str(MANIFEST),
+        ["cargo", "build", "--locked", "-p", "auraterm",
+         "--no-default-features", "--features", "ui",
          "--message-format=json-render-diagnostics", "--bin", "auraterm"],
         cwd=ROOT, text=True, encoding="utf-8"
     )
@@ -144,12 +144,12 @@ def main():
     if args.output and args.output.exists():
         parser.error("refusing to overwrite an existing report")
     changes = probe("git", "status", "--porcelain", "--", "native", "crates",
-                    "scripts/gpui-baseline/p0.py")
+                    "Cargo.toml", "Cargo.lock", ".cargo", "scripts/gpui-baseline/p0.py")
     report = {
         "schema": 1, "passed": False, "utc": datetime.now(timezone.utc).isoformat(),
         "commit": probe("git", "rev-parse", "HEAD"),
         "native_dirty": bool(changes) if changes is not None else None,
-        "lock_sha256": hashlib.sha256(MANIFEST.with_suffix(".lock").read_bytes().replace(
+        "lock_sha256": hashlib.sha256((ROOT / "Cargo.lock").read_bytes().replace(
             b"\r\n", b"\n")).hexdigest(),
         "environment": environment(),
     }
