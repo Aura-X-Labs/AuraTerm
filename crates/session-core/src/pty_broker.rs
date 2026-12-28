@@ -501,17 +501,24 @@ impl InputBudget {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(format!("{transport} input exceeds the 8 MiB limit"));
         }
-        self.0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
-                free.checked_sub(bytes.len())
-            })
-            .map_err(|_| {
-                if transport == "PTY" {
+        // Reserve the entire write atomically on both Rust 1.93 and newer toolchains.
+        let mut free = self.0.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = free.checked_sub(bytes.len()) else {
+                return Err(if transport == "PTY" {
                     INPUT_FULL.to_owned()
                 } else {
                     format!("{transport} input queue full. Retry later.")
-                }
-            })?;
+                });
+            };
+            match self
+                .0
+                .compare_exchange_weak(free, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => free = actual,
+            }
+        }
         Ok(InputChunk {
             reservation: InputReservation {
                 len: bytes.len(),
