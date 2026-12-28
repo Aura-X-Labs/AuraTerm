@@ -404,9 +404,10 @@ fn main() -> Result<(), String> {
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
             WindowOptions {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(windows, target_os = "macos"))]
                 titlebar: Some(gpui::TitlebarOptions {
                     appears_transparent: true,
+                    #[cfg(target_os = "macos")]
                     traffic_light_position: Some(gpui::point(px(14.), px(15.))),
                     ..Default::default()
                 }),

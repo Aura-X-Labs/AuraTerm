@@ -352,7 +352,7 @@ impl Desktop {
         let row = || div().flex().flex_none().items_center().gap_2();
         let mut body = div()
             .id("tool-fields")
-            .max_h((w.viewport_size().height - px(210.)).max(px(72.)))
+            .max_h((w.viewport_size().height - titlebar::inset(w) - px(210.)).max(px(72.)))
             .overflow_y_scroll()
             .track_scroll(&e.scroll);
         for (i, (label, kind)) in schema(e.tool.1).iter().enumerate() {

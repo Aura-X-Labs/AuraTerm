@@ -121,7 +121,7 @@ impl Dialog {
         };
         let edit = matches!(self.mode, Mode::Edit { .. });
         let width = (w.viewport_size().width - px(28.)).min(px(if edit { 670. } else { 430. }));
-        let available = (w.viewport_size().height - px(156.))
+        let available = (w.viewport_size().height - titlebar::inset(w) - px(156.))
             .max(px(72.))
             .min(px(375.));
         let row = || div().flex().items_center().gap_2();

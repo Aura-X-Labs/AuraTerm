@@ -842,7 +842,7 @@ impl SshDialog {
             .flex()
             .flex_col()
             .w((window.viewport_size().width - px(32.)).min(px(560.)))
-            .max_h(window.viewport_size().height - px(32.))
+            .max_h(window.viewport_size().height - titlebar::inset(window) - px(32.))
             .rounded(px(13.))
             .shadow_lg()
             .border_1()

@@ -368,7 +368,12 @@ impl Dropdown {
             .text_size(px(13.));
         let viewport = w.viewport_size();
         let (popup, available) = match self.origin {
-            Origin::Title(_) => (popup.top(px(42.)).right(px(8.)), viewport.height - px(64.)),
+            Origin::Title(_) => (
+                popup
+                    .top(px(titlebar::HEIGHT))
+                    .right(px(8. + titlebar::caption_width(w))),
+                viewport.height - px(titlebar::HEIGHT + 22.),
+            ),
             Origin::Quick(anchor) | Origin::Pane(anchor) => {
                 let x = anchor
                     .x
@@ -389,7 +394,7 @@ impl Dropdown {
         #[cfg(feature = "workflows")]
         let (popup, available) = if let Some(page) = self.page().filter(|p| p.is_hub()) {
             let (title, subtitle) = self.caption.clone().unwrap_or(("", "".into()));
-            let offset = if page == Page::Tools { 72. } else { 40. };
+            let offset = titlebar::caption_width(w) + if page == Page::Tools { 72. } else { 40. };
             let width = (viewport.width - px(16.)).min(px(306.));
             let popup = popup
                 .w(width)
@@ -524,6 +529,7 @@ impl Dropdown {
                     .id("menu-backdrop")
                     .absolute()
                     .inset_0()
+                    .top(titlebar::inset(w))
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

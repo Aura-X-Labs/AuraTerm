@@ -1839,25 +1839,26 @@ impl Render for Desktop {
             workspace = workspace.child(side);
         }
         root = root.child(workspace);
+        let modal = |dialog| titlebar::modal(window, dialog);
         #[cfg(feature = "workflows")]
         if let Some(editor) = self.tool_editor(window, lang, cx) {
-            root = root.child(editor);
+            root = root.child(modal(editor));
         }
         #[cfg(feature = "ssh")]
         if let Some(dialog) = &self.ui.ssh_dialog {
-            root = root.child(dialog.render(window, cx, lang, light));
+            root = root.child(modal(dialog.render(window, cx, lang, light)));
         }
         if let Some(dialog) = &self.ui.input.dialog {
-            root = root.child(dialog.render(window, lang, light, cx));
+            root = root.child(modal(dialog.render(window, lang, light, cx)));
         }
         if let Some(menu) = &self.ui.menu {
             root = root.child(menu.render(window, lang, light, cx));
         }
         if let Some(picker) = &self.ui.picker {
-            root = root.child(self.session_dialog(picker, window, cx));
+            root = root.child(modal(self.session_dialog(picker, window, cx)));
         }
         if let Some(dialog) = &self.ui.preferences {
-            root = root.child(dialog.render(window, lang, light, &self.ui, cx));
+            root = root.child(modal(dialog.render(window, lang, light, &self.ui, cx)));
         }
         root
     }
