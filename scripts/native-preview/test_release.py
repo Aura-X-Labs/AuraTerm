@@ -4,12 +4,39 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
+
+import packages
 
 from gate import blockers
 from release import CHANNEL, ROOT, VERSION, digest, keypair, public, run, target, verify, version
 
 
 class PolicyTests(unittest.TestCase):
+    def test_local_preview_never_rewrites_an_existing_bundle(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            binary = Path(td) / "test-binary"
+
+            def fake_output(command, *args):
+                return "arm64" if command == "lipo" else f"{packages.APP} {VERSION} macos aarch64"
+
+            with patch.object(packages, "output", side_effect=fake_output), patch.object(packages, "run") as run_mock:
+                binary.write_bytes(b"running")
+                first = packages.local_macos(binary, VERSION, out)
+                exe = first / "Contents/MacOS/auraterm-native"
+                original = exe.stat()
+                binary.write_bytes(b"next")
+                second = packages.local_macos(binary, VERSION, out)
+                self.assertNotEqual(first.parent, second.parent)
+                self.assertEqual((second / "Contents/MacOS/auraterm-native").read_bytes(), b"next")
+                run_mock.side_effect = RuntimeError("signing failed")
+                with self.assertRaises(RuntimeError):
+                    packages.local_macos(binary, VERSION, out)
+                self.assertEqual(set(out.iterdir()), {first.parent, second.parent})
+                self.assertEqual(exe.read_bytes(), b"running")
+                self.assertEqual(original.st_ino, exe.stat().st_ino)
+
     def test_services_report_the_preview_version(self):
         # Cloud enrollment and assistance send the service crate's package version.
         with (ROOT / "native/services/Cargo.toml").open("rb") as manifest:

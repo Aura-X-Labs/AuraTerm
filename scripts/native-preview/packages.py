@@ -155,10 +155,9 @@ StartupWMClass={IDENTITY}
     return deb, [], digest(app)
 
 
-def macos(binary, version, out, base, work, test):
+def macos_app(binary, version, folder, test):
     if output("lipo", "-archs", binary) != "arm64":
         raise ValueError("Expected native arm64 executable")
-    folder = work / "image"
     bundle = folder / (APP + ".app")
     contents = bundle / "Contents"
     app = contents / "MacOS/auraterm-native"
@@ -173,7 +172,7 @@ def macos(binary, version, out, base, work, test):
                            CFBundleShortVersionString=version, CFBundleVersion=version,
                            CFBundleExecutable=app.name, CFBundlePackageType="APPL",
                            NSHighResolutionCapable=True, CFBundleIconFile="icon.icns",
-                           LSMinimumSystemVersion="13.0"), f)
+                           CFBundleLocalizations=["en", "zh_CN"], LSMinimumSystemVersion="13.0"), f)
     identity = "-" if test else os.environ["PREVIEW_DEVELOPER_ID"]
     if not test and not identity.startswith("Developer ID Application:"):
         raise ValueError("A Developer ID Application identity is required")
@@ -182,6 +181,27 @@ def macos(binary, version, out, base, work, test):
         flags.append("--timestamp")
     run("codesign", *flags, bundle)
     run("codesign", "--verify", "--strict", "--verbose=2", bundle)
+    return bundle, flags
+
+
+def local_macos(binary, version, out):
+    """Never modify a signed app in place. macOS may still be paging in its code."""
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out, prefix=".signing-") as tmp:
+        bundle, _ = macos_app(binary, version, Path(tmp), True)
+        exe = bundle / "Contents/MacOS/auraterm-native"
+        if not output(exe, "--version").startswith(f"{APP} {version} "):
+            raise ValueError("Expected the matching native preview build")
+        # Rename the whole verified bundle on the same volume. Even two builds
+        # of the same version may be open concurrently.
+        destination = Path(tempfile.mkdtemp(dir=out, prefix=f"{version}-")) / bundle.name
+        return bundle.rename(destination)
+
+
+def macos(binary, version, out, base, work, test):
+    folder = work / "image"
+    bundle, flags = macos_app(binary, version, folder, test)
+    app = bundle / "Contents/MacOS/auraterm-native"
     (folder / "Applications").symlink_to("/Applications")
     dmg = out / (base + ".dmg")
     run("hdiutil", "create", "-srcfolder", folder, "-volname", APP, "-format", "UDZO", dmg)
