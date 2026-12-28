@@ -13,15 +13,21 @@ pub struct Workspace<T> {
     pub active: usize,
 }
 
+impl<T> Tab<T> {
+    fn single(pane: T) -> Self {
+        Self {
+            panes: vec![pane],
+            focus: 0,
+            tree: Tree::Leaf(0),
+            restored_group: None,
+        }
+    }
+}
+
 impl<T> Workspace<T> {
     pub fn new(pane: T) -> Self {
         Self {
-            tabs: vec![Tab {
-                panes: vec![pane],
-                focus: 0,
-                tree: Tree::Leaf(0),
-                restored_group: None,
-            }],
+            tabs: vec![Tab::single(pane)],
             active: 0,
         }
     }
@@ -52,12 +58,41 @@ impl<T> Workspace<T> {
 
     pub fn add(&mut self, pane: T) {
         self.active = self.tabs.len();
-        self.tabs.push(Tab {
-            panes: vec![pane],
-            focus: 0,
-            tree: Tree::Leaf(0),
-            restored_group: None,
-        });
+        self.tabs.push(Tab::single(pane));
+    }
+
+    pub fn close_split(&mut self, index: usize) {
+        let count = self.current().panes.len();
+        if count > 1 && index < count {
+            self.remove(self.active, index);
+        }
+    }
+
+    pub fn detach_focused(&mut self) {
+        if self.current().panes.len() > 1 {
+            let pane = self.remove(self.active, self.current().focus);
+            self.active += 1;
+            self.tabs.insert(self.active, Tab::single(pane));
+        }
+    }
+
+    /// Replace the current split with adjacent tabs in layout order, keeping focus.
+    pub fn unsplit(&mut self) {
+        if self.current().panes.len() <= 1 {
+            return;
+        }
+        let start = self.active;
+        let tab = self.tabs.remove(start);
+        let mut panes: Vec<_> = tab.panes.into_iter().map(Some).collect();
+        let mut tabs = Vec::with_capacity(panes.len());
+        for (i, _) in tab.tree.geometry().0 {
+            if i == tab.focus {
+                self.active = start + tabs.len();
+            }
+            tabs.push(Tab::single(panes[i].take().expect("unique pane in split")));
+        }
+        tabs[0].restored_group = tab.restored_group;
+        self.tabs.splice(start..start, tabs);
     }
 
     pub fn four(&mut self, mut create: impl FnMut() -> T) {
@@ -171,6 +206,54 @@ mod tests {
         tabs.tabs[0].focus = 0;
         assert!(tabs.close());
         assert_eq!(*tabs.focused(), 'C');
+    }
+
+    #[test]
+    fn close_split_preserves_another_panes_focus_and_never_closes_the_tab() {
+        let mut tabs = nested();
+        tabs.close_split(0);
+        assert_eq!(*tabs.focused(), 'C');
+        assert_eq!(tabs.current().panes, ['B', 'C']);
+        tabs.close_split(1);
+        tabs.close_split(0);
+        assert_eq!(*tabs.focused(), 'B');
+        assert_eq!(tabs.current().tree, Tree::Leaf(0));
+    }
+
+    #[test]
+    fn detach_inserts_next_to_source_and_promotes_sibling() {
+        let mut tabs = nested();
+        tabs.add('D');
+        tabs.active = 0;
+        tabs.detach_focused();
+        assert_eq!(tabs.active, 1);
+        assert_eq!(*tabs.focused(), 'C');
+        assert_eq!(tabs.tabs[0].panes, ['A', 'B']);
+        assert_eq!(tabs.tabs[0].focus, 0);
+        assert_eq!(tabs.tabs[1].tree, Tree::Leaf(0));
+        assert_eq!(tabs.tabs[2].panes, ['D']);
+        tabs.detach_focused();
+        assert_eq!(tabs.tabs.len(), 3);
+    }
+
+    #[test]
+    fn unsplit_keeps_visual_order_focus_and_unrelated_tabs() {
+        let mut tabs = nested();
+        tabs.add('D');
+        tabs.split('E', Edge::Bottom);
+        tabs.active = 0;
+        tabs.unsplit();
+        assert_eq!(tabs.active, 1);
+        assert_eq!(*tabs.focused(), 'C');
+        assert_eq!(tabs.tabs.len(), 4);
+        for (tab, pane) in tabs.tabs.iter().zip(['A', 'C', 'B']) {
+            assert_eq!(tab.panes, [pane]);
+            assert_eq!(tab.focus, 0);
+            assert_eq!(tab.tree, Tree::Leaf(0));
+        }
+        assert_eq!(tabs.tabs[3].panes, ['D', 'E']);
+        tabs.unsplit();
+        assert_eq!(tabs.tabs.len(), 4);
     }
 
     #[test]

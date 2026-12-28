@@ -28,6 +28,7 @@ pub(super) enum Page {
 enum Origin {
     Title(Page),
     Quick(Point<Pixels>),
+    Pane(Point<Pixels>),
 }
 
 pub(super) struct Dropdown {
@@ -217,6 +218,25 @@ impl Desktop {
         self.open_menu(Origin::Title(page), items, w, cx);
     }
 
+    pub(super) fn show_pane_menu(
+        &mut self,
+        index: usize,
+        anchor: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.act(Action::Focus(index), w, cx);
+        self.open_menu(
+            Origin::Pane(anchor),
+            vec![
+                Item::new("Move to New Tab", "", Cmd::Act(Action::DetachPane)),
+                Item::new("Unsplit All Panes", "", Cmd::Act(Action::Unsplit)),
+            ],
+            w,
+            cx,
+        );
+    }
+
     pub(super) fn show_quick_menu(
         &mut self,
         anchor: Point<Pixels>,
@@ -317,7 +337,7 @@ impl Dropdown {
     pub(super) fn page(&self) -> Option<Page> {
         match self.origin {
             Origin::Title(page) => Some(page),
-            Origin::Quick(_) => None,
+            Origin::Quick(_) | Origin::Pane(_) => None,
         }
     }
 
@@ -349,16 +369,20 @@ impl Dropdown {
         let viewport = w.viewport_size();
         let (popup, available) = match self.origin {
             Origin::Title(_) => (popup.top(px(42.)).right(px(8.)), viewport.height - px(64.)),
-            Origin::Quick(anchor) => {
-                let x = anchor.x.clamp(px(8.), viewport.width - px(244.));
+            Origin::Quick(anchor) | Origin::Pane(anchor) => {
+                let x = anchor
+                    .x
+                    .clamp(px(8.), (viewport.width - px(244.)).max(px(8.)));
                 let y = anchor.y.min(viewport.height - px(8.));
                 if y >= viewport.height / 2. {
                     (popup.left(x).bottom(viewport.height - y), y - px(22.))
                 } else {
-                    (
-                        popup.left(x).top(y + px(36.)),
-                        viewport.height - y - px(58.),
-                    )
+                    let top = if matches!(self.origin, Origin::Quick(_)) {
+                        y + px(36.)
+                    } else {
+                        y
+                    };
+                    (popup.left(x).top(top), viewport.height - top - px(22.))
                 }
             }
         };
