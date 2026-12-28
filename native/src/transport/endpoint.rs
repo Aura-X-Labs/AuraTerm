@@ -1,4 +1,5 @@
 //! Connection metadata and conversions for commands, saved sessions and bookmarks.
+use super::route::Route;
 use crate::serial_params::SerialParams;
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ pub enum Endpoint {
     Telnet(String, u16),
     Serial(String, SerialParams),
     Rfc(String, u16, SerialParams, bool),
-    Ssh(String, u16, String, String),
+    Ssh(Route),
     Inactive(String),
 }
 
@@ -56,12 +57,10 @@ impl Endpoint {
             ["rfc2217", host, p, args @ ..] if args.len() <= 5 => {
                 Ok(Self::Rfc((*host).into(), port(p)?, params(args)?, false))
             }
-            ["ssh", host, p, user, pin] if pin.starts_with("SHA256:") && pin.len() == 50 => Ok(
-                Self::Ssh((*host).into(), port(p)?, (*user).into(), (*pin).into()),
-            ),
+            ["ssh", route @ ..] => Ok(Self::Ssh(Route::parse(route)?)),
             _ => Err(concat!(
                 "Use local, tcp HOST PORT, telnet HOST PORT, serial DEVICE [BAUD], ",
-                "rfc2217 HOST PORT [BAUD|adopt] or ssh HOST PORT USER SHA256:PIN"
+                "rfc2217 HOST PORT [BAUD|adopt] or ssh HOST PORT USER [SHA256:PIN] [password|key|mfa]"
             )
             .into()),
         }
@@ -104,14 +103,11 @@ impl Endpoint {
                 settings()?,
             ));
         }
+        if protocol == "ssh" {
+            return Route::from_config(c).map(Self::Ssh);
+        }
         let (h, p) = address()?;
         Ok(match protocol {
-            "ssh" => Self::Ssh(
-                h,
-                p,
-                required(field("user"))?.into(),
-                field("hostFingerprint").into(),
-            ),
             "telnet" => Self::Telnet(h, p),
             "rfc2217" => Self::Rfc(h, p, settings()?, c["adoptServerParams"] == true),
             _ => Self::Tcp(h, p),
@@ -125,16 +121,14 @@ impl Endpoint {
             Self::Telnet(h, p) => format!("Telnet {h}:{p}"),
             Self::Serial(d, s) => format!("{d} · {}", s.baud_rate),
             Self::Rfc(h, p, _, _) => format!("RFC {h}:{p}"),
-            Self::Ssh(h, _, u, _) => format!("{u}@{h}"),
+            Self::Ssh(r) => r.target.label(),
             Self::Inactive(reason) => reason.clone(),
         }
     }
     pub fn session(&self) -> Value {
         match self {
             Self::Local => json!({"protocol":"local"}),
-            Self::Ssh(h, p, u, pin) => {
-                json!({"protocol":"ssh","sshConfig":{"host":h,"port":p,"user":u,"authType":"key","hostFingerprint":pin}})
-            }
+            Self::Ssh(route) => json!({"protocol":"ssh","sshConfig":route}),
             Self::Telnet(h, p) => json!({"protocol":"telnet","telnetConfig":{"host":h,"port":p}}),
             Self::Inactive(_) => Value::Null,
             _ => {

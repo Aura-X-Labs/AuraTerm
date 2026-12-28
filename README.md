@@ -37,9 +37,9 @@ On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command
 ## Using and developing AuraTerm
 
 - [Native terminal and shortcuts](native/README.md) covers local PTYs, tabs, splits and input.
-- [Workspaces and connections](plans/gpui-baseline/p2/README.md) covers SSH, serial, RFC 2217, Telnet, TCP, search, broadcast and bookmarks. Press Ctrl+Shift+S to save settings and layout.
+- [Workspaces and connections](plans/gpui-baseline/p2/README.md) covers SSH, serial, RFC 2217, Telnet, TCP, search, broadcast and bookmarks. Choose SSH for password, private key or interactive MFA, jump hosts and automatic reconnection. Choose Settings to switch between English, Simplified Chinese and the system language. Press Ctrl+Shift+S to save settings and layout.
 - [Workflows and limitations](plans/gpui-baseline/p3/README.md) covers transfers, tunnels, logs, AI, sync and assistance. Sync defaults to off. Explicit remote operations can affect real services.
-- [Packaging, migration and rollback](plans/gpui-baseline/p4/README.md) uses separate preview storage. Import only sanitized copies. `make release` syncs `STABLE_VERSION` and the changelog to the local site checkout without publishing preview packages.
+- [Packaging, migration and rollback](plans/gpui-baseline/p4/README.md) uses separate preview storage. On first launch without arguments, the workflows build copies settings, bookmarks and matching local SSH pins from the same distribution if no workspace exists. Credentials are excluded. Use `--profile FILE` for isolation. `make release` syncs `STABLE_VERSION` and the changelog to the local site checkout without publishing preview packages.
 
 ## Project layout
 

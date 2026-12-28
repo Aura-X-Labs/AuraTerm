@@ -24,6 +24,7 @@ use std::{
 };
 
 mod endpoint;
+pub mod route;
 pub use endpoint::Endpoint;
 
 enum Command {
@@ -77,7 +78,7 @@ impl LocalTerminalPort for Endpoint {
             Self::Local => return PortablePtyAdapter.open(r),
             Self::Inactive(reason) => return Err(reason.clone()),
             Self::Ssh(..) => {
-                return Err("SSH requires a verified fingerprint and a test key".into());
+                return Err("Use the SSH connection dialog".into());
             }
             _ => {}
         }

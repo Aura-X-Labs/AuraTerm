@@ -65,6 +65,7 @@ pub struct Pane {
     pub recipients: Vec<gpui::WeakEntity<Pane>>,
     pub hit: Option<auraterm_terminal_model::Match>,
     light: bool,
+    language: crate::i18n::Language,
     pub focus: FocusHandle,
     pub session: Session,
     pending: PendingFrame,
@@ -126,6 +127,7 @@ impl Pane {
             recipients: vec![],
             hit: None,
             light: false,
+            language: Default::default(),
             focus: cx.focus_handle(),
             session: Session::start_notifying(broker, request, move || signal.request(&tx)),
             pending,
@@ -145,7 +147,8 @@ impl Pane {
         }
     }
 
-    pub fn configure(&mut self, font_size: f32, light: bool) {
+    pub fn configure(&mut self, font_size: f32, light: bool, language: crate::i18n::Language) {
+        self.language = language;
         self.metrics = Metrics(font_size);
         self.light = light;
         self.selection = None;
@@ -376,7 +379,7 @@ impl Pane {
             }
         }
         if !status.is_empty() {
-            let text = status.replace(['\n', '\r'], " ");
+            let text = self.language.status(&status).replace(['\n', '\r'], " ");
             self.metrics.paint_text(
                 text,
                 (0xffdfb0, Some(0x482e1f)),

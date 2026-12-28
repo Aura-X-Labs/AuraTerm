@@ -1,4 +1,4 @@
-//! Isolated preview snapshots. Never discover or modify a legacy profile.
+//! Isolated preview snapshots. Only the startup migration module discovers legacy profiles.
 use crate::{
     layout::Tree,
     transport::Endpoint,

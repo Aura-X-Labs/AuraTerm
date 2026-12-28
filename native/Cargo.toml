@@ -19,6 +19,8 @@ ui = ["dep:gpui"]
 ssh = ["dep:russh", "auraterm-protocols/ssh"]
 
 [dependencies]
+zeroize = "1.9"
+sys-locale = "0.3"
 auraterm-protocols.workspace = true
 sha2 = { version = "0.10", optional = true }
 tempfile = { version = "3", optional = true }

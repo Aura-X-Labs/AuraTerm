@@ -396,6 +396,16 @@ fn serial_lifecycle_on_virtual_uart() {
     let (mut master, slave) = serialport::TTYPort::pair().unwrap();
     master.set_timeout(LIMIT).unwrap();
     let ep = Endpoint::parse(&format!("serial {} 9600", slave.name().unwrap())).unwrap();
+    // macOS PTYs have no hardware clock. serialport uses zero to skip the
+    // IOSSIOSPEED ioctl, which otherwise fails with ENOTTY on the test pair.
+    #[cfg(target_os = "macos")]
+    let ep = {
+        let Endpoint::Serial(device, mut params) = ep else {
+            panic!("Expected a serial endpoint");
+        };
+        params.baud_rate = 0;
+        Endpoint::Serial(device, params)
+    };
     drop(slave);
     for _ in 0..2 {
         let mut h = ep.open(&request()).unwrap();

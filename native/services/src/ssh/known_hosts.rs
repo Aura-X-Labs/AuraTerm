@@ -41,7 +41,7 @@ pub(super) struct KnownHostsStore {
 /// matches bit-for-bit. When `expected_fingerprint` is `None`, the handshake
 /// is accepted unconditionally — the caller is responsible for comparing
 /// the observed fingerprint against the trusted store afterwards.
-pub(super) struct ClientHandler {
+pub struct ClientHandler {
     expected_fingerprint: Option<String>,
     observed_fingerprint: Arc<std::sync::Mutex<Option<String>>>,
     /// Shared per-session map consulted when the server opens a `forwarded-tcpip`
