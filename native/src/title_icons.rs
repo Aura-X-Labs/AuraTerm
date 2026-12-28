@@ -4,7 +4,22 @@ use std::borrow::Cow;
 
 pub struct Icons;
 
+pub fn protocol_icon(protocol: &str) -> &'static str {
+    match protocol {
+        "local" => "terminal",
+        "serial" => "plug",
+        "rfc2217" => "antenna",
+        "telnet" => "globe",
+        "tcp" | "raw-tcp" => "bolt",
+        _ => "connect",
+    }
+}
+
 const PATHS: &[(&str, &str)] = &[
+    ("window-minimize", "M4 12h16"),
+    ("window-maximize", "M5 5h14v14H5z"),
+    ("window-restore", "M4 8h12v12H4z M8 8V4h12v12h-4"),
+    ("window-close", "M5 5l14 14M19 5 5 19"),
     ("terminal", "M4 5h16v14H4z M8 9l3 3-3 3 M13 15h3"),
     (
         "globe",

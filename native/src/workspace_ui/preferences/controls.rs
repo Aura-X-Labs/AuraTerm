@@ -442,7 +442,7 @@ impl Dialog {
         let books = self.page == Books;
         let narrow = w.viewport_size().width < px(700.);
         let width = (w.viewport_size().width - px(28.)).min(px(if books { 980. } else { 840. }));
-        let height = (w.viewport_size().height - px(36.)).min(px(686.));
+        let height = (w.viewport_size().height - titlebar::inset(w) - px(36.)).min(px(686.));
         let label = |s: &str| lang.tr(s).to_owned();
         let button = |title: &str, action: Edit, on: bool| {
             let text = label(title);

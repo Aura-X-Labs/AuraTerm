@@ -448,7 +448,8 @@ impl Desktop {
                 0x181f27, 0x202933, 0xe2eaf2, 0xa6b6c5, 0x77dfc6, 0x33404c, 0x20463e, 0x10161c,
             )
         };
-        let viewport = w.viewport_size();
+        let mut viewport = w.viewport_size();
+        viewport.height -= titlebar::inset(w);
         let width = (viewport.width - px(28.)).min(px(532.));
         let tiny = viewport.height < px(365.);
         let compact = width < px(470.);

@@ -28,14 +28,7 @@ pub(super) fn entries<'a>(bookmarks: &'a [Value], query: &str, lang: Language) -
         let protocol = bookmark["protocol"].as_str().unwrap_or("ssh");
         let name = bookmark["name"].as_str().unwrap_or_default().trim();
         let group = bookmark["group"].as_str().unwrap_or_default().trim();
-        let icon = match protocol {
-            "local" => "terminal",
-            "serial" => "plug",
-            "rfc2217" => "antenna",
-            "telnet" => "globe",
-            "tcp" | "raw-tcp" => "bolt",
-            _ => "connect",
-        };
+        let icon = crate::title_icons::protocol_icon(protocol);
         let detail = Endpoint::from_session(bookmark)
             .map(|ep| match ep {
                 Endpoint::Local => lang.tr("Local").to_owned(),
