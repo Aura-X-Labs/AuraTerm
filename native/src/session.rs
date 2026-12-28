@@ -232,11 +232,18 @@ impl Session {
     }
 
     pub fn send(&self, data: &[u8]) {
+        let _ = self.try_send(data);
+    }
+
+    /// The receipt covers this enqueue only, never remote execution or a
+    /// previous write's status. Replies and mouse reports can still use send.
+    pub fn try_send(&self, data: &[u8]) -> Result<(), String> {
         if data.is_empty() || self.queue.is_closed() {
-            return;
+            return Err("Session closed".into());
         }
         let result = self.lease.write(&self.broker, data);
-        self.screen.lock().unwrap().input_error = result.err();
+        self.screen.lock().unwrap().input_error = result.as_ref().err().cloned();
+        result
     }
 
     pub fn resize(&self, size: TerminalSize) {

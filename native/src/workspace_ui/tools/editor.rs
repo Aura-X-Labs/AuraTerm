@@ -153,6 +153,12 @@ impl Desktop {
             return Err("Connect an SSH session first".into());
         }
         self.ui.tools.group = group;
+        if t.1 == "apply" {
+            let flow = current().ok_or("No service runtime")?;
+            let summary = flow.staging()?.preview(&self.ui.profile)?;
+            self.ui.tools.visible = true;
+            self.ui.tools.append(&format!("\n{summary}\n"));
+        }
         match t.1 {
             "model" | "apikey" | "ai_clear_api_key" | "ai_test_connection" => {
                 self.open_ai_settings(w, cx)

@@ -21,6 +21,7 @@ use crate::transport::route::{Auth, Host, Route};
 use auraterm_protocols::ssh_auth as auth;
 #[cfg(feature = "workflows")]
 use auraterm_services::ssh::native_link::{ClientHandler as Pinned, Link};
+use auraterm_session_core::pty_broker::{INPUT_QUEUE_CAPACITY, InputBudget, InputChunk};
 use auraterm_session_core::{
     pty_broker::{
         CloseReason, LocalTerminalPort, OpenTerminalRequest, TerminalHandle, TerminalSize,
@@ -65,7 +66,8 @@ pub struct SshPort {
 }
 
 struct Handle {
-    tx: input::Sender<(usize, Vec<u8>)>,
+    tx: input::Sender<(usize, InputChunk)>,
+    budget: InputBudget,
     size: watch::Sender<TerminalSize>,
     generation: Arc<AtomicUsize>,
     stop: Option<oneshot::Sender<()>>,
@@ -77,7 +79,7 @@ struct Worker {
     id: String,
     connected_at: Option<std::time::Instant>,
     credentials: Vec<login::Credentials>,
-    commands: input::Receiver<(usize, Vec<u8>)>,
+    commands: input::Receiver<(usize, InputChunk)>,
     size: watch::Receiver<TerminalSize>,
     generation: Arc<AtomicUsize>,
     out: mpsc::SyncSender<TerminalEvent>,
@@ -313,7 +315,10 @@ impl Worker {
                     _=>{}
                 },
                 command=self.commands.recv()=>match command{
-                    Some((n,bytes)) if n==epoch=>channel.data_bytes(bytes).await.map_err(network)?,
+                    Some((n,chunk)) if n==epoch=>{
+                        let (bytes, _reserved) = chunk.into_parts();
+                        channel.data_bytes(bytes).await.map_err(network)?;
+                    },
                     Some(_)=>continue,
                     None=>return Ok(())
                 },
@@ -389,7 +394,7 @@ impl LocalTerminalPort for SshPort {
         if self.route.hosts().any(|h| h.host_fingerprint.is_empty()) {
             return Err("Missing SSH host fingerprint".into());
         }
-        let (tx, commands) = input::channel(128);
+        let (tx, commands) = input::channel(INPUT_QUEUE_CAPACITY);
         let (size, sizes) = watch::channel(request.size);
         let (stop, cancel) = oneshot::channel();
         let (out, events) = mpsc::sync_channel(32);
@@ -438,6 +443,7 @@ impl LocalTerminalPort for SshPort {
             ));
         });
         Ok(Box::new(Handle {
+            budget: InputBudget::default(),
             tx,
             size,
             generation,
@@ -456,7 +462,7 @@ impl TerminalHandle for Handle {
             return Err("SSH is offline".into());
         }
         self.tx
-            .try_send((epoch, bytes.to_vec()))
+            .try_send((epoch, self.budget.reserve(bytes, "SSH")?))
             .map_err(|e| format!("SSH input rejected ({e})"))
     }
     fn resize(&self, size: TerminalSize) -> Result<(), String> {

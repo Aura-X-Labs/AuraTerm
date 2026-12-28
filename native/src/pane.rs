@@ -96,16 +96,57 @@ impl PendingFrame {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Delivery {
+    pub accepted: usize,
+    pub failures: Vec<String>,
+}
+
+impl Delivery {
+    fn record(&mut self, title: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.accepted += 1,
+            Err(reason) => {
+                let label = title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(48)
+                    .collect::<String>();
+                let reason = reason
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(80)
+                    .collect::<String>();
+                self.failures.push(format!("{label} ({reason})"));
+            }
+        }
+    }
+    pub fn summary(&self, lang: crate::i18n::Language) -> String {
+        let total = self.accepted + self.failures.len();
+        let mut line = format!("{}/{} {}", self.accepted, total, lang.tr("inputs queued"));
+        if !self.failures.is_empty() {
+            line.push_str(&format!(
+                " · {} {}",
+                lang.tr("Broadcast paused · Check targets"),
+                self.failures.join(", ")
+            ));
+        }
+        line
+    }
+}
+
 pub struct Pane {
     pub record: serde_json::Value,
     pub target: bool,
     pub recipients: Vec<gpui::WeakEntity<Pane>>,
+    pub broadcast_error: Option<String>,
     pub hit: Option<auraterm_terminal_model::Match>,
     background: u32,
     cursor: u32,
     selection_bg: u32,
     family: gpui::SharedString,
     copy_on_select: bool,
+    ctrl_copy: bool,
     ctrl_paste: bool,
     middle_paste: bool,
     batch: bool,
@@ -173,12 +214,14 @@ impl Pane {
             record: serde_json::json!({"id":auraterm_native::profile::unique_id(),"title":"Local","session":{"protocol":"local"}}),
             target: false,
             recipients: vec![],
+            broadcast_error: None,
             hit: None,
             background: BACKGROUND,
             cursor: 0x89e2ca,
             selection_bg: 0x324f76,
             family: FONT.into(),
             copy_on_select: false,
+            ctrl_copy: false,
             ctrl_paste: false,
             middle_paste: false,
             batch: true,
@@ -268,7 +311,7 @@ impl Pane {
             Some("batch") => true,
             _ => self.family.as_str() == FONT || self.family.to_ascii_lowercase().contains("mono"),
         };
-        self.copy_on_select = settings["ctrlCCopy"] != false;
+        (self.copy_on_select, self.ctrl_copy) = copy_settings(settings);
         self.ctrl_paste = settings["ctrlVPaste"] != false;
         self.middle_paste = settings["middleClickPaste"] != false;
         self.session.screen.lock().unwrap().model.configure(
@@ -354,25 +397,26 @@ impl Pane {
         }
     }
 
-    fn send_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+    fn send_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Result<(), String> {
         self.hit = None;
         self.selection = None;
         self.session.screen.lock().unwrap().model.scroll_to_bottom();
-        self.session.send(bytes);
+        let result = self.session.try_send(bytes);
         cx.notify();
+        result
     }
 
-    pub fn send_command(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> bool {
-        if !self.session.screen.lock().unwrap().status.is_empty() {
-            return false;
+    pub fn send_command(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Delivery {
+        if self.recipients.is_empty() {
+            let screen = self.session.screen.lock().unwrap();
+            if !screen.status.is_empty() {
+                return Delivery {
+                    accepted: 0,
+                    failures: vec![screen.status.clone()],
+                };
+            }
         }
-        self.route(cx, |_| bytes.to_vec());
-        self.session
-            .screen
-            .lock()
-            .unwrap()
-            .display_status()
-            .is_empty()
+        self.route(cx, |_| bytes.to_vec())
     }
 
     // Only user input fans out. Mouse reports and terminal replies stay local.
@@ -380,17 +424,43 @@ impl Pane {
         &mut self,
         cx: &mut Context<Self>,
         encode: impl Fn(&auraterm_terminal_model::TerminalModel) -> Vec<u8>,
-    ) {
+    ) -> Delivery {
+        let mut result = Delivery::default();
+        if let Some(error) = &self.broadcast_error {
+            result.failures.push(error.clone());
+            return result;
+        }
+        let broadcast = !self.recipients.is_empty();
         let deliver = |p: &mut Self, cx: &mut Context<Self>| {
+            if broadcast {
+                let state = p.session.screen.lock().unwrap();
+                if !state.status.is_empty() {
+                    return Err(state.status.clone());
+                }
+            }
             let bytes = encode(&p.session.screen.lock().unwrap().model);
-            p.send_local(&bytes, cx);
+            p.send_local(&bytes, cx)
         };
-        deliver(self, cx);
+        let sent = deliver(self, cx);
+        result.record(self.record["title"].as_str().unwrap_or("Session"), sent);
         for recipient in &self.recipients {
             if let Some(p) = recipient.upgrade() {
-                p.update(cx, deliver);
+                let sent = p.update(cx, deliver);
+                result.record(
+                    p.read(cx).record["title"].as_str().unwrap_or("Session"),
+                    sent,
+                );
+            } else {
+                result.record("Session", Err("Session closed".into()));
             }
         }
+        if broadcast && !result.failures.is_empty() {
+            // Do not send the remainder of a partially delivered command, or
+            // accidentally resend it on Enter. Rearming requires user action.
+            self.broadcast_error = Some(result.summary(self.language));
+            cx.notify();
+        }
+        result
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -415,7 +485,7 @@ impl Pane {
                 self.route(cx, |model| model.paste(&text));
             }
         } else if (shortcut
-            || self.copy_on_select && self.selection.is_some_and(|(a, b)| a != b) && m.control)
+            || self.ctrl_copy && self.selection.is_some_and(|(a, b)| a != b) && m.control)
             && key.key == "c"
         {
             if let Some((a, b)) = self.selection {
@@ -541,8 +611,9 @@ impl Pane {
                 ));
             }
         }
+        let status = self.broadcast_error.as_deref().unwrap_or(&status);
         if !status.is_empty() {
-            let text = self.language.status(&status).replace(['\n', '\r'], " ");
+            let text = self.language.status(status).replace(['\n', '\r'], " ");
             painter.paint_text(
                 text,
                 (0xffdfb0, Some(0x482e1f)),
@@ -553,6 +624,11 @@ impl Pane {
             );
         }
     }
+}
+
+fn copy_settings(settings: &serde_json::Value) -> (bool, bool) {
+    let ctrl = settings["ctrlCCopy"] != false;
+    (settings["copyOnSelect"].as_bool().unwrap_or(ctrl), ctrl)
 }
 
 fn encode_key(key: &Keystroke, app: bool) -> Option<Vec<u8>> {
@@ -923,6 +999,33 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_and_selection_settings_migrate_independently() {
+        use serde_json::json;
+        assert_eq!(copy_settings(&json!({})), (true, true));
+        assert_eq!(copy_settings(&json!({"ctrlCCopy":false})), (false, false));
+        for automatic in [true, false] {
+            for ctrl in [true, false] {
+                assert_eq!(
+                    copy_settings(&json!({"copyOnSelect":automatic,"ctrlCCopy":ctrl})),
+                    (automatic, ctrl)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn broadcast_reports_every_rejection_even_if_the_sender_succeeded() {
+        let mut receipt = Delivery::default();
+        receipt.record("local", Ok(()));
+        receipt.record("db", Err("disconnected".into()));
+        receipt.record("serial", Err("full".into()));
+        let text = receipt.summary(crate::i18n::Language::English);
+        assert!(text.starts_with("1/3 inputs queued"));
+        assert!(text.contains("db (disconnected)") && text.contains("serial (full)"));
+        assert!(!receipt.failures.is_empty());
+    }
 
     #[test]
     fn terminal_font_skips_missing_and_proportional_faces_in_order() {

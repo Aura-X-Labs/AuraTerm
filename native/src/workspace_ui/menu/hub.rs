@@ -10,6 +10,7 @@ pub(crate) struct Hub {
     unavailable: bool,
     failed: bool,
     pub(crate) syncing: bool,
+    pub(crate) pending_copy: bool,
     assist: Option<String>,
     shares: Vec<String>,
     revision: usize,
@@ -22,7 +23,7 @@ impl Hub {
     pub(crate) fn indicator(&self, accent: u32) -> Option<u32> {
         if self.sharing() {
             Some(0xf06d63)
-        } else if self.failed || self.unavailable {
+        } else if self.failed || self.unavailable || self.pending_copy {
             Some(0xe59636)
         } else if self.account == Some(true) {
             Some(accent)
@@ -35,6 +36,8 @@ impl Hub {
             "Sharing"
         } else if self.syncing {
             "Syncing"
+        } else if self.pending_copy {
+            "Apply copy"
         } else if self.failed {
             "Sync failed"
         } else if self.unavailable {
@@ -50,6 +53,9 @@ impl Hub {
     fn sync_hint(&self) -> String {
         if self.syncing {
             return "Syncing".into();
+        }
+        if self.pending_copy {
+            return "Apply copy".into();
         }
         if self.failed {
             return "Sync failed".into();

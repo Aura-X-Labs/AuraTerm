@@ -439,7 +439,7 @@ impl Desktop {
         };
         let result = (|| -> Result<(), String> {
             if let Some(name) = name {
-                self.ui.profile.bookmark(&name, &endpoint)?;
+                self.ui.add_bookmark(&name, &endpoint)?;
                 plan.bookmark = self
                     .ui
                     .profile
@@ -448,20 +448,7 @@ impl Desktop {
                     .and_then(|v| v["id"].as_str())
                     .map(str::to_owned);
             }
-            #[cfg(feature = "workflows")]
-            let mut saved = false;
-            #[cfg(not(feature = "workflows"))]
-            let saved = false;
-            #[cfg(feature = "workflows")]
-            if plan.remember
-                && let (Some(id), Some(path)) = (&plan.bookmark, &self.ui.path)
-            {
-                if let Err(error) = self.ui.profile.save_bookmark(path, id) {
-                    self.ui.profile.bookmarks.pop();
-                    return Err(error);
-                }
-                saved = true;
-            }
+            let saved = !self.ui.imported && self.ui.path.is_some();
             let added = plan.bookmark.is_some();
             self.connect_with_input(endpoint, false, plan, w, cx)?;
             if added {

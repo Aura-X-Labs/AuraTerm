@@ -329,6 +329,14 @@ async fn connection_loss_reauthenticates_without_replaying_offline_input() {
         event(&events).await,
         TerminalEvent::Output(b"connected".to_vec())
     );
+    assert!(
+        h.write(&vec![
+            0;
+            auraterm_session_core::pty_broker::MAX_INPUT_BYTES + 1
+        ])
+        .unwrap_err()
+        .contains("8 MiB")
+    );
     h.write(b"ok").unwrap();
     assert_eq!(event(&events).await, TerminalEvent::Output(b"ok".to_vec()));
     h.close(CloseReason::LocalRequest).unwrap();
