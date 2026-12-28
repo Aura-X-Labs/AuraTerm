@@ -8,10 +8,11 @@ use crate::migration::startup;
 use auraterm_services::encryption::{self, CredentialSecret, CredentialStore, StoredCredential};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -25,9 +26,15 @@ pub use viewer::{PasswordError, PasswordSource};
 type Result<T> = std::result::Result<T, ()>;
 pub(super) static WRITE: Mutex<()> = Mutex::new(());
 
+// Sessions and the bookmark editor create independent handles. Forgetting
+// must invalidate outstanding saves, including a login waiting for a prompt.
+static PENDING_LOGINS: LazyLock<Mutex<HashMap<PathBuf, Weak<AtomicBool>>>> =
+    LazyLock::new(Default::default);
+
 #[derive(Clone)]
 pub struct BookmarkLogin {
     dir: PathBuf,
+    revoked: Arc<AtomicBool>,
     vault: super::Vault,
     id: String,
     legacy: Option<PathBuf>,
@@ -54,6 +61,10 @@ fn device_key(dir: &Path) -> Result<Zeroizing<[u8; 32]>> {
 
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
+}
+
+fn login_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{}.enc", digest(id.as_bytes())))
 }
 
 // Bind ciphertext to the complete pinned route, including jump order.
@@ -83,8 +94,20 @@ impl BookmarkLogin {
         master: Arc<MasterUnlock>,
         remember: bool,
     ) -> Self {
+        let dir = profile.with_added_extension("ssh");
+        let mut pending = PENDING_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.len() == pending.capacity() {
+            pending.retain(|_, token| token.strong_count() != 0);
+        }
+        let token = pending.entry(login_file(&dir, id)).or_default();
+        let revoked = token.upgrade().unwrap_or_else(|| {
+            let flag = Arc::new(AtomicBool::new(false));
+            *token = Arc::downgrade(&flag);
+            flag
+        });
         Self {
-            dir: profile.with_added_extension("ssh"),
+            dir,
+            revoked,
             vault: super::Vault::new(profile, Default::default()),
             id: id.to_owned(),
             legacy: legacy.then(startup::legacy_dir).flatten(),
@@ -98,11 +121,15 @@ impl BookmarkLogin {
         self
     }
     fn file(&self) -> PathBuf {
-        self.dir.join(format!("{}.enc", digest(self.id.as_bytes())))
+        login_file(&self.dir, &self.id)
     }
 
     pub fn forget(&self) -> std::result::Result<(), String> {
         let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = PENDING_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = pending.remove(&self.file()).and_then(|t| t.upgrade()) {
+            active.store(true, Ordering::Release);
+        }
         match fs::remove_file(self.file()) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -148,6 +175,9 @@ impl BookmarkLogin {
 
     fn save(&self, route: &Route, credentials: &[Credentials]) -> Result<()> {
         let _guard = WRITE.lock().map_err(|_| ())?;
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(());
+        }
         // An unreadable file or a missing key is never silently replaced.
         let mut store = self.local()?;
         for (i, c) in credentials.iter().enumerate() {
@@ -169,6 +199,9 @@ impl BookmarkLogin {
     }
 
     fn write_store(&self, store: &CredentialStore, key: &[u8; 32]) -> Result<()> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(());
+        }
         let bytes = Zeroizing::new(serde_json::to_vec(store).map_err(|_| ())?);
         let encrypted = encryption::encrypt_data(&bytes, key).map_err(|_| ())?;
         if encrypted.len() > 8 * 1024 * 1024 {
@@ -400,6 +433,24 @@ mod tests {
             jump_hosts: vec![host("gateway.test")],
             auto_reconnect: false,
         }
+    }
+
+    #[test]
+    fn forgetting_prevents_a_late_login_from_restoring_the_password() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("profile.json");
+        let login = || BookmarkLogin::new(&file, "one", false, Default::default(), true);
+        let in_flight = login();
+        let mut c = Credentials::default();
+        c.input.password = Some(Zeroizing::new("demo".into()));
+        c.accepted_password = true;
+        c.remember = Some(Arc::new(AtomicBool::new(true)));
+        let credentials = [c];
+        login().forget().unwrap();
+        assert!(in_flight.save(&sample_route(), &credentials).is_err());
+        assert!(!in_flight.file().exists());
+        login().save(&sample_route(), &credentials).unwrap();
+        assert!(in_flight.file().is_file());
     }
 
     #[tokio::test]

@@ -153,12 +153,15 @@ fn rejected_input_clears_on_retry_without_hiding_disconnects() {
     let pane = Session::start(broker, request("retry"), tx);
     eventually(|| pane.screen.lock().unwrap().status.is_empty());
     adapter.state.lock().unwrap().fail_next_write = true;
-    pane.send(b"rejected");
+    assert_eq!(
+        pane.try_send(b"rejected").unwrap_err(),
+        "scripted write failure"
+    );
     assert_eq!(
         pane.screen.lock().unwrap().display_status(),
         "scripted write failure"
     );
-    pane.send(b"retry");
+    pane.try_send(b"retry").unwrap();
     assert!(pane.screen.lock().unwrap().display_status().is_empty());
     let stream = adapter.hold_stream("retry");
     stream
@@ -170,6 +173,8 @@ fn rejected_input_clears_on_retry_without_hiding_disconnects() {
     pane.send(b"accepted");
     assert_eq!(pane.screen.lock().unwrap().display_status(), "offline");
     assert_eq!(adapter.state.lock().unwrap().writes.len(), 2);
+    pane.disconnect();
+    assert!(pane.try_send(b"closed").is_err());
 }
 
 #[test]

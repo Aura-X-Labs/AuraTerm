@@ -426,63 +426,99 @@ const OUTPUT_QUEUE_CAPACITY: usize = 64;
 
 // A stopped foreground program can leave the writer blocked indefinitely.
 // Bound both tiny keystrokes and large pastes without blocking the broker.
-const INPUT_QUEUE_CAPACITY: usize = 128;
-const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+pub const INPUT_QUEUE_CAPACITY: usize = 128;
+pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const INPUT_FULL: &str = "PTY input queue full. Retry when the program resumes reading.";
 
 struct PtyInput {
     tx: mpsc::SyncSender<InputChunk>,
-    remaining: Arc<AtomicUsize>,
+    budget: InputBudget,
 }
 
-struct InputChunk {
+/// Each transport owns one budget. The reservation follows the chunk through
+/// the queue and the actual write, including cancellation and stale SSH epochs.
+pub struct InputBudget(Arc<AtomicUsize>);
+
+impl Default for InputBudget {
+    fn default() -> Self {
+        Self(Arc::new(AtomicUsize::new(MAX_INPUT_BYTES)))
+    }
+}
+
+pub struct InputChunk {
     bytes: Vec<u8>,
+    reservation: InputReservation,
+}
+
+pub struct InputReservation {
+    len: usize,
     remaining: Arc<AtomicUsize>,
 }
 
-impl Drop for InputChunk {
+impl InputChunk {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// For APIs taking ownership of the bytes. Hold the guard across the await.
+    pub fn into_parts(self) -> (Vec<u8>, InputReservation) {
+        (self.bytes, self.reservation)
+    }
+}
+
+impl Drop for InputReservation {
     fn drop(&mut self) {
         // Includes the in-flight write until it finishes. Failed sends and
         // pending chunks discarded on writer exit refund their budget too.
-        self.remaining
-            .fetch_add(self.bytes.len(), Ordering::Relaxed);
+        self.remaining.fetch_add(self.len, Ordering::Relaxed);
     }
 }
 
 impl PtyInput {
     fn channel() -> (Self, mpsc::Receiver<InputChunk>) {
         let (tx, rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
-        let remaining = Arc::new(AtomicUsize::new(MAX_INPUT_BYTES));
-        (Self { tx, remaining }, rx)
+        (
+            Self {
+                tx,
+                budget: InputBudget::default(),
+            },
+            rx,
+        )
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), TerminalError> {
-        if bytes.len() > MAX_INPUT_BYTES {
-            return Err("PTY input exceeds the 8 MiB limit".into());
-        }
-        // Reserve the entire write before copying, never a partial paste.
-        let mut remaining = self.remaining.load(Ordering::Relaxed);
-        loop {
-            let next = remaining.checked_sub(bytes.len()).ok_or(INPUT_FULL)?;
-            match self.remaining.compare_exchange_weak(
-                remaining,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => remaining = actual,
-            }
-        }
         self.tx
-            .try_send(InputChunk {
-                bytes: bytes.to_vec(),
-                remaining: self.remaining.clone(),
-            })
+            .try_send(self.budget.reserve(bytes, "PTY")?)
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => INPUT_FULL.into(),
                 mpsc::TrySendError::Disconnected(_) => "PTY input is closed".into(),
             })
+    }
+}
+
+impl InputBudget {
+    pub fn reserve(&self, bytes: &[u8], transport: &str) -> Result<InputChunk, TerminalError> {
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(format!("{transport} input exceeds the 8 MiB limit"));
+        }
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
+                free.checked_sub(bytes.len())
+            })
+            .map_err(|_| {
+                if transport == "PTY" {
+                    INPUT_FULL.to_owned()
+                } else {
+                    format!("{transport} input queue full. Retry later.")
+                }
+            })?;
+        Ok(InputChunk {
+            reservation: InputReservation {
+                len: bytes.len(),
+                remaining: self.0.clone(),
+            },
+            bytes: bytes.to_vec(),
+        })
     }
 }
 
@@ -849,6 +885,19 @@ mod tests {
             let _ = sender.send(event.clone());
         });
         receiver
+    }
+
+    #[test]
+    fn owned_async_input_holds_credit_until_completion_and_is_session_local() {
+        let first = InputBudget::default();
+        let other = InputBudget::default();
+        let bytes = vec![1; MAX_INPUT_BYTES];
+        let (payload, credit) = first.reserve(&bytes, "SSH").unwrap().into_parts();
+        drop(payload);
+        assert!(first.reserve(b"x", "SSH").is_err());
+        assert!(other.reserve(b"x", "SSH").is_ok());
+        drop(credit);
+        assert!(first.reserve(&bytes, "SSH").is_ok());
     }
 
     #[test]

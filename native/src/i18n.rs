@@ -108,6 +108,28 @@ impl Language {
             "Idle timeout (minutes)" => "空闲超时（分钟）",
             "Clipboard" => "剪贴板",
             "Copy selected text automatically" => "选中文字时自动复制",
+            "Copy selection with Ctrl+C" => "用 Ctrl+C 复制选中文字",
+            "Without a selection, Ctrl+C interrupts the running command." => {
+                "无选区时，Ctrl+C 中断当前命令。"
+            }
+            "Bookmarks saved · Could not remove a saved login" => {
+                "书签已保存，但未能清理关联的登录凭据"
+            }
+            "inputs queued" => "个目标已接受输入",
+            "Broadcast paused · Check targets" => "广播已暂停，请重新核对目标",
+            "Apply the pending copy before staging another operation" => {
+                "请先应用待处理副本，再进行下一次同步、导入或分享"
+            }
+            "Workspace changed since staging · Review before typing APPLY REPLACE" => {
+                "暂存后工作区已修改。请先核对，确认覆盖时输入 APPLY REPLACE"
+            }
+            "No pending copy" => "没有待应用的副本",
+            "Review the staged result, then Apply copy" => "请检查暂存结果，然后选择「应用副本」",
+            "Copy applied and saved" => "副本已应用并保存",
+            "Bookmarks changed on disk · Reopen the workspace" => {
+                "磁盘上的书签已更改，请重新打开工作区"
+            }
+            "Save and reopen the imported workspace first" => "请先保存并重新打开导入的工作区",
             "Ctrl+C copies a selection. With no selection it interrupts the running command." => {
                 "有选区时 Ctrl+C 复制文字，无选区时中断当前命令。"
             }
@@ -781,8 +803,8 @@ impl Language {
             "Type PULL to retrieve a copy into isolated staging" => {
                 "输入 PULL 将副本拉取到隔离的临时目录"
             }
-            "Type APPLY to replace in-memory bookmarks and display settings · Save separately" => {
-                "输入 APPLY 替换内存中的书签和显示设置，需另行保存"
+            "Type APPLY to save staged bookmarks and display settings" => {
+                "输入 APPLY 应用并保存暂存的书签和显示设置"
             }
             "Group | label | SHARE · 24 hours, one redemption" => {
                 "分组 | 标签 | SHARE · 24 小时有效，仅可兑换一次"

@@ -289,19 +289,25 @@ impl Desktop {
         if self.ui.form.is_some() || self.ui.ssh_dialog_open() || self.ui.picker.is_some() {
             return false;
         }
-        if !self
+        let delivery = self
             .tabs
             .focused()
-            .update(cx, |pane, cx| pane.send_command(data.as_bytes(), cx))
-        {
-            self.ui.message = "Could not send to this session".into();
+            .update(cx, |pane, cx| pane.send_command(data.as_bytes(), cx));
+        let lang = Language::from_settings(&self.ui.profile.settings);
+        if self.ui.live {
+            self.ui.message = delivery.summary(lang);
+        } else if let Some(error) = delivery.failures.first() {
+            self.ui.message = format!("{} · {error}", lang.tr("Could not send to this session"));
+        } else {
+            self.ui.message.clear();
+        }
+        if !delivery.failures.is_empty() {
             cx.notify();
             return false;
         }
         if !raw {
             self.ui.input.history.push(text)
         }
-        self.ui.message.clear();
         if InputBar::height(&self.ui.profile.settings) > 0.
             && self.ui.profile.settings["showInputBar"] != false
         {

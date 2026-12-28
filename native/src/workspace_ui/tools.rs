@@ -194,7 +194,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Apply copy",
                 "apply",
-                "Type APPLY to replace in-memory bookmarks and display settings · Save separately",
+                "Type APPLY to save staged bookmarks and display settings",
             ),
             Tool(
                 "Share folder",
@@ -333,6 +333,19 @@ impl Tools {
 impl Desktop {
     pub(crate) fn watch_services(&mut self, cx: &mut Context<Self>) {
         let Some(flow) = current() else { return };
+        if !self.ui.imported && self.ui.path.is_some() {
+            match flow
+                .staging()
+                .and_then(|stage| stage.recover(&self.ui.profile))
+            {
+                Ok(true) => {
+                    self.ui.hub.pending_copy = true;
+                    self.ui.message = "Review the staged result, then Apply copy".into();
+                }
+                Ok(false) => {}
+                Err(error) => self.ui.message = error,
+            }
+        }
         self.refresh_account(cx);
         self.watch_sharing(cx);
         cx.spawn(async move |view, cx| {
@@ -351,6 +364,11 @@ impl Desktop {
                             let lang = Language::from_settings(&d.ui.profile.settings);
                             if name=="hub-sync" {d.sync_finished(v==true,cx);continue;}
                             if name=="hub-account" {d.refresh_account(cx);continue;}
+                            if name=="pending-copy" {
+                                d.ui.hub.pending_copy = flow.root.join("pending-copy").is_file();
+                                if !d.ui.hub.pending_copy { continue; }
+                                d.ui.message = "Review the staged result, then Apply copy".into();
+                            }
                             let tools = &mut d.ui.tools;
                             if name=="panel-result"{tools.receive_panel(v);continue}
                             if name=="remote-directory"{
@@ -375,7 +393,8 @@ impl Desktop {
                                 }
                                 if let Some(txt) = v["text"].as_str() {
                                     if tools.answer.len() < 64000 {
-                                        tools.answer.push_str(txt)
+                                        let end = txt.floor_char_boundary((64000 - tools.answer.len()).min(txt.len()));
+                                        tools.answer.push_str(&txt[..end])
                                     }
                                     tools.append(txt);
                                 }
@@ -393,31 +412,6 @@ impl Desktop {
                                             .or(v["kind"].as_str())
                                             .unwrap_or("done")
                                     ))
-                                }
-                            } else if name == "apply-copy" {
-                                match Profile::import(v["settings"].clone(), v["bookmarks"].clone())
-                                {
-                                    Ok(copy) => {
-                                        if matches!(d.ui.form, Some((Form::Rename(_), _))) {
-                                            d.ui.form = None;
-                                        }
-                                        if let Some(sidebar) = &mut d.ui.bookmarks {
-                                            sidebar.removing = None;
-                                        }
-                                        d.ui.profile.bookmarks = copy.bookmarks;
-                                        for k in ["fontSize", "uiThemeMode"] {
-                                            d.ui.profile.settings[k] = copy.settings[k].clone()
-                                        }
-                                        for tab in &d.tabs.tabs {
-                                            for p in &tab.panes {
-                                                d.ui.configure(p, cx)
-                                            }
-                                        }
-                                        d.ui.tools
-                                            .append(lang.tr("Copy applied · Save to persist"));
-                                        d.ui.tools.append("\n");
-                                    }
-                                    Err(e) => tools.append(&e),
                                 }
                             } else {
                                 if name == "ssh-transfer-progress"
@@ -573,6 +567,42 @@ impl Desktop {
         let lang = Language::from_settings(&self.ui.profile.settings);
         let label = lang.tr(label);
         let delete_email = self.ui.tools.delete_email.take();
+        let workspace = self.ui.path.clone();
+        if self.ui.imported
+            && matches!(
+                cmd,
+                "sync" | "sync-delete" | "pull" | "publish" | "import" | "apply"
+            )
+        {
+            return Err("Save and reopen the imported workspace first".into());
+        }
+        if cmd == "apply" {
+            if !matches!(text, "APPLY" | "APPLY REPLACE") {
+                return Err("Expected APPLY".into());
+            }
+            let _guard = flow
+                .sync
+                .try_lock()
+                .map_err(|_| "A sync is already running")?;
+            let staging = flow.staging()?;
+            let path = self
+                .ui
+                .path
+                .as_deref()
+                .ok_or("No preview profile in this mode")?;
+            let next = staging.apply(&self.ui.profile, path, text == "APPLY REPLACE")?;
+            self.ui.install_profile(next);
+            for tab in &self.tabs.tabs {
+                for p in &tab.panes {
+                    self.ui.configure(p, cx);
+                }
+            }
+            staging.acknowledge()?;
+            self.ui.hub.pending_copy = false;
+            self.ui.tools.append(lang.tr("Copy applied and saved"));
+            self.ui.tools.append("\n");
+            return Ok(());
+        }
         if cmd == "delete-check" {
             let email = text
                 .strip_prefix("DELETE ")
@@ -884,11 +914,8 @@ impl Desktop {
             }
             "pull" => {
                 confirm(0, "PULL")?;
+                stage = Some(self.ui.profile.clone());
                 ("cloud_sync_pull", json!({"replace":false}))
-            }
-            "apply" => {
-                confirm(0, "APPLY")?;
-                ("apply-copy", json!({}))
             }
             "unpublish" => {
                 confirm(1, "REVOKE")?;
@@ -1014,7 +1041,6 @@ impl Desktop {
                     "sync"
                         | "sync-delete"
                         | "pull"
-                        | "apply"
                         | "publish"
                         | "import"
                         | "login"
@@ -1043,25 +1069,9 @@ impl Desktop {
                     svc::account::auraxlab_account_delete(app.clone(), app.state(), password).await?;
                     return Ok(json!("Account deleted"));
                 }
-                if let Some(profile) = stage {
-                    let mut s = svc::settings::get_settings(app.clone())?;
-                    s.font_size = profile.font_size() as _;
-                    s.ui_theme_mode = if profile.light() {
-                        svc::settings::UiThemeMode::Light
-                    } else {
-                        svc::settings::UiThemeMode::Dark
-                    };
-                    svc::settings::save_settings(app.clone(), s)?;
-                    svc::stage(&app, json!(profile.bookmarks))?;
-                }
-                if api == "apply-copy" {
-                    if !flow.root.join("connections.json").is_file() {
-                        return Err("Pull or merge a copy first".into());
-                    }
-                    let s = svc::settings::get_settings(app.clone())?;
-                    return Ok(
-                        json!({"settings":{"fontSize":s.font_size,"uiThemeMode":s.ui_theme_mode},"bookmarks":svc::bookmarks(&app)?}),
-                    );
+                let staging = stage.as_ref().map(|_| flow.staging()).transpose()?;
+                if let (Some(profile), Some(staging)) = (&stage, &staging) {
+                    staging.prepare(profile, workspace.as_deref().ok_or("No preview profile in this mode")?)?;
                 }
                 if matches!(cmd, "pull" | "sync" | "sync-delete") {
                     app.invoke("set_sync_config",json!({"input":{"includeSettings":true,"includeKnownHosts":false,"includeCredentials":false,"autoSync":false,"deviceLabel":if MAC_SANDBOX { "AuraTerm" } else { "Native Preview" }}})).await?;
@@ -1082,7 +1092,15 @@ impl Desktop {
                 if cmd == "grant" && app.invoke("assist_status", json!({})).await?["localSessionId"] != id {
                     return Err("Focus the hosted pane to grant control".into());
                 }
-                let mut value = app.invoke(api, data).await?;
+                let pending = stage.as_ref().zip(staging.as_ref()).filter(|_| cmd != "publish");
+                if let Some((profile, staging)) = pending {
+                    staging.begin(profile)?;
+                }
+                let response = app.invoke(api, data).await;
+                if let Some((profile, staging)) = pending && staging.finish(profile)? {
+                    flow.report("pending-copy", json!(lang.tr("Review the staged result, then Apply copy")));
+                }
+                let mut value = response?;
                 if matches!(cmd, "host" | "switch" | "share" | "temporary") && flow.stream(&id).is_err() {
                     flow.stop_sharing(&id);
                     return Err("Pane closed while starting the share".into());
@@ -1094,12 +1112,6 @@ impl Desktop {
                             json!({"format":"auraterm","content":value}),
                         )
                         .await?;
-                }
-                if cmd == "import" {
-                    flow.report(
-                        "Import",
-                        json!("Review the staged result, then Apply copy and Save"),
-                    )
                 }
                 if matches!(cmd, "grant" | "relay-grant") {
                     flow.approve(&id, epoch, 60)?
@@ -1117,7 +1129,7 @@ impl Desktop {
             if matches!(cmd,"login"|"enable"|"delete-password"|"auraxlab_account_logout"|"auraxlab_account_refresh") {flow.report("hub-account",Value::Null)}
             match result{
                 Ok(v) if side.is_some()=>flow.report("panel-result",json!({"id":id,"revision":revision,"kind":if cmd=="ls"{"ls"}else{"tunnels"},"data":v})),
-                Ok(v) if api!="ai_chat_start"=>flow.report(if api=="apply-copy"{api}else{label},v),
+                Ok(v) if api!="ai_chat_start"=>flow.report_result(label,v),
                 Ok(_)=>{}
                 Err(e)=>{
                     if matches!(cmd,"ask"|"ask-context"){
@@ -1127,7 +1139,7 @@ impl Desktop {
                     }
                     if cmd=="temporary" { flow.cancel_bridge(epoch); }
                     if matches!(cmd,"put"|"get"){flow.report("transfer-ended",transfer)}
-                    flow.report(label,json!(e));
+                    flow.report_result(label,json!(lang.tr(&e)));
                 }
             }
         });

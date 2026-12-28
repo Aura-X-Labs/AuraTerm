@@ -6,8 +6,8 @@ use crate::{
 };
 use auraterm_session_core::{
     pty_broker::{
-        CloseReason, LocalTerminalPort, OpenTerminalRequest, PortablePtyAdapter, TerminalHandle,
-        TerminalSize,
+        CloseReason, INPUT_QUEUE_CAPACITY, InputBudget, InputChunk, LocalTerminalPort,
+        OpenTerminalRequest, PortablePtyAdapter, TerminalHandle, TerminalSize,
     },
     terminal_event_hub::TerminalEvent,
 };
@@ -28,10 +28,11 @@ pub mod route;
 pub use endpoint::Endpoint;
 
 enum Command {
-    Write(Vec<u8>),
+    Write(InputChunk),
     Resize(TerminalSize),
 }
 struct Handle {
+    budget: InputBudget,
     tx: mpsc::SyncSender<Command>,
     cancel: Arc<AtomicBool>,
     rx: Option<mpsc::Receiver<TerminalEvent>>,
@@ -45,7 +46,7 @@ impl TerminalHandle for Handle {
             return Err("Disconnected".into());
         }
         self.tx
-            .try_send(Command::Write(b.to_vec()))
+            .try_send(Command::Write(self.budget.reserve(b, "Terminal")?))
             .map_err(|e| e.to_string())
     }
     fn resize(&self, s: TerminalSize) -> Result<(), String> {
@@ -82,7 +83,7 @@ impl LocalTerminalPort for Endpoint {
             }
             _ => {}
         }
-        let (tx, commands) = mpsc::sync_channel(128);
+        let (tx, commands) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (out, rx) = mpsc::sync_channel(32);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -96,6 +97,7 @@ impl LocalTerminalPort for Endpoint {
             ));
         });
         Ok(Box::new(Handle {
+            budget: InputBudget::default(),
             tx,
             cancel,
             rx: Some(rx),
@@ -106,6 +108,29 @@ impl LocalTerminalPort for Endpoint {
 enum Link {
     Bytes(OpenedLink),
     Telnet(TcpStream, Box<TelnetIacFilter>),
+}
+
+#[test]
+fn transport_rejects_whole_pastes_and_refunds_failed_sends() {
+    use auraterm_session_core::pty_broker::MAX_INPUT_BYTES;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = Handle {
+        tx,
+        budget: InputBudget::default(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx: None,
+    };
+    let bytes = vec![7; MAX_INPUT_BYTES + 1];
+    assert!(handle.write(&bytes).is_err());
+    assert!(rx.try_recv().is_err());
+    handle.write(b"x").unwrap();
+    assert!(handle.write(b"full").is_err());
+    drop(rx.recv().unwrap());
+    handle.write(&bytes[..MAX_INPUT_BYTES]).unwrap();
+    let writing = rx.recv().unwrap();
+    assert!(handle.write(b"x").is_err());
+    drop(writing);
+    handle.write(b"ok").unwrap();
 }
 
 fn pump(
@@ -209,7 +234,7 @@ fn pump(
                     break;
                 }
                 if let Command::Write(b) = cmd
-                    && let Err(e) = sink.write_data(&b)
+                    && let Err(e) = sink.write_data(b.bytes())
                 {
                     cancelled.store(true, Ordering::Release);
                     let _ = errors.send(TerminalEvent::Exit(e));
@@ -247,8 +272,10 @@ fn pump(
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let b = match cmd {
-                    Command::Write(data) => telnet_escape_outbound(&data, codec.binary_out()),
+                let b = match &cmd {
+                    Command::Write(data) => {
+                        telnet_escape_outbound(data.bytes(), codec.binary_out())
+                    }
                     Command::Resize(s) => codec.update_window_size(s.cols, s.rows),
                 };
                 stream.write_all(&b).map_err(|e| e.to_string())?;

@@ -154,10 +154,9 @@ impl Dialog {
             Keyboard => {
                 let mut rows = vec![
                     header("Clipboard"),
-                    toggle("Copy selected text automatically", "/ctrlCCopy"),
-                    note(
-                        "Ctrl+C copies a selection. With no selection it interrupts the running command.",
-                    ),
+                    toggle("Copy selected text automatically", "/copyOnSelect"),
+                    toggle("Copy selection with Ctrl+C", "/ctrlCCopy"),
+                    note("Without a selection, Ctrl+C interrupts the running command."),
                     toggle("Paste with Ctrl+V", "/ctrlVPaste"),
                     toggle("Paste with middle click", "/middleClickPaste"),
                     header("Shortcuts"),

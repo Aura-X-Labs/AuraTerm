@@ -7,14 +7,14 @@ use auraterm_services::{
 };
 use auraterm_session_core::{
     pty_broker::{
-        CloseReason, LocalTerminalPort, OpenTerminalRequest, PtyBroker, PtyLease, TerminalHandle,
-        TerminalSize,
+        CloseReason, InputBudget, InputChunk, LocalTerminalPort, OpenTerminalRequest, PtyBroker,
+        PtyLease, TerminalHandle, TerminalSize,
     },
     terminal_event_hub::{SubscriptionToken, TerminalEvent, TerminalEventHub},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -26,8 +26,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod notices;
 mod preferences;
+mod staging;
 pub use preferences::Highlight;
+pub use staging::Staging;
 static FLOW: OnceLock<Workflows> = OnceLock::new();
 pub fn current() -> Option<&'static Workflows> {
     FLOW.get()
@@ -45,7 +48,7 @@ pub fn initialize(root: PathBuf) -> Result<(), String> {
 struct Router {
     streams: Mutex<HashMap<String, Arc<Stream>>>,
     events: TerminalEventHub,
-    notices: Mutex<VecDeque<(String, Value)>>,
+    notices: Mutex<notices::Notices>,
     guests: Mutex<HashMap<String, mpsc::SyncSender<TerminalEvent>>>,
 }
 impl Router {
@@ -69,11 +72,7 @@ impl Router {
             }
             return;
         }
-        let mut q = self.notices.lock().unwrap();
-        if q.len() >= 256 {
-            q.pop_front();
-        }
-        q.push_back((name.into(), value));
+        self.notices.lock().unwrap().push(name, value);
     }
     fn get(&self, id: &str) -> Result<Arc<Stream>, String> {
         self.streams
@@ -247,7 +246,10 @@ impl Workflows {
         }
     }
     pub fn drain(&self) -> Vec<(String, Value)> {
-        self.router.notices.lock().unwrap().drain(..).collect()
+        self.router.notices.lock().unwrap().drain()
+    }
+    pub fn report_result(&self, name: &str, value: Value) {
+        self.router.notices.lock().unwrap().result(name, value)
     }
     pub fn report(&self, name: &str, value: Value) {
         self.router.notify(name, value)
@@ -494,7 +496,8 @@ pub struct GuestPort(pub Mutex<Option<(bool, Value)>>);
 struct GuestHandle {
     id: String,
     relay: bool,
-    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    tx: tokio::sync::mpsc::Sender<InputChunk>,
+    budget: InputBudget,
     events: Option<mpsc::Receiver<TerminalEvent>>,
     closed: bool,
 }
@@ -506,7 +509,7 @@ impl LocalTerminalPort for GuestPort {
         args["id"] = json!(id);
         let (out, events) = mpsc::sync_channel(128);
         flow.router.guests.lock().unwrap().insert(id.clone(), out);
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<InputChunk>(64);
         let name = id.clone();
         services::runtime().spawn(async move {
             let id = name;
@@ -542,7 +545,7 @@ impl LocalTerminalPort for GuestPort {
                     .app
                     .invoke(
                         input,
-                        json!({"id":id,"data":String::from_utf8_lossy(&bytes)}),
+                        json!({"id":id,"data":String::from_utf8_lossy(bytes.bytes())}),
                     )
                     .await
                 {
@@ -551,6 +554,7 @@ impl LocalTerminalPort for GuestPort {
             }
         });
         Ok(Box::new(GuestHandle {
+            budget: InputBudget::default(),
             id,
             relay,
             tx,
@@ -564,7 +568,9 @@ impl TerminalHandle for GuestHandle {
         self.events.take()
     }
     fn write(&self, b: &[u8]) -> Result<(), String> {
-        self.tx.try_send(b.to_vec()).map_err(|e| e.to_string())
+        self.tx
+            .try_send(self.budget.reserve(b, "Guest")?)
+            .map_err(|e| e.to_string())
     }
     // The host owns the shared grid.
     fn resize(&self, _: TerminalSize) -> Result<(), String> {

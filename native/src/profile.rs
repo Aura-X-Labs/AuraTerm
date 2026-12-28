@@ -307,6 +307,22 @@ impl Profile {
 
     /// Preserve on-disk tabs and unrelated unsaved changes.
     pub fn save_preferences(&self, path: &Path, settings: bool, books: bool) -> Result<(), String> {
+        self.persist_fields(path, settings, books, false)
+    }
+
+    /// Apply a service copy without implicitly saving open tabs or local drafts.
+    #[cfg(feature = "workflows")]
+    pub fn save_copy(&self, path: &Path) -> Result<(), String> {
+        self.persist_fields(path, false, true, true)
+    }
+
+    fn persist_fields(
+        &self,
+        path: &Path,
+        settings: bool,
+        books: bool,
+        display: bool,
+    ) -> Result<(), String> {
         if !settings && !books {
             return Ok(());
         }
@@ -318,7 +334,7 @@ impl Profile {
         if doc["nativePreview"] != 1 || !doc["settings"].is_object() {
             return Err("Not an AuraTerm preview snapshot".into());
         }
-        if settings {
+        if settings || display {
             for k in [
                 "language",
                 "fontSize",
@@ -330,6 +346,7 @@ impl Profile {
                 "logFileNameTemplate",
                 "zmodemDownloadPath",
                 "ctrlCCopy",
+                "copyOnSelect",
                 "ctrlVPaste",
                 "middleClickPaste",
                 "showInputBar",
@@ -338,7 +355,9 @@ impl Profile {
                 "theme",
                 "autoOpenSftp",
             ] {
-                if let Some(v) = self.settings.get(k) {
+                if (settings || matches!(k, "fontSize" | "uiThemeMode"))
+                    && let Some(v) = self.settings.get(k)
+                {
                     doc["settings"][k] = v.clone();
                 }
             }

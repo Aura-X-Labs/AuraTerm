@@ -167,7 +167,6 @@ pub(super) struct Ui {
     native_master: Arc<auraterm_native::ssh::MasterUnlock>,
     #[cfg(feature = "workflows")]
     legacy_login: bool,
-    #[cfg(feature = "workflows")]
     imported: bool,
     bookmarks: Option<bookmarks::Sidebar>,
     preferences: Option<preferences::Dialog>,
@@ -197,6 +196,91 @@ fn make_broker(port: impl LocalTerminalPort + 'static) -> Arc<PtyBroker> {
 }
 
 impl Ui {
+    // Imported previews are drafts until the explicit workspace Save action.
+    fn edit_bookmark(
+        &mut self,
+        change: impl FnOnce(&mut Profile) -> Result<String, String>,
+    ) -> Result<(), String> {
+        let mut next = self.profile.clone();
+        let id = change(&mut next)?;
+        if !self.imported
+            && let Some(path) = &self.path
+        {
+            next.save_bookmark(path, &id)?;
+        }
+        self.install_profile(next);
+        Ok(())
+    }
+
+    // Only called after persistence succeeds. A cleanup error must never restore
+    // stale bookmarks in memory or cause a successful edit to be submitted twice.
+    fn install_profile(&mut self, next: Profile) {
+        #[cfg(feature = "workflows")]
+        let removed = {
+            let retained = next
+                .bookmarks
+                .iter()
+                .filter_map(|v| v["id"].as_str())
+                .collect::<std::collections::HashSet<_>>();
+            self.profile
+                .bookmarks
+                .iter()
+                .filter_map(|b| {
+                    let id = b["id"].as_str()?;
+                    if retained.contains(id) {
+                        return None;
+                    }
+                    self.bookmark_login(id, false)
+                })
+                .collect::<Vec<_>>()
+        };
+        self.profile = next;
+        if let Some(sidebar) = &mut self.bookmarks {
+            sidebar.removing = None;
+        }
+        #[cfg(feature = "workflows")]
+        for login in removed {
+            if login.forget().is_err() {
+                self.message = "Bookmarks saved · Could not remove a saved login".into();
+            }
+        }
+    }
+
+    fn add_bookmark(&mut self, name: &str, target: &Endpoint) -> Result<(), String> {
+        self.edit_bookmark(|next| {
+            next.bookmark(name, target)?;
+            next.bookmarks
+                .last()
+                .and_then(|b| b["id"].as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| "Bookmark changed".into())
+        })
+    }
+
+    fn change_bookmark(&mut self, index: usize, name: Option<&str>) -> Result<(), String> {
+        self.edit_bookmark(|next| {
+            let id = next
+                .bookmarks
+                .get(index)
+                .and_then(|b| b["id"].as_str())
+                .filter(|id| !id.is_empty())
+                .ok_or("Bookmark changed")?
+                .to_owned();
+            if next.bookmarks.iter().filter(|b| b["id"] == id).count() != 1 {
+                return Err("Bookmark changed".into());
+            }
+            if let Some(name) = name {
+                if name.trim().is_empty() {
+                    return Err("Enter a bookmark name".into());
+                }
+                next.bookmarks[index]["name"] = json!(name.trim());
+            } else {
+                next.bookmarks.remove(index);
+            }
+            Ok(id)
+        })
+    }
+
     #[cfg(feature = "workflows")]
     fn bookmark_login(
         &self,
@@ -235,11 +319,11 @@ impl Ui {
             return Ok(());
         };
         if let Some(login) = self.bookmark_login(&id, false) {
+            self.edit_bookmark(|next| {
+                next.bookmarks[index]["skipLegacyLogin"] = json!(true);
+                Ok(id)
+            })?;
             login.forget()?;
-            self.profile.bookmarks[index]["skipLegacyLogin"] = json!(true);
-            if let Some(path) = &self.path {
-                self.profile.save_bookmark(path, &id)?;
-            }
             self.message = "Saved login removed for this bookmark".into();
         }
         Ok(())
@@ -254,8 +338,8 @@ impl Ui {
             .path
             .as_ref()
             .ok_or("No preview profile in this mode")?;
-        let b = self
-            .profile
+        let mut next = self.profile.clone();
+        let b = next
             .bookmarks
             .iter_mut()
             .find(|v| v["id"] == id)
@@ -277,7 +361,9 @@ impl Ui {
         for (i, hop) in route.jump_hosts.iter().enumerate() {
             b["jumpHosts"][i]["hostFingerprint"] = json!(hop.host_fingerprint);
         }
-        self.profile.save_bookmark(path, id)
+        next.save_bookmark(path, id)?;
+        self.profile = next;
+        Ok(())
     }
 
     fn ssh_dialog_open(&self) -> bool {
@@ -296,10 +382,7 @@ impl Ui {
             [] => profile::default_path(),
             [flag, file] if flag == "--profile" => Some(PathBuf::from(file)),
             [flag, settings, bookmarks] if flag == "--import" => {
-                #[cfg(feature = "workflows")]
-                {
-                    ui.imported = true;
-                }
+                ui.imported = true;
                 ui.profile = Profile::import(
                     profile::read(settings.as_ref())?,
                     profile::read(bookmarks.as_ref())?,
@@ -434,7 +517,12 @@ impl Ui {
 impl Desktop {
     fn disarm(&mut self, cx: &mut Context<Self>) {
         if self.ui.live {
-            self.tabs.focused().update(cx, |p, _| p.recipients.clear());
+            self.tabs.focused().update(cx, |p, cx| {
+                p.recipients.clear();
+                p.broadcast_error = None;
+                cx.notify();
+            });
+            self.ui.message.clear();
             self.ui.live = false;
         }
     }
@@ -665,12 +753,12 @@ impl Desktop {
                 .update(cx, |p, _| p.record["title"] = json!(text)),
             Form::Bookmark => {
                 let ep = Endpoint::from_session(&self.tabs.focused().read(cx).record["session"])?;
-                self.ui.profile.bookmark(text, &ep)?;
+                self.ui.add_bookmark(text, &ep)?;
                 let sidebar = bookmarks::Sidebar::new(cx);
                 sidebar.scroll.scroll_to_bottom();
                 self.ui.bookmarks = Some(sidebar);
             }
-            Form::Rename(i) => self.ui.profile.bookmarks[i]["name"] = json!(text),
+            Form::Rename(i) => self.ui.change_bookmark(i, Some(text))?,
         }
         Ok(())
     }
@@ -913,18 +1001,7 @@ impl Desktop {
                     sidebar.removing = Some(i);
                 }
             }
-            Delete(i) => {
-                #[cfg(feature = "workflows")]
-                if let Some(id) = self.ui.profile.bookmarks[i]["id"].as_str()
-                    && let Some(login) = self.ui.bookmark_login(id, false)
-                {
-                    login.forget()?;
-                }
-                self.ui.profile.bookmarks.remove(i);
-                if let Some(sidebar) = &mut self.ui.bookmarks {
-                    sidebar.removing = None;
-                }
-            }
+            Delete(i) => self.ui.change_bookmark(i, None)?,
             Save => {
                 let path = self
                     .ui
@@ -1661,9 +1738,19 @@ impl Render for Desktop {
         }
         if self.label == "Local" && (self.ui.live || !self.ui.message.is_empty()) {
             let status = if self.ui.live {
-                "Broadcast active · sending to all orange panes"
+                let pane = self.tabs.focused().read(cx);
+                if let Some(error) = &pane.broadcast_error {
+                    error.clone()
+                } else {
+                    format!(
+                        "{} ({})  {}",
+                        lang.tr("Broadcast active · sending to all orange panes"),
+                        pane.recipients.len() + 1,
+                        self.ui.message
+                    )
+                }
             } else {
-                &self.ui.message
+                lang.status(&self.ui.message)
             };
             content = content.child(
                 div()
@@ -1672,7 +1759,7 @@ impl Render for Desktop {
                     .py_1()
                     .text_xs()
                     .text_color(rgb(if self.ui.live { 0xe5863f } else { fg }))
-                    .child(lang.status(status)),
+                    .child(status),
             );
         }
         let mut workspace = div().flex().flex_1().min_h_0().w_full().overflow_hidden();
@@ -1950,7 +2037,22 @@ impl Desktop {
                             if d.ui.ssh_dialog.is_some(){return false}
                             if d.ui.bookmarks.is_some() || d.ui.area.left()!=original_area.left() || d.ui.area.right()!=original_area.right(){return false}
                             if (tab.tree.geometry().1[0].ratio-0.4).abs()>0.01 || !tab.panes[3].read(cx).focused_at_draw{return false}
-                            println!("AURATERM_P2_SMOKE selected=2 excluded=2 search=ok bookmark=ok sidebar=ok theme=ok swap=ok resize=ok");
+                            // Simulate a target closing between arming and submitting.
+                            let other = tab.panes[0].clone();
+                            other.read(cx).session.disconnect();
+                            let paused = tab.panes[3].update(cx, |p,cx| {
+                                p.recipients = vec![other.downgrade()];
+                                let partial = p.send_command(b" ",cx);
+                                let again = p.send_command(b" ",cx);
+                                partial.accepted == 1 && partial.failures.len() == 1
+                                    && again.accepted == 0 && p.broadcast_error.is_some()
+                            });
+                            if !paused {
+                                eprintln!("P2 failed to pause after partial broadcast");
+                                w.remove_window();
+                                return true
+                            }
+                            println!("AURATERM_P2_SMOKE selected=2 excluded=2 search=ok bookmark=ok sidebar=ok theme=ok swap=ok resize=ok partial_broadcast=paused");
                             passed.store(true,Ordering::Release);
                             w.remove_window();return true
                         }
@@ -2065,6 +2167,61 @@ mod connection_tests {
 #[cfg(all(test, feature = "workflows"))]
 mod login_tests {
     use super::*;
+
+    #[test]
+    fn sidebar_edits_persist_only_the_changed_bookmark_and_preserve_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut ui = Ui {
+            path: Some(path.clone()),
+            ..Default::default()
+        };
+        ui.profile.settings["workspaceState"] = json!({"tabs":["draft"]});
+        ui.add_bookmark("first", &Endpoint::Local).unwrap();
+        ui.change_bookmark(0, Some("changed")).unwrap();
+        let saved = Profile::load(&path).unwrap();
+        assert_eq!(saved.bookmarks[0]["name"], "changed");
+        assert!(saved.settings["workspaceState"].is_null());
+        ui.change_bookmark(0, None).unwrap();
+        assert!(Profile::load(&path).unwrap().bookmarks.is_empty());
+        ui.imported = true;
+        ui.add_bookmark("draft", &Endpoint::Local).unwrap();
+        assert!(Profile::load(&path).unwrap().bookmarks.is_empty());
+    }
+
+    #[test]
+    fn failed_bookmark_write_keeps_credentials_and_memory_intact() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut ui = Ui {
+            path: Some(path.clone()),
+            ..Default::default()
+        };
+        ui.profile
+            .bookmarks
+            .push(json!({"id":"one","protocol":"ssh","name":"old"}));
+        let vault = path.with_added_extension("ssh");
+        std::fs::create_dir(&vault).unwrap();
+        let file = vault.join(format!("{:x}.enc", Sha256::digest(b"one")));
+        std::fs::write(&file, b"test sentinel").unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        assert!(ui.change_bookmark(0, None).is_err());
+        assert!(ui.change_bookmark(0, Some("changed")).is_err());
+        assert!(ui.forget_login(0).is_err());
+        assert!(file.is_file());
+        assert_eq!(ui.profile.bookmarks[0]["name"], "old");
+        assert!(ui.profile.bookmarks[0]["skipLegacyLogin"].is_null());
+        std::fs::write(
+            &path,
+            json!({"nativePreview":1,"settings":{},"connections":ui.profile.bookmarks}).to_string(),
+        )
+        .unwrap();
+        ui.change_bookmark(0, None).unwrap();
+        assert!(!file.exists());
+        assert!(Profile::load(&path).unwrap().bookmarks.is_empty());
+    }
+
     #[test]
     fn remembering_stores_only_public_route_and_forgetting_disables_legacy_lookup() {
         let tmp = tempfile::tempdir().unwrap();
