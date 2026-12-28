@@ -26,7 +26,7 @@ def main():
         entitlements.write_bytes(plistlib.dumps({"com.apple.security.app-sandbox": True}))
         run("codesign", "--force", "--sign", "-", "--entitlements", entitlements, bundle)
         run("codesign", "--verify", "--strict", bundle)
-        actual = run("codesign", "-d", "--entitlements", "-", bundle, stdout=subprocess.PIPE)
+        actual = run("codesign", "-d", "--entitlements", "-", "--xml", bundle, stdout=subprocess.PIPE)
         if plistlib.loads(actual.stdout).get("com.apple.security.app-sandbox") is not True:
             raise RuntimeError("Sandbox entitlement missing")
         if "local=blocked" not in output(executable, "--store-policy-check"):

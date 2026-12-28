@@ -1,4 +1,4 @@
-.PHONY: all help run build build-native test test-native test-scripts clean update release
+.PHONY: all help run build build-native preview-macos test test-native test-scripts clean update release
 
 all: help
 
@@ -11,6 +11,10 @@ build: build-native
 
 build-native:
 	cargo build $(NATIVE) --release --features workflows
+
+preview-macos:
+	cargo build $(NATIVE) --release --features workflows,gpui/runtime_shaders --target-dir native/target
+	python3 scripts/native-preview/release.py local-macos native/target/release/auraterm-native native/target/preview
 
 test: test-native test-scripts
 	cargo test --locked --manifest-path crates/session-core/Cargo.toml
@@ -40,6 +44,7 @@ release:
 help:
 	@echo "  run           Start AuraTerm with optional NATIVE_ARGS"
 	@echo "  build         Build the optimized GPUI application (alias build-native)"
+	@echo "  preview-macos Build a new local Apple silicon preview app in its own directory"
 	@echo "  test          Run all Rust and Python tests"
 	@echo "  test-native   Test the native application and services"
 	@echo "  test-scripts  Test the baseline and packaging scripts"

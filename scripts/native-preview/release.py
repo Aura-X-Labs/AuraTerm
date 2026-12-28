@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from packages import ROOT, build, digest, output, run, target
+from packages import ROOT, build, digest, local_macos, output, run, target
 
 VERSION = tomllib.loads((ROOT / "native/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 CHANNEL = "auraterm-native-preview"
@@ -84,6 +84,9 @@ def verify(directory, trust, *, internal=False, installed=None, rollback=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="action", required=True)
+    local = cmds.add_parser("local-macos", help="Ad-hoc sign a new local preview without replacing any existing app.")
+    local.add_argument("binary", type=Path)
+    local.add_argument("out", type=Path)
     package = cmds.add_parser("package", help="Sign for private preview. No publishing.")
     package.add_argument("binary", type=Path)
     package.add_argument("out", type=Path)
@@ -104,6 +107,9 @@ def main():
             parser.error("--rollback requires --installed")
         print(json.dumps(verify(args.directory, args.public_key, internal=args.internal,
                                 installed=args.installed, rollback=args.rollback), indent=2))
+    elif args.action == "local-macos":
+        version(VERSION)
+        print(local_macos(args.binary.resolve(), VERSION, args.out.resolve()))
     elif args.action == "package":
         key = Path(os.environ["PREVIEW_SIGNING_KEY"]).resolve(strict=True)
         trusted = Path(os.environ["PREVIEW_TRUSTED_PUBLIC_KEY"]).resolve(strict=True)
