@@ -26,12 +26,12 @@
 从仓库根目录运行。需要 Rust 1.93.1、Python 3.11 以上、OpenSSL 和 [P0 平台依赖](../README.md)。Windows 另需 Inno Setup 6、Windows SDK 的 SignTool、MakeAppx 和 FXC。Ubuntu 使用 dpkg、fakeroot 和可用的 X11 桌面。macOS 使用 Xcode 命令行工具及可开窗的 arm64 会话，直接下载构建只启用 workflows。
 
 ```sh
-cargo test --manifest-path native/Cargo.toml --locked --all-features
-cargo clippy --manifest-path native/Cargo.toml --locked --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 python -m unittest discover -s scripts/native-preview -p 'test_*.py'
 git worktree add --detach ../AuraTerm-previous c060fee
-cargo build --manifest-path ../AuraTerm-previous/native/Cargo.toml --locked --release --features workflows
-cargo build --manifest-path native/Cargo.toml --locked --release --features workflows
+cargo build --manifest-path ../AuraTerm-previous/native/Cargo.toml --target-dir ../AuraTerm-previous/native/target --locked --release --features workflows
+cargo build --locked --release
 python scripts/native-preview/release.py drill --old ../AuraTerm-previous/native/target/release/auraterm-native --current native/target/release/auraterm --out native/target/p4/rehearsal
 ```
 

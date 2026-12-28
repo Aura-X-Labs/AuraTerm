@@ -7,6 +7,9 @@ on:
     paths:
       - '.github/workflows/gpui-p0.yml'
       - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
       - 'native/**'
       - 'scripts/gpui-baseline/**'
       - 'plans/gpui-baseline/fixtures/**'
@@ -37,9 +40,7 @@ jobs:
           toolchain: 1.93.0
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: |
-            crates/terminal-model -> target
-            native -> target
+          workspaces: . -> native/target
       - name: Install Linux window system and Vulkan driver
         if: runner.os == 'Linux'
         run: |

@@ -16,7 +16,7 @@
 
 | 对象 | 版本依据 | 复测方式 |
 |---|---|---|
-| 原生客户端 | [原生清单](../../native/Cargo.toml) 声明 Rust 1.93，采用 2024 版语法。[锁文件](../../native/Cargo.lock) 固定 GPUI 0.2.2、alacritty_terminal 0.26.0。后者声明 Rust 1.85，GPUI 未单独声明。 | [P0 工作流](../../.github/workflows/gpui-p0.yml) 在[三个目标上用 Rust 1.93.0 编译并开窗](results/README.md)。这是锁定依赖和默认功能下的项目支持下限。另有 Windows 1.93.1 和上表 1.101.0 的构建。 |
+| 原生客户端 | [原生清单](../../native/Cargo.toml) 声明 Rust 1.93，采用 2024 版语法。[锁文件](../../Cargo.lock) 固定 GPUI 0.2.2、alacritty_terminal 0.26.0。后者声明 Rust 1.85，GPUI 未单独声明。 | [P0 工作流](../../.github/workflows/gpui-p0.yml) 在[三个目标上用 Rust 1.93.0 编译并开窗](results/README.md)。这是锁定依赖和默认功能下的项目支持下限。另有 Windows 1.93.1 和上表 1.101.0 的构建。 |
 | 稳定版 Rust | [稳定版清单](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/Cargo.toml) 未声明项目下限。Tauri 2.11.5 自身声明 1.77.2，锁定的 `time` 0.3.55、`darling` 0.23.0 等已要求 1.88。 | Windows 本地已使用 1.93.1 构建，三平台可按上表复现。尚未测出稳定版各平台最早能完整编译的补丁版本。 |
 | 稳定版前端和 JS 对照 | [锁文件](../../package-lock.json) 中 Vite 8.2.2 和 jsdom 29.1.1 的 Node 范围交集为 `^20.19.0 \|\| ^22.13.0 \|\| >=24.0.0`。 | 完整复测使用 Node 24 和 `npm ci`。本地对照已使用 Node 20.20.0、npm 10.8.2。仅编译 GPUI 时无需前端。 |
 | P0 脚本 | Linux 的环境探测使用 Python 3.10 起提供的 `platform.freedesktop_os_release()`。 | CI 统一使用 Python 3.13，Ubuntu 24.04 另测了 3.12.3。记录完整版本及 `rustc -vV`、`cargo -V`、`node -v`、`npm -v`。 |
@@ -41,7 +41,7 @@ python scripts/gpui-baseline/p0.py --output window.json
 
 ### macOS arm64
 
-- 核对 `uname -m` 为 `arm64`，记录 `sw_vers`、`xcodebuild -version` 和 `xcrun --sdk macosx --show-sdk-version`。构建使用 bindgen 和 Clang。用 `xcrun --sdk macosx metal --version` 与 `xcrun --sdk macosx --find metallib` 检查预编译工具。任一检查失败时，`make run`、`make build` 和 `make test-native` 会启用 `gpui/runtime_shaders`。如需预编译着色器，按 [Apple 安装说明](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) 补齐 Metal Toolchain。
+- 核对 `uname -m` 为 `arm64`，记录 `sw_vers`、`xcodebuild -version` 和 `xcrun --sdk macosx --show-sdk-version`。构建使用 bindgen 和 Clang。macOS 目标默认启用 `gpui/runtime_shaders`，运行时编译着色器，无需另装 Metal Toolchain。
 - 在已登录图形会话中运行 `xcrun swift -e 'import Metal; print(MTLCopyAllDevices().map { $0.name })'`。设备列表为空时，`gpui-0.2.2/src/platform/mac/metal_renderer.rs` 会退出。改用具备 Metal 设备的 arm64 桌面复测。未取得探测结果时标记为未知。
 - 该版本 `src/platform/mac/window.rs` 的 `gpu_specs()` 固定返回 `None`。因此 `window.gpu` 为空时，结合设备枚举、系统版本和实际开窗结果记录。不能把候选设备列表当作 GPUI 选中设备的直接证据。
 

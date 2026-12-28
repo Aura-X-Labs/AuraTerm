@@ -1,9 +1,11 @@
 # AuraTerm development
 
 Follow the build and platform guidance in [README.md](README.md).
-Use `make run` for the GPUI application, `make build` for an optimized build and
-`make test` for the Rust and Python checks. The native Cargo workspace lives in
-`native/`. Run `cargo clippy --manifest-path native/Cargo.toml --locked --workspace --all-features --all-targets -- -D warnings` before submitting Rust changes.
+From the repository root, use `cargo run` for the GPUI application,
+`cargo build --release` for an optimized build and `cargo test` for the Rust
+workspace. Use `make test` for all features and Python checks. Run
+`cargo clippy --locked --workspace --all-features --all-targets -- -D warnings`
+before submitting Rust changes.
 
 Keep UI and input handling in `native/src`, in-process service handlers in
 `native/services` and protocol-independent session and grid code in `crates/`.
