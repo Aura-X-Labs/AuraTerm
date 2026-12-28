@@ -69,7 +69,7 @@ impl LocalTerminalPort for Load {
                     (start + Duration::from_millis(n)).saturating_duration_since(Instant::now()),
                 );
                 if tx
-                    .send(TerminalEvent::Output(log_record(n).into_bytes()))
+                    .send(TerminalEvent::Output(log_record(n).into_bytes().into()))
                     .is_err()
                 {
                     return;

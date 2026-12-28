@@ -31,6 +31,8 @@ tempfile = { version = "3", optional = true }
 auraterm-services = { path = "services", optional = true }
 regex = { version = "1", optional = true }
 async-channel = "2"
+async-io = "2"
+futures-lite = "2"
 auraterm-session-core = { path = "../crates/session-core" }
 auraterm-terminal-model = { path = "../crates/terminal-model" }
 serde = { version = "1", features = ["derive"] }

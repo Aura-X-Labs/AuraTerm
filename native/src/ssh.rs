@@ -248,7 +248,7 @@ impl Worker {
                         Some(ChannelMsg::Success) => break,
                         Some(ChannelMsg::Failure) => return Err(russh::Error::RequestDenied),
                         Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = self.out.send(TerminalEvent::Output(data.to_vec()));
+                            let _ = self.out.send(TerminalEvent::Output(data.to_vec().into()));
                         }
                         None | Some(ChannelMsg::Close | ChannelMsg::Eof) => {
                             return Err(russh::Error::Disconnect);
@@ -305,7 +305,7 @@ impl Worker {
             tokio::select! {
                 message=channel.wait()=>match message{
                     Some(ChannelMsg::Data{data}|ChannelMsg::ExtendedData{data,..})=>{
-                        if self.out.send(TerminalEvent::Output(data.to_vec())).is_err(){return Ok(())}
+                        if self.out.send(TerminalEvent::Output(data.to_vec().into())).is_err(){return Ok(())}
                     }
                     Some(ChannelMsg::Failure)=>return Err(Failure::Stop("SSH PTY or shell request rejected".into())),
                     Some(ChannelMsg::ExitStatus{..}|ChannelMsg::ExitSignal{..})=>exited=true,

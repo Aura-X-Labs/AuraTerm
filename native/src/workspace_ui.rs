@@ -182,6 +182,7 @@ pub(super) struct Ui {
     form: Option<(Form, Entity<Field>)>,
     message: String,
     query: String,
+    history_task: Option<gpui::Task<()>>,
     live: bool,
     drag: Option<Drag>,
     drop_zone: Option<(usize, Edge)>,
@@ -527,6 +528,7 @@ impl Desktop {
         }
     }
     pub fn reset_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.ui.history_task = None;
         self.disarm(cx);
         self.ui.menu = None;
         #[cfg(feature = "workflows")]
@@ -559,16 +561,75 @@ impl Desktop {
         self.ui.form = Some((form, f));
     }
     fn search(&mut self, repeat: bool, reverse: bool, cx: &mut Context<Self>) {
-        let found = self.tabs.focused().update(cx, |p, cx| {
+        let target = self.tabs.focused().downgrade();
+        let (ready, screen, previous, interaction) = self.tabs.focused().update(cx, |pane, cx| {
             cx.notify();
-            p.find(&self.ui.query, repeat, reverse)
+            (
+                pane.after_layout(),
+                pane.session.screen.clone(),
+                if repeat { pane.hit } else { None },
+                pane.interaction,
+            )
         });
-        self.ui.message = if found {
-            "Match · F3 next · Shift F3 previous"
-        } else {
-            "No match"
-        }
-        .into();
+        let query: Arc<str> = self.ui.query.as_str().into();
+        self.ui.message = "Searching history…".into();
+        // Replacing this task cancels the old scan at the next yield. Keep
+        // only the screen alive, never the pane or its PTY lease.
+        self.ui.history_task = Some(cx.spawn(async move |desktop, cx| {
+            if ready.recv().await.is_err() {
+                return;
+            }
+            for attempt in 0..3 {
+                let screen = screen.clone();
+                let query = query.clone();
+                let (search, hit) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut search = screen
+                            .lock()
+                            .unwrap()
+                            .model
+                            .search(&query, previous, reverse);
+                        loop {
+                            let result = screen.lock().unwrap().model.scan(&mut search);
+                            if let std::task::Poll::Ready(hit) = result {
+                                return (search, hit);
+                            }
+                            futures_lite::future::yield_now().await;
+                        }
+                    })
+                    .await;
+                // Check the revision at the actual commit point. A resize or
+                // incoming PTY output can race the handoff to the UI thread.
+                let retry = desktop.update(cx, |d, cx| {
+                    if d.ui.message != "Searching history…" {
+                        return false;
+                    }
+                    let pane = d.tabs.focused();
+                    if pane.downgrade() != target || pane.read(cx).interaction != interaction {
+                        d.ui.message.clear();
+                    } else {
+                        let found = pane.update(cx, |p, cx| {
+                            let found = p.apply_search(&search, hit);
+                            cx.notify();
+                            found
+                        });
+                        d.ui.message = match found {
+                            Some(true) => "Match · F3 next · Shift F3 previous",
+                            Some(false) => "No match",
+                            None if attempt < 2 => return true,
+                            None => "History changed · F3 to retry",
+                        }
+                        .into();
+                    }
+                    cx.notify();
+                    false
+                });
+                if !matches!(retry, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
     fn connect(
         &mut self,

@@ -23,19 +23,31 @@ Review changes to this fixture separately from parser changes.
 Run `cargo run --release --locked --manifest-path crates/terminal-model/Cargo.toml --example viewport`
 from the repository root on an idle machine. The example reports median
 microseconds per call over 24 samples, using a 120×40 grid with 10,000 lines
-of history. It compares fresh and reused snapshots of the same grid and times
-a missing query in alternating directions. It excludes font shaping, display
-and PTY latency. Compare the same build profile and machine across runs.
+of history. It compares fresh and reused snapshots, the unchanged viewport
+fast path, a feed touching one row and a missing query in alternating directions.
+The final line is JSON. These timings exclude font shaping, display and PTY
+latency. Compare the same build profile and machine across runs.
 
 ## Session lifecycle
 
 Give each session its own model. Feed ordered bytes after binary protocol
 handling. Drain `take_replies()` after feeding and write the bytes back once
-on the same session. If a synchronized update stalls, poll `flush_expired()`
-while idle and drain replies when it returns true. Use `snapshot()` for a
-one-off copy. For consecutive draws, pass a `Snapshot::default()` buffer to
-`snapshot_into()` and reuse it while the pane is visible. Each call replaces
-the entire viewport, including any color changes made by the renderer.
+on the same session. When `sync_deadline()` returns a time, wait for either
+the next packet or that deadline. At expiry call `flush_expired()`, drain
+replies and redraw. Otherwise block on the queue. Call `finish_stream()`
+at EOF to display an unfinished synchronized update.
+
+Use `snapshot()` for a one-off copy or `snapshot_into()` to overwrite all
+cells in a reusable buffer. In a visible pane, retain a `Viewport` for one
+model and call `update_viewport()` before each draw. Only rows in `dirty`
+need their highlights and text layouts rebuilt. Keep selection, preedit and
+cursor overlays separate. Discard the viewport when hiding the pane.
+
+Use `search()` to start a history scan and `scan()` to advance one batch
+per lock acquisition. Release the model between batches. Only `reveal()`
+scrolls to a result. Discard stale work if `current()` returns false or if
+the requesting pane or selection has changed.
+
 Coordinates are zero-based (column, row), with inclusive
 selection endpoints. A blank cell contains a space and the trailing cell
 of a wide glyph contains an empty string.

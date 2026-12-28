@@ -668,6 +668,8 @@ impl Language {
             "Broadcast active · sending to all orange panes" => "正在广播到所有橙色窗格",
             "Match · F3 next · Shift F3 previous" => "找到匹配项 · F3 下一处 · Shift F3 上一处",
             "No match" => "未找到匹配项",
+            "Searching history…" => "正在搜索终端历史…",
+            "History changed · F3 to retry" => "终端历史已变化 · 按 F3 重试",
             "16 panes per tab" => "每个标签页最多 16 个窗格",
             "Guest sessions cannot join a broadcast" => "访客会话无法参与广播",
             "Guest sessions cannot be saved" => "无法保存访客会话",

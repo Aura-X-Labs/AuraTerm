@@ -2465,7 +2465,7 @@ async fn run_channel_io_loop(
             msg = channel.wait() => {
                 match msg {
                     Some(ChannelMsg::Data { ref data }) => {
-                        state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Output(data.to_vec()));
+                        state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Output(data.to_vec().into()));
                         data_msg_count += 1;
                         data_bytes_total += data.len() as u64;
                         let (output, response) = crate::util::pump_stream_chunk(
@@ -2485,7 +2485,7 @@ async fn run_channel_io_loop(
                         }
                     }
                     Some(ChannelMsg::ExtendedData { ref data, ext }) => {
-                        state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Output(data.to_vec()));
+                        state.hub.publish(&id, &crate::terminal_event_hub::TerminalEvent::Output(data.to_vec().into()));
                         data_msg_count += 1;
                         data_bytes_total += data.len() as u64;
                         crate::debug_log!(

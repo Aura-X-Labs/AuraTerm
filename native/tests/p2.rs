@@ -426,7 +426,7 @@ fn serial_lifecycle_on_virtual_uart() {
         master.write_all(b"RX").unwrap();
         assert_eq!(
             events.recv_timeout(LIMIT).unwrap(),
-            TerminalEvent::Output(b"RX".to_vec())
+            TerminalEvent::Output(b"RX".to_vec().into())
         );
         h.close(CloseReason::LocalRequest).unwrap();
         assert!(h.write(b"closed").is_err());

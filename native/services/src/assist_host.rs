@@ -2214,8 +2214,10 @@ mod tests {
                 Arc::clone(&h.state.inner),
                 ASSIST_ID.into(),
             );
-            h.hub
-                .publish(LOCAL_ID, &TerminalEvent::Output(b"hello guest".to_vec()));
+            h.hub.publish(
+                LOCAL_ID,
+                &TerminalEvent::Output(b"hello guest".to_vec().into()),
+            );
             let output = h.next_plain("guest-1", &cipher).await;
             assert_eq!(output["kind"], "OUTPUT");
             assert_eq!(output["data_hex"], encode_hex(b"hello guest"));
@@ -2415,8 +2417,10 @@ mod tests {
                 Arc::clone(&h.state.inner),
                 ASSIST_ID.into(),
             );
-            h.hub
-                .publish(LOCAL_ID, &TerminalEvent::Output(b"secret output".to_vec()));
+            h.hub.publish(
+                LOCAL_ID,
+                &TerminalEvent::Output(b"secret output".to_vec().into()),
+            );
             assert!(
                 tokio::time::timeout(Duration::from_millis(300), h.outbound.recv())
                     .await

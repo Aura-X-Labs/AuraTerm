@@ -86,7 +86,7 @@ fn view_only_expiry_revoke_and_stale_lease() {
     stream.observe(b"readable");
     assert_eq!(
         received.lock().unwrap()[0],
-        TerminalEvent::Output(b"readable".to_vec())
+        TerminalEvent::Output(b"readable".to_vec().into())
     );
     svc::runtime().block_on(async {
         let write = || port.write_tx(SessionProtocol::Local, id, b"ok");
@@ -139,6 +139,10 @@ fn stream_log_rule_unicode_boundary_and_cooldown() {
     stream.rule("中文\\d+", 2000, Some("seen".into())).unwrap();
     stream.observe(b"not logged");
     let path = flow.log(id, true).unwrap();
+    let duplicate = broker.begin_open(id);
+    let _stale = flow.register(id, &broker, Arc::new(PtyLease::from_ticket(id, &duplicate)));
+    assert!(Arc::ptr_eq(&flow.stream(id).unwrap(), &stream));
+    assert!(flow.stream(id).unwrap().recording());
     for b in "中文1中文2".as_bytes() {
         stream.observe(&[*b])
     }
