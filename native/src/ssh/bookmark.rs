@@ -1,5 +1,5 @@
 //! Device-only passwords are separate from snapshots, cloud services and the
-//! read-only 0.4.2 credential store. Only the SSH worker handles their contents.
+//! read-only 0.4.2 credential store. The viewer requires fresh authentication for one target.
 use super::{
     Auth, MasterUnlock, Route,
     login::{self, Credentials, Question},
@@ -16,6 +16,11 @@ use std::{
     },
 };
 use zeroize::Zeroizing;
+
+mod migrate;
+mod viewer;
+pub use migrate::MigrationReport;
+pub use viewer::{PasswordError, PasswordSource};
 
 type Result<T> = std::result::Result<T, ()>;
 pub(super) static WRITE: Mutex<()> = Mutex::new(());
@@ -38,6 +43,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|_| ())
 }
 
+fn legacy_json(dir: &Path, name: &str) -> Result<serde_json::Value> {
+    serde_json::from_slice(&Zeroizing::new(read(&dir.join(name))?)).map_err(|_| ())
+}
+
 fn device_key(dir: &Path) -> Result<Zeroizing<[u8; 32]>> {
     let bytes = Zeroizing::new(read(&dir.join("credentials.key"))?);
     Ok(Zeroizing::new(bytes.as_slice().try_into().map_err(|_| ())?))
@@ -52,6 +61,18 @@ fn digest(data: &[u8]) -> String {
 fn binding(id: &str, route: &Route, index: usize) -> String {
     let hosts: Vec<_> = route.hosts().collect();
     digest(&serde_json::to_vec(&(id, hosts, index)).expect("serializable SSH metadata"))
+}
+
+fn password_entry(connection_id: String, password: &str) -> StoredCredential {
+    StoredCredential {
+        connection_id,
+        password: Some(password.to_owned()),
+        private_key: None,
+        passphrase: None,
+        jump_hosts: vec![],
+        auto_login_responses: vec![],
+        post_connect_commands: vec![],
+    }
 }
 
 impl BookmarkLogin {
@@ -96,8 +117,12 @@ impl BookmarkLogin {
             });
         }
         let key = self.vault.cached_key(false)?;
+        self.local_with_key(&key)
+    }
+
+    fn local_with_key(&self, key: &[u8; 32]) -> Result<CredentialStore> {
         let bytes =
-            Zeroizing::new(encryption::decrypt_data(&read(&self.file())?, &key).map_err(|_| ())?);
+            Zeroizing::new(encryption::decrypt_data(&read(&self.file())?, key).map_err(|_| ())?);
         serde_json::from_slice(&bytes).map_err(|_| ())
     }
 
@@ -134,20 +159,21 @@ impl BookmarkLogin {
                 store
                     .credentials
                     .retain(|v| v.connection_id != connection_id);
-                store.credentials.push(StoredCredential {
-                    connection_id,
-                    password: Some(password.clone()),
-                    private_key: None,
-                    passphrase: None,
-                    jump_hosts: vec![],
-                    auto_login_responses: vec![],
-                    post_connect_commands: vec![],
-                });
+                store
+                    .credentials
+                    .push(password_entry(connection_id, password));
             }
         }
         let key = self.vault.cached_key(true)?;
-        let bytes = Zeroizing::new(serde_json::to_vec(&store).map_err(|_| ())?);
-        let encrypted = encryption::encrypt_data(&bytes, &key).map_err(|_| ())?;
+        self.write_store(&store, &key)
+    }
+
+    fn write_store(&self, store: &CredentialStore, key: &[u8; 32]) -> Result<()> {
+        let bytes = Zeroizing::new(serde_json::to_vec(store).map_err(|_| ())?);
+        let encrypted = encryption::encrypt_data(&bytes, key).map_err(|_| ())?;
+        if encrypted.len() > 8 * 1024 * 1024 {
+            return Err(());
+        }
         auraterm_services::util::write_private_atomic(&self.file(), &encrypted).map_err(|_| ())
     }
 
@@ -187,33 +213,32 @@ impl BookmarkLogin {
         Ok(())
     }
 
-    async fn legacy_logins(
+    fn legacy_source(&self, dir: &Path, route: &Route) -> Result<Option<serde_json::Value>> {
+        self.match_source(
+            route,
+            &legacy_json(dir, "connections.json")?,
+            &legacy_json(dir, "ssh_known_hosts.json")?,
+        )
+    }
+
+    fn match_source(
         &self,
-        dir: &Path,
         route: &Route,
-        credentials: &mut [Credentials],
-        tx: &login::Sender,
-    ) -> Result<()> {
-        let file = dir.join("credentials.enc");
-        if !file.try_exists().map_err(|_| ())? {
-            return Ok(());
-        }
-        let json = |name: &str| -> Result<serde_json::Value> {
-            serde_json::from_slice(&Zeroizing::new(read(&dir.join(name))?)).map_err(|_| ())
-        };
-        let list = json("connections.json")?;
+        list: &serde_json::Value,
+        known: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
         let mut matches = list
             .as_array()
             .ok_or(())?
             .iter()
             .filter(|b| b["id"] == self.id);
         let Some(mut source) = matches.next().cloned() else {
-            return Ok(());
+            return Ok(None);
         };
         if matches.next().is_some() || source["protocol"].as_str().unwrap_or("ssh") != "ssh" {
             return Err(());
         }
-        startup::restore_route(&mut source, &json("ssh_known_hosts.json")?);
+        startup::restore_route(&mut source, known);
         let old = Route::from_config(&source).map_err(|_| ())?;
         if !old.hosts().eq(route.hosts()) || old.hosts().any(|h| h.host_fingerprint.is_empty()) {
             return Err(());
@@ -226,58 +251,88 @@ impl BookmarkLogin {
                 return Err(());
             }
         }
-        let bytes = read(&file)?;
-        let store = if encryption::requires_master_password(&bytes).map_err(|_| ())? {
-            let mut password = self.master.candidate();
-            let mut tried = 0;
-            loop {
-                let secret = match password.take() {
-                    Some(p) => p,
-                    None => {
-                        let Ok(p) =
-                            login::ask(tx, &route.target, Question::Master(tried > 0)).await
-                        else {
-                            return Ok(());
-                        };
-                        if p.is_empty() {
-                            return Ok(());
-                        }
-                        tried += 1;
-                        Zeroizing::new(p)
-                    }
-                };
-                let secret = CredentialSecret::Password(secret);
-                if let Ok((store, _)) = encryption::decode_store(&bytes, &secret) {
-                    if let CredentialSecret::Password(p) = secret
-                        && let Err(message) = self.master.verified(&p, tried > 0)
-                    {
-                        let _ = tx.try_send(login::Prompt {
-                            label: route.target.label(),
-                            question: Question::Notice(message),
-                            reply: tokio::sync::oneshot::channel().0,
-                        });
-                    }
-                    break store;
-                }
-                // A wrong password does not change the source or trigger an SSH attempt.
-                if tried >= 2 {
-                    return Err(());
-                }
-            }
-        } else {
-            encryption::decode_store(&bytes, &CredentialSecret::LocalKey(device_key(dir)?))
-                .map_err(|_| ())?
-                .0
-        };
-        let mut entries = store
-            .credentials
-            .iter()
-            .filter(|c| c.connection_id == self.id);
-        let Some(record) = entries.next() else {
+        Ok(Some(source))
+    }
+
+    async fn legacy_logins(
+        &self,
+        dir: &Path,
+        route: &Route,
+        credentials: &mut [Credentials],
+        tx: &login::Sender,
+    ) -> Result<()> {
+        let file = dir.join("credentials.enc");
+        if !file.try_exists().map_err(|_| ())? {
+            return Ok(());
+        }
+        let Some(source) = self.legacy_source(dir, route)? else {
             return Ok(());
         };
-        if entries.next().is_some() {
-            return Err(());
+        let bytes = read(&file)?;
+        let (store, legacy_master) =
+            if encryption::requires_master_password(&bytes).map_err(|_| ())? {
+                let mut password = self.master.candidate();
+                let mut tried = 0;
+                loop {
+                    let secret = match password.take() {
+                        Some(p) => p,
+                        None => {
+                            let Ok(p) =
+                                login::ask(tx, &route.target, Question::Master(tried > 0)).await
+                            else {
+                                return Ok(());
+                            };
+                            if p.is_empty() {
+                                return Ok(());
+                            }
+                            tried += 1;
+                            Zeroizing::new(p)
+                        }
+                    };
+                    let secret = CredentialSecret::Password(secret);
+                    if let Ok((store, _)) = encryption::decode_store(&bytes, &secret) {
+                        let CredentialSecret::Password(p) = secret else {
+                            return Err(());
+                        };
+                        if let Err(message) = self.master.verified(&p, tried > 0) {
+                            let _ = tx.try_send(login::Prompt {
+                                label: route.target.label(),
+                                question: Question::Notice(message),
+                                reply: tokio::sync::oneshot::channel().0,
+                            });
+                        }
+                        break (store, Some(p));
+                    }
+                    // A wrong password does not change the source or trigger an SSH attempt.
+                    if tried >= 2 {
+                        return Err(());
+                    }
+                }
+            } else {
+                (
+                    encryption::decode_store(&bytes, &CredentialSecret::LocalKey(device_key(dir)?))
+                        .map_err(|_| ())?
+                        .0,
+                    None,
+                )
+            };
+        let Some(record) = self.legacy_record(&store)? else {
+            return Ok(());
+        };
+        if self
+            .migrate_one(
+                route,
+                &source,
+                record,
+                legacy_master.as_deref().map(String::as_str),
+            )
+            .is_err()
+        {
+            let _ = tx.try_send(login::Prompt {
+                label: route.target.label(),
+                question: Question::Notice("Migrate SSH passwords in Settings → Security"),
+                reply: tokio::sync::oneshot::channel().0,
+            });
         }
         for (i, (c, host)) in credentials.iter_mut().zip(route.hosts()).enumerate() {
             let (password, key, pass) = if i == route.jump_hosts.len() {
@@ -436,7 +491,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_device_and_master_modes_are_read_only_and_match_pinned_hops() {
+    async fn viewer_requires_fresh_auth_and_only_returns_the_pinned_target() {
+        use PasswordError::*;
+        use PasswordSource::Native;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("profile.json");
+        let login = BookmarkLogin::new(&file, "one", false, Default::default(), true);
+        let mut route = sample_route();
+        let (tx, _) = async_channel::bounded(1);
+        let mut c = [Credentials::default(), Credentials::default()];
+        login.prepare(&route, &mut c, &tx).await.unwrap();
+        assert_eq!(
+            login.view_with(&route, None, || panic!()).unwrap_err(),
+            Missing
+        );
+        for (c, p) in c.iter_mut().zip(["hop fixture", "target fixture"]) {
+            c.input.password = Some(Zeroizing::new(p.into()));
+            c.accepted_password = true;
+        }
+        login.save(&route, &c).unwrap();
+        let before = read(&login.file()).unwrap();
+        assert_eq!(
+            login
+                .view_with(&route, None, || Err(DeviceDenied))
+                .unwrap_err(),
+            DeviceDenied
+        );
+        assert_eq!(
+            login.view_with(&route, None, || Ok(())).unwrap().0.as_str(),
+            "target fixture"
+        );
+        login.vault.change("", Some("master fixture")).unwrap();
+        // change() also unlocked the session. The viewer must not use that cache.
+        for attempt in [
+            None,
+            Some((Native, "wrong")),
+            Some((PasswordSource::Legacy, "master fixture")),
+        ] {
+            assert_eq!(
+                login.view_with(&route, attempt, || panic!()).unwrap_err(),
+                MasterRequired(Native)
+            );
+        }
+        let correct = Some((Native, "master fixture"));
+        assert_eq!(
+            login
+                .view_password(&route, correct, "test")
+                .unwrap()
+                .0
+                .as_str(),
+            "target fixture"
+        );
+        route.jump_hosts[0].user = "changed".into();
+        assert_eq!(
+            login.view_password(&route, correct, "test").unwrap_err(),
+            Missing
+        );
+        route.target.host_fingerprint.clear();
+        assert_eq!(
+            login.view_password(&route, correct, "test").unwrap_err(),
+            Unavailable
+        );
+        assert_eq!(read(&login.file()).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn legacy_unlock_migrates_pinned_hops_without_modifying_the_source() {
         for master in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path();
@@ -523,9 +643,64 @@ mod tests {
                 );
                 assert!(!c[0].remember.as_ref().unwrap().load(Ordering::Acquire));
                 login.save_after_login(&route, &c, &tx).await.unwrap();
-                assert!(!login.dir.exists());
+                assert!(login.file().exists());
+                assert_eq!(login.vault.protected(), master);
+                let mut native_only = login.clone();
+                native_only.legacy = None;
+                let mut restored = [Credentials::default(), Credentials::default()];
+                native_only
+                    .prepare(&route, &mut restored, &tx)
+                    .await
+                    .unwrap();
+                assert!(rx.is_empty());
+                for i in 0..2 {
+                    assert_eq!(restored[i].input.password, c[i].input.password);
+                }
+                login = BookmarkLogin::new(
+                    &dir.join(format!("fresh-{attempt}.json")),
+                    "one",
+                    false,
+                    login.master,
+                    false,
+                );
+                login.legacy = Some(dir.to_owned());
             }
+            let supplied = master.then_some((PasswordSource::Legacy, " test master "));
+            if master {
+                assert_eq!(
+                    login.view_with(&route, None, || panic!()).unwrap_err(),
+                    PasswordError::MasterRequired(PasswordSource::Legacy)
+                );
+            }
+            assert_eq!(
+                login
+                    .view_with(&route, supplied, || Ok(()))
+                    .unwrap()
+                    .0
+                    .as_str(),
+                "target-test-secret"
+            );
+            let mut migrated = login.clone();
+            migrated.legacy = None;
+            let current = master.then_some((PasswordSource::Native, " test master "));
+            assert_eq!(
+                migrated
+                    .view_with(&route, current, || Ok(()))
+                    .unwrap()
+                    .0
+                    .as_str(),
+                "target-test-secret"
+            );
+            login = BookmarkLogin::new(
+                &dir.join("mismatch.json"),
+                "one",
+                false,
+                Default::default(),
+                false,
+            );
+            login.legacy = Some(dir.to_owned());
             route.target.host_fingerprint = format!("SHA256:{}", "y".repeat(43));
+            assert!(login.view_with(&route, supplied, || panic!()).is_err());
             let mut c = [Credentials::default(), Credentials::default()];
             assert!(login.prepare(&route, &mut c, &tx).await.is_err());
             assert!(c.iter().all(|v| v.input.password.is_none()));

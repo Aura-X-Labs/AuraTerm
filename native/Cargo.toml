@@ -17,7 +17,7 @@ required-features = ["ui"]
 [features]
 mac-app-store = ["workflows", "auraterm-services/app-store"]
 default = ["ui"]
-workflows = ["ssh", "dep:chrono", "dep:keyring", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
+workflows = ["ssh", "dep:chrono", "dep:keyring", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile", "dep:block2", "dep:objc2-local-authentication", "dep:objc2", "dep:objc2-foundation"]
 ui = ["dep:gpui", "dep:regex", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 ssh = ["dep:russh", "auraterm-protocols/ssh"]
 
@@ -42,6 +42,8 @@ russh = { workspace = true, optional = true }
 tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
+objc2-local-authentication = { version = "0.3", optional = true, default-features = false, features = ["LAContext", "block2"] }
 keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphics", "NSApplication", "NSEvent", "NSImage", "NSWindow"], optional = true }

@@ -79,178 +79,619 @@ fn choices(sandbox: bool) -> &'static [Choice] {
     if sandbox { &ALL[1..] } else { ALL }
 }
 
+mod history;
+mod quick;
+pub(super) use history::History;
+use history::Recent;
+pub(super) use quick::SshDraft;
+
+#[derive(Clone)]
+enum Pick {
+    Command(Cmd),
+    Ssh(SshDraft),
+    Direct(Endpoint),
+}
+
+struct Row {
+    name: String,
+    detail: String,
+    icon: &'static str,
+    action: Pick,
+}
+
+impl Row {
+    fn bookmark(e: &bookmarks::Entry<'_>, lang: Language) -> Self {
+        let name = if e.name.is_empty() {
+            e.detail.clone()
+        } else {
+            e.name.to_owned()
+        };
+        let detail = if name == e.detail {
+            lang.tr("Bookmark").to_owned()
+        } else {
+            e.detail.clone()
+        };
+        Self {
+            name,
+            detail,
+            icon: "bookmarks",
+            action: Pick::Command(Cmd::Open(e.index)),
+        }
+    }
+    fn direct(ep: Endpoint, lang: Language) -> Self {
+        let (name, icon) = match ep {
+            Endpoint::Local => ("Local Shell", "terminal"),
+            Endpoint::Tcp(..) => ("Raw TCP", "bolt"),
+            Endpoint::Telnet(..) => ("Telnet", "globe"),
+            Endpoint::Rfc(..) => ("Network Serial", "antenna"),
+            Endpoint::Serial(..) => ("Serial", "plug"),
+            Endpoint::Ssh(..) => ("SSH", "connect"),
+            Endpoint::Inactive(_) => unreachable!(),
+        };
+        let detail = if ep == Endpoint::Local {
+            String::new()
+        } else {
+            ep.title()
+        };
+        Self {
+            name: lang.tr(name).into(),
+            detail,
+            icon,
+            action: Pick::Direct(ep),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Results {
+    rows: Vec<Row>,
+    recent: bool,
+    error: Option<String>,
+}
+
+fn results(
+    text: &str,
+    books: &[Value],
+    history: &History,
+    lang: Language,
+    sandbox: bool,
+) -> Results {
+    let text = text.trim();
+    let mut entries = bookmarks::entries(books, text, lang);
+    entries.retain(|e| !sandbox || books[e.index]["protocol"] != "local");
+    let mut found = Results::default();
+    if text.is_empty() {
+        for item in &history.items {
+            match item {
+                Recent::Bookmark(id) => {
+                    if let Some(e) = entries.iter().find(|e| books[e.index]["id"] == *id) {
+                        found.rows.push(Row::bookmark(e, lang));
+                    }
+                }
+                Recent::Direct(ep) if !sandbox || *ep != Endpoint::Local => {
+                    found.rows.push(Row::direct(ep.clone(), lang))
+                }
+                _ => {}
+            }
+        }
+        found.recent = !found.rows.is_empty();
+        if !found.recent {
+            entries.sort_by_key(|e| books[e.index]["pinned"] != true);
+            found
+                .rows
+                .extend(entries.iter().take(6).map(|e| Row::bookmark(e, lang)));
+        }
+        return found;
+    }
+    let query = text.to_lowercase();
+    entries.sort_by_key(|e| {
+        (
+            e.name.to_lowercase() != query,
+            books[e.index]["pinned"] != true,
+        )
+    });
+    found
+        .rows
+        .extend(entries.iter().map(|e| Row::bookmark(e, lang)));
+    let direct = match quick::parse(text) {
+        Ok(Pick::Ssh(draft)) => Some(Row {
+            name: lang.tr("SSH connection").into(),
+            detail: draft.label(),
+            icon: "connect",
+            action: Pick::Ssh(draft),
+        }),
+        Ok(Pick::Direct(ep)) => Some(Row::direct(ep, lang)),
+        Ok(Pick::Command(cmd)) => {
+            let local = matches!(cmd, Cmd::Act(Action::Add));
+            if local && sandbox {
+                None
+            } else {
+                Some(Row {
+                    name: lang
+                        .tr(if local { "Local Shell" } else { "SSH" })
+                        .to_owned(),
+                    detail: String::new(),
+                    icon: if local { "terminal" } else { "connect" },
+                    action: Pick::Command(cmd),
+                })
+            }
+        }
+        Err(err) => {
+            found.error = Some(lang.tr(&err).to_owned());
+            None
+        }
+    };
+    if let Some(row) = direct {
+        // A complete command takes precedence. Partial bookmark names remain
+        // searchable, including single-word names that are also valid hosts.
+        let explicit = text.contains(char::is_whitespace)
+            || text.contains(['@', ':'])
+            || text.parse::<std::net::IpAddr>().is_ok()
+            || text == "local";
+        if explicit || found.rows.is_empty() {
+            found.rows.insert(0, row)
+        } else {
+            found.rows.push(row)
+        }
+    }
+    found
+}
+
+mod commands;
+
 pub(super) struct Picker {
-    focus: FocusHandle,
+    commands: Option<Vec<commands::Command>>,
+    field: Entity<Field>,
+    query: String,
+    restore: Option<FocusHandle>,
     selected: Option<usize>,
     scroll: ScrollHandle,
+    results: Results,
+    _observe: gpui::Subscription,
 }
 
 impl Desktop {
+    // Key events can be batched before GPUI delivers the field notification.
+    // Refresh only on actual edits so cursor movement preserves the selection.
+    fn refresh_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &self.ui.picker else { return };
+        let query = p.field.read(cx).text.trim();
+        if p.query == query {
+            return;
+        }
+        let results = if let Some(commands) = &p.commands {
+            commands::filter(
+                commands,
+                query,
+                Language::from_settings(&self.ui.profile.settings),
+            )
+        } else {
+            self.picker_results(query)
+        };
+        if let Some(p) = &mut self.ui.picker {
+            p.query = query.to_owned();
+            p.selected = ((!query.is_empty() || p.commands.is_some()) && !results.rows.is_empty())
+                .then_some(0);
+            p.results = results;
+            p.scroll.set_offset(Default::default());
+            cx.notify();
+        }
+    }
+
+    fn picker_results(&self, query: &str) -> Results {
+        results(
+            query,
+            &self.ui.profile.bookmarks,
+            &self.ui.recent,
+            Language::from_settings(&self.ui.profile.settings),
+            MAC_SANDBOX,
+        )
+    }
+
     pub(super) fn open_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let focus = cx.focus_handle();
-        focus.focus(w);
+        self.open_search(false, w, cx)
+    }
+    pub(super) fn open_palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(true, w, cx)
+    }
+    fn open_search(&mut self, palette: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.ui.picker.is_some() || self.ui.ssh_dialog_open() || self.ui.input.dialog.is_some() {
+            return;
+        }
+        let restore = w.focused(cx);
+        let lang = Language::from_settings(&self.ui.profile.settings);
+        let field = cx.new(|cx| {
+            let mut f = Field::new(String::new(), cx);
+            f.placeholder = Some(
+                lang.tr(if palette {
+                    "Search commands, tools or cloud actions"
+                } else {
+                    "Address, user@host or search bookmarks"
+                })
+                .into(),
+            );
+            f
+        });
+        let observe = cx.observe(&field, |d, _, cx| d.refresh_picker(cx));
+        field.read(cx).focus.focus(w);
+        let commands = palette.then(|| commands::catalog(lang, self.tabs.focused().read(cx)));
+        let results = if let Some(list) = &commands {
+            commands::filter(list, "", lang)
+        } else {
+            self.picker_results("")
+        };
         self.ui.picker = Some(Picker {
-            focus,
-            selected: None,
+            commands,
+            field,
+            query: String::new(),
+            restore,
+            selected: palette.then_some(0),
             scroll: ScrollHandle::new(),
+            results,
+            _observe: observe,
         });
         cx.notify();
     }
 
     fn dismiss_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.ui.picker = None;
-        if let Some((_, field)) = &self.ui.form {
-            field.read(cx).focus.focus(w);
+        if let Some(focus) = self.ui.picker.take().and_then(|p| p.restore) {
+            focus.focus(w);
         } else {
             self.tabs.focused().read(cx).focus.focus(w);
         }
         cx.notify();
     }
 
-    fn choose_session(&mut self, command: Cmd, w: &mut Window, cx: &mut Context<Self>) {
-        self.ui.picker = None;
-        self.command(command, w, cx);
-    }
-
-    pub(super) fn picker_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.ui.picker else {
+    fn choose_session(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.ui.picker else { return };
+        if p.field.read(cx).composing() {
+            return;
+        }
+        let options = if p.commands.is_none() && p.query.is_empty() {
+            choices(MAC_SANDBOX)
+        } else {
+            &[]
+        };
+        let action = if let Some(c) = options.get(index) {
+            Pick::Command(c.command)
+        } else if let Some(row) = p.results.rows.get(index - options.len()) {
+            row.action.clone()
+        } else {
             return;
         };
-        let options = choices(MAC_SANDBOX);
-        let key = e.keystroke.key.as_str();
-        match key {
+        self.dismiss_picker(w, cx);
+        match action {
+            Pick::Command(cmd) => self.command(cmd, w, cx),
+            Pick::Direct(ep) => {
+                if let Err(e) = self.connect(ep, false, w, cx) {
+                    self.ui.message = e;
+                }
+            }
+            #[cfg(feature = "ssh")]
+            Pick::Ssh(draft) => self.open_ssh(Some(draft), w, cx),
+            #[cfg(not(feature = "ssh"))]
+            Pick::Ssh(_) => self.command(Cmd::Ssh, w, cx),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn picker_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.refresh_picker(cx);
+        let Some(p) = &mut self.ui.picker else {
+            return false;
+        };
+        if p.field.read(cx).composing() {
+            return false;
+        }
+        let k = &e.keystroke;
+        let tiles = if p.commands.is_none() && p.query.is_empty() {
+            choices(MAC_SANDBOX).len()
+        } else {
+            0
+        };
+        let count = tiles + p.results.rows.len();
+        let m = k.modifiers;
+        let local_shortcut = (cfg!(target_os = "macos") && m.platform && !m.shift && !m.control)
+            || (m.control && m.shift && !m.platform);
+        match k.key.as_str() {
+            "t" if !MAC_SANDBOX && !m.alt && local_shortcut => {
+                if !e.is_held {
+                    self.dismiss_picker(w, cx);
+                    self.command(Cmd::Act(Action::Add), w, cx);
+                }
+            }
             "escape" => self.dismiss_picker(w, cx),
-            "enter" | "space" if !e.is_held => {
-                if let Some(i) = picker.selected {
-                    let command = options[i].command;
-                    self.choose_session(command, w, cx);
+            "enter" => {
+                if !e.is_held
+                    && let Some(i) = p.selected
+                {
+                    self.choose_session(i, w, cx);
                 }
             }
             "up" | "down" | "tab" => {
-                let backwards = key == "up" || (key == "tab" && e.keystroke.modifiers.shift);
-                let n = options.len();
-                let i = if backwards {
-                    (picker.selected.unwrap_or(0) + n - 1) % n
-                } else {
-                    picker.selected.map_or(0, |i| (i + 1) % n)
-                };
-                picker.selected = Some(i);
-                picker.scroll.scroll_to_item(i);
-                cx.notify();
+                if count > 0 {
+                    let back = k.key == "up" || k.key == "tab" && k.modifiers.shift;
+                    let i = if back {
+                        (p.selected.unwrap_or(0) + count - 1) % count
+                    } else {
+                        p.selected.map_or(0, |i| (i + 1) % count)
+                    };
+                    p.selected = Some(i);
+                    let item = if i < tiles {
+                        i / 3
+                    } else if tiles > 0 {
+                        tiles.div_ceil(3) + 1 + i - tiles
+                    } else {
+                        i
+                    };
+                    p.scroll.scroll_to_item(item);
+                    cx.notify();
+                }
             }
-            _ => {}
+            _ => return k.modifiers.control || k.modifiers.platform,
         }
+        true
     }
-
-    pub(super) fn session_dialog(
-        &self,
-        picker: &Picker,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
+    pub(super) fn session_dialog(&self, p: &Picker, w: &Window, cx: &Context<Self>) -> gpui::Div {
         let lang = Language::from_settings(&self.ui.profile.settings);
-        let (bg, card, fg, muted, accent, line) = if self.ui.profile.light() {
-            (0xfafcff, 0xffffff, 0x223242, 0x526474, 0x006957, 0xdce4ec)
+        let (bg, card, fg, muted, accent, line, tint, input) = if self.ui.profile.light() {
+            (
+                0xf6f9fc, 0xffffff, 0x223242, 0x526474, 0x006957, 0xd6dfe6, 0xd9f2eb, 0xffffff,
+            )
         } else {
-            (0x181f27, 0x202933, 0xe2eaf2, 0xa6b6c5, 0x77dfc6, 0x303c47)
+            (
+                0x181f27, 0x202933, 0xe2eaf2, 0xa6b6c5, 0x77dfc6, 0x33404c, 0x20463e, 0x10161c,
+            )
+        };
+        let viewport = w.viewport_size();
+        let width = (viewport.width - px(28.)).min(px(532.));
+        let tiny = viewport.height < px(365.);
+        let compact = width < px(470.);
+        // Keep the dialog below the macOS traffic lights on short windows.
+        let margin = if cfg!(target_os = "macos") {
+            px(44.)
+        } else {
+            px(10.)
+        };
+        let top = ((viewport.height - px(530.)) / 2.).max(margin);
+        let idle = p.commands.is_none() && p.query.is_empty();
+        let options = if idle { choices(MAC_SANDBOX) } else { &[] };
+        let icon = |name: &'static str, sz: f32, color: u32| {
+            svg()
+                .path(name)
+                .flex_none()
+                .size(px(sz))
+                .text_color(rgb(color))
+        };
+        let row = || div().flex().items_center().flex_none();
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(muted))
+                .child(lang.tr(text))
         };
         let mut list = div()
             .id("session-options")
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            // Leave room for the dialog header, padding and outer margins.
-            .max_h((window.viewport_size().height - px(120.)).min(px(520.)))
+            .min_h_0()
+            .max_h((viewport.height - margin - px(if tiny { 129. } else { 168. })).min(px(370.)))
             .overflow_y_scroll()
-            .track_scroll(&picker.scroll);
-        for (i, choice) in choices(MAC_SANDBOX).iter().enumerate() {
+            .track_scroll(&p.scroll);
+        for (j, cards) in options.chunks(3).enumerate() {
+            let mut grid = row().gap_2().pb_2();
+            for (column, c) in cards.iter().enumerate() {
+                let i = j * 3 + column;
+                let active = p.selected == Some(i);
+                let help = lang.tr(c.description);
+                grid = grid.child(
+                    div()
+                        .id(("protocol", i))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(if tiny { 40. } else { 52. }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(if compact { 4. } else { 8. }))
+                        .cursor_pointer()
+                        .rounded(px(8.))
+                        .bg(rgb(if active { tint } else { card }))
+                        .border_1()
+                        .border_color(rgb(if active { accent } else { line }))
+                        .hover(move |s| s.border_color(rgb(accent)).bg(rgb(tint)))
+                        .child(icon(c.icon, if compact { 16. } else { 19. }, accent))
+                        .child(
+                            div()
+                                .text_size(px(if compact { 12. } else { 13. }))
+                                .font_weight(FontWeight::MEDIUM)
+                                .whitespace_nowrap()
+                                .child(lang.tr(c.label)),
+                        )
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| super::titlebar::Hint(help.into(), card, fg))
+                                .into()
+                        })
+                        .on_click(cx.listener(move |d, _, w, cx| d.choose_session(i, w, cx))),
+                );
+            }
+            for _ in cards.len()..3 {
+                grid = grid.child(div().flex_1());
+            }
+            list = list.child(grid);
+        }
+        if idle && !p.results.rows.is_empty() {
             list = list.child(
-                div()
-                    .id(choice.icon)
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .gap_3()
-                    .p_3()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .border_1()
-                    .bg(rgb(card))
-                    .border_color(rgb(if picker.selected == Some(i) {
-                        accent
+                row()
+                    .h(px(32.))
+                    .justify_between()
+                    .px_1()
+                    .child(label(if p.results.recent {
+                        "Recent connections"
                     } else {
-                        line
+                        "Bookmarks"
                     }))
-                    .hover(move |s| s.border_color(rgb(accent)))
+                    .when(p.results.recent, |r| {
+                        r.child(
+                            label("Clear")
+                                .id("clear-recent")
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(rgb(accent)))
+                                .on_click(cx.listener(|d, _, _, cx| {
+                                    d.ui.recent.items.clear();
+                                    if let Err(e) = d.ui.recent.save() {
+                                        d.ui.message = e;
+                                    }
+                                    let results = d.picker_results("");
+                                    if let Some(p) = &mut d.ui.picker {
+                                        p.results = results;
+                                        p.selected = None;
+                                        p.scroll.set_offset(Default::default());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+        }
+        if !idle && p.results.rows.is_empty() {
+            list = list.child(
+                div().px_2().py_3().text_color(rgb(muted)).child(
+                    p.results
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| lang.tr("No matching bookmarks").into()),
+                ),
+            );
+        }
+        for (index, item) in p.results.rows.iter().enumerate() {
+            let i = index + options.len();
+            let active = p.selected == Some(i);
+            list = list.child(
+                row()
+                    .id(("session-result", i))
+                    .h(px(36.))
+                    .px_2()
+                    .gap_2()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(active, |r| r.bg(rgb(tint)))
+                    .hover(move |s| s.bg(rgb(card)))
+                    .child(icon(item.icon, 16., if active { accent } else { muted }))
                     .child(
-                        svg()
-                            .path(choice.icon)
-                            .flex_none()
-                            .size(px(24.))
-                            .text_color(rgb(accent)),
+                        div()
+                            .min_w_0()
+                            .max_w(width * 0.48)
+                            .truncate()
+                            .child(item.name.clone()),
                     )
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(lang.tr(choice.label)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(muted))
-                                    .child(lang.tr(choice.description)),
-                            ),
+                            .flex_1()
+                            .truncate()
+                            .text_right()
+                            .text_size(px(12.))
+                            .text_color(rgb(muted))
+                            .child(item.detail.clone()),
                     )
-                    .on_click(
-                        cx.listener(move |d, _, w, cx| d.choose_session(choice.command, w, cx)),
-                    ),
+                    .when(active, |r| r.child(icon("return", 15., accent)))
+                    .on_click(cx.listener(move |d, _, w, cx| d.choose_session(i, w, cx))),
             );
         }
+        let header = row()
+            .justify_between()
+            .mb_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .child(lang.tr(if p.commands.is_some() {
+                        "Command palette"
+                    } else {
+                        "New Session"
+                    })),
+            )
+            .child(
+                row()
+                    .id("close-picker")
+                    .size(px(24.))
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(line)))
+                    .child(icon("close", 16., muted))
+                    .on_click(cx.listener(|d, _, w, cx| d.dismiss_picker(w, cx))),
+            );
+        let search = row()
+            .h(px(40.))
+            .px_3()
+            .mb_3()
+            .gap_2()
+            .bg(rgb(input))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(accent))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|d, _, w, cx| {
+                    if let Some(p) = &d.ui.picker {
+                        p.field.read(cx).focus.focus(w);
+                    }
+                }),
+            )
+            .child(icon("find", 17., accent))
+            .child(div().min_w_0().flex_1().child(p.field.clone()));
+        let footer = row()
+            .justify_between()
+            .border_t_1()
+            .border_color(rgb(line))
+            .mt_2()
+            .pt_2()
+            .child(label("↑ ↓ Select    ↵ Open    Esc Cancel"))
+            .when(
+                p.commands.is_none() && cfg!(target_os = "macos") && !MAC_SANDBOX,
+                |r| r.child(label("⌘ T  Local shell")),
+            );
+        let dialog = div()
+            .id("new-session")
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(width)
+            .p(px(16.))
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(line))
+            .rounded(px(14.))
+            .shadow_lg()
+            .text_color(rgb(fg))
+            .text_size(px(13.))
+            .child(header)
+            .child(search)
+            .child(list)
+            .when(!tiny, |r| r.child(footer));
         div()
             .absolute()
             .inset_0()
             .flex()
-            .items_center()
             .justify_center()
-            .track_focus(&picker.focus)
+            .items_start()
+            .pt(top)
             .child(
                 div()
                     .id("session-backdrop")
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(rgba(0x00000070))
+                    .bg(rgba(0x00000075))
                     .on_click(cx.listener(|d, _, w, cx| d.dismiss_picker(w, cx))),
             )
-            .child(
-                div()
-                    .id("new-session")
-                    .occlude()
-                    .flex()
-                    .flex_col()
-                    .w(px(380.))
-                    .p(px(18.))
-                    .gap(px(14.))
-                    .bg(rgb(bg))
-                    .border_1()
-                    .border_color(rgb(line))
-                    .rounded(px(12.))
-                    .shadow_lg()
-                    .text_color(rgb(fg))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child(lang.tr("New Session")),
-                    )
-                    .child(list),
-            )
+            .child(dialog)
     }
 
     pub(super) fn prompt_target(
@@ -309,6 +750,63 @@ mod tests {
         assert_eq!(labels(true), expected[1..]);
         assert!(matches!(choices(false)[0].command, Cmd::Act(Action::Add)));
         assert!(matches!(choices(true)[0].command, Cmd::Ssh));
+    }
+
+    #[test]
+    fn search_keeps_bookmark_indices_and_explicit_destinations() {
+        let books = [
+            json!({"protocol":"local","name":"开发本地","pinned":true}),
+            json!({"protocol":"ssh","name":"开发","host":"build.test","user":"alice","group":"Team"}),
+        ];
+        let search = |text| results(text, &books, &History::default(), Language::Chinese, false);
+        for q in ["开发", "TEAM", "build.test"] {
+            assert!(matches!(
+                search(q).rows[0].action,
+                Pick::Command(Cmd::Open(1))
+            ));
+        }
+        assert!(matches!(
+            search("alice@build.test:22").rows[0].action,
+            Pick::Ssh(_)
+        ));
+        assert!(matches!(
+            search("local").rows[0].action,
+            Pick::Command(Cmd::Act(Action::Add))
+        ));
+        assert!(
+            results(
+                "local",
+                &books,
+                &History::default(),
+                Language::English,
+                true
+            )
+            .rows
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn recent_bookmarks_follow_edits_and_skip_missing_or_unavailable_targets() {
+        let mut history = History::default();
+        history.items.extend([
+            Recent::Bookmark("gone".into()),
+            Recent::Direct(Endpoint::Local),
+            Recent::Bookmark("current".into()),
+        ]);
+        let books = [
+            json!({"id":"local","protocol":"local","name":"Shell","pinned":true}),
+            json!({"id":"current","protocol":"ssh","name":"Renamed","host":"new.test","user":"bob"}),
+        ];
+        let hits = results("", &books, &history, Language::English, true);
+        assert!(hits.recent);
+        assert_eq!(hits.rows.len(), 1);
+        assert_eq!(hits.rows[0].name, "Renamed");
+        assert_eq!(hits.rows[0].detail, "bob@new.test:22");
+        assert!(matches!(hits.rows[0].action, Pick::Command(Cmd::Open(1))));
+        let fallback = results("", &books, &History::default(), Language::English, false);
+        assert!(!fallback.recent);
+        assert_eq!(fallback.rows[0].name, "Shell");
     }
 
     #[test]

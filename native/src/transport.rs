@@ -69,7 +69,7 @@ impl Drop for Handle {
 
 pub const MAC_SANDBOX: bool = cfg!(all(target_os = "macos", feature = "mac-app-store"));
 pub const SHELL_DISABLED: &str =
-    "Local shells are disabled in the Mac App Store sandbox. Use Connect.";
+    "Local shells are disabled in the Mac App Store sandbox. Use + to start a session.";
 
 impl LocalTerminalPort for Endpoint {
     fn open(&self, r: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {

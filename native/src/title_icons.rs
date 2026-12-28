@@ -1,4 +1,4 @@
-//! Monochrome title bar icons, embedded for standalone native builds.
+//! Monochrome workspace icons, embedded for standalone native builds.
 use gpui::{AssetSource, SharedString};
 use std::borrow::Cow;
 
@@ -27,7 +27,26 @@ const PATHS: &[(&str, &str)] = &[
         "cloud",
         "M7 19h11a4 4 0 0 0 .7-8A7 7 0 0 0 5 10a4.6 4.6 0 0 0 2 9z",
     ),
+    ("folder", "M3 19V5h7l2 3h9v11z"),
+    ("upload", "M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"),
+    (
+        "sync",
+        "M20 5v6h-6M4 19v-6h6M5 9a8 8 0 0 1 15 2M4 13a8 8 0 0 0 15 2",
+    ),
+    (
+        "user",
+        "M3 21a9 7 0 0 1 18 0M12 3a4 4 0 1 1 0 8 4 4 0 1 1 0-8",
+    ),
+    ("log", "M5 3h14v18H5zM8 8h8m-8 4h8m-8 4h5"),
+    ("ai", "M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z"),
+    ("screen", "M3 4h18v13H3zM12 17v4m-5 0h10"),
+    ("return", "M20 5v10H4m6-6-6 6 6 6"),
     ("send", "M3 4l18 8-18 8 3-8z M6 12h15"),
+    ("layers", "M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4"),
+    ("chevron-up", "M5 15l7-7 7 7"),
+    ("chevron-down", "M5 9l7 7 7-7"),
+    ("forward", "M9 5l7 7-7 7"),
+    ("prompt", "M4 6l6 6-6 6 M12 18h8"),
     ("back", "M15 5l-7 7 7 7"),
     ("add", "M5 12h14 M12 5v14"),
     ("close", "M6 6l12 12 M6 18L18 6"),

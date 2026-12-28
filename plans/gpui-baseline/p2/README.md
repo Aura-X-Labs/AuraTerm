@@ -16,19 +16,21 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 
 | 操作 | 用法 |
 |---|---|
-| 标签 | Ctrl+Shift+T 新建，Ctrl+Tab 前进，Ctrl+Shift+Tab 后退。Rename 修改当前窗格标题。Ctrl+Shift+W 关闭当前窗格，关闭最后一个时退出 |
+| 标签 | Ctrl+Shift+T 或 macOS 的 ⌘T 新建本地终端，Ctrl+Tab 前进，Ctrl+Shift+Tab 后退。Rename 修改当前窗格标题。Ctrl+Shift+W 关闭当前窗格，关闭最后一个时退出 |
 | 分屏 | Ctrl+Shift+E 向右，Ctrl+Shift+O 向下，Ctrl+Shift+D 将至多四个窗格排成四格。每个标签最多 16 屏 |
 | 拖动 | 拖动窗格标题，或从标签栏拖入该标签的焦点窗格。边缘插入，中心交换，拖动分隔线调比例。移动现有会话时保留 PTY、历史和输入状态 |
 | 搜索 | Ctrl+Shift+F，输入关键字后回车。F3、Shift+F3 或「视图」中的上一处和下一处匹配循环定位。按物理行忽略大小写匹配，支持历史、中文和组合字符，不跨行或匹配正则 |
 | 广播 | 点窗格标题左侧圆圈选择当前标签内至少两屏，须包含焦点屏。Ctrl+Shift+B 开关，橙色边框标出目标。切换焦点、打开表单或改布局时关闭。逐目标处理光标模式和括号粘贴，鼠标报告与终端自动回复只发回源会话 |
 | 书签 | 「视图 → 书签」切换左侧分组列表，可搜索、在新标签打开、改名或确认删除。「文件 → 添加书签」或侧栏的「+」添加当前连接 |
 | 设置与保存 | Settings 调整深浅主题、字号及启动恢复。Ctrl+Shift+S 或 Save 显式保存整个快照。未保存修改在退出时丢弃。单屏 Ctrl+加减号缩放临时生效 |
-| 连接 | Ctrl+Shift+N 打开 Connect。回车提交，Esc 取消，Ctrl+U 清空，Ctrl+V 粘贴。Ctrl+Shift+X 断开，Ctrl+Shift+R 按原目标重新连接并重建网格 |
+| 连接 | 点击「+」或按 Ctrl+Shift+N（macOS 也可按 ⌘N）打开「新建会话」。回车提交，Esc 取消，Ctrl+U 清空，Ctrl+V 粘贴。Ctrl+Shift+X 断开，Ctrl+Shift+R 按原目标重新连接并重建网格 |
 
-### Connect 输入
+### 新建会话输入
 
 | 输入示例 | 行为 |
 |---|---|
+| 书签名称、分组、主机或协议 | 搜索书签，用 ↑ ↓ 选择，按 Enter 打开 |
+| `192.168.1.10`、`alice@demo.test:2222`、`ssh alice@demo.test` | 预填 SSH 表单，端口默认 22。核对指纹后再提交 |
 | `local` | 新建本地 Shell |
 | `tcp 127.0.0.1 3000` | 透明字节流，不解释 Telnet IAC |
 | `telnet 127.0.0.1 2323` | Telnet IAC、NVT、终端类型和 NAWS。服务端允许时发送网格尺寸 |

@@ -324,6 +324,9 @@ impl Stream {
         *self.control.lock().unwrap() =
             seconds.map(|n| Instant::now() + Duration::from_secs(n.min(600)))
     }
+    pub fn recording(&self) -> bool {
+        self.output.lock().unwrap().file.is_some()
+    }
     pub fn badges(&self) -> String {
         let mut badges = String::new();
         if self.can_control() {

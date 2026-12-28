@@ -33,6 +33,14 @@ pub async fn detach(app: &ServiceContext, id: &str) {
     forwarding::stop_session_tunnels(app.state::<ForwardingState>().inner(), id).await;
     stop_and_cleanup_ssh_session(app.state::<SshState>().inner(), id).await;
 }
+/// A non-blocking snapshot for the toolbar. Operations still check the live handle.
+pub fn connected_now(app: &ServiceContext, id: &str) -> bool {
+    app.state::<SshState>()
+        .sessions
+        .try_read()
+        .is_ok_and(|sessions| sessions.get(id).is_some_and(|s| s.handle.is_some()))
+}
+
 pub async fn connected(app: &ServiceContext, id: &str) -> bool {
     app.state::<SshState>().handle(id).await.is_some()
 }

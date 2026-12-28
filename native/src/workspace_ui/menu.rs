@@ -1,6 +1,11 @@
-//! Title-bar menus take focus while open and float over the terminal grid.
+//! Workspace menus take focus while open and float over the terminal grid.
 use super::*;
 use gpui::{FocusHandle, ScrollHandle};
+use std::borrow::Cow;
+#[cfg(feature = "workflows")]
+mod hub;
+#[cfg(feature = "workflows")]
+pub(super) use hub::Hub;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -13,20 +18,33 @@ pub(super) enum Page {
     Tools,
     #[cfg(feature = "workflows")]
     Group(usize),
+    #[cfg(feature = "workflows")]
+    Shares,
+    #[cfg(feature = "workflows")]
+    Zmodem,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Title(Page),
+    Quick(Point<Pixels>),
 }
 
 pub(super) struct Dropdown {
-    pub page: Page,
+    origin: Origin,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
+    #[cfg(feature = "workflows")]
+    caption: Option<(&'static str, String)>,
     scroll: ScrollHandle,
     items: Vec<Item>,
     selected: Option<usize>,
 }
 
 struct Item {
-    label: &'static str,
-    hint: &'static str,
+    label: Cow<'static, str>,
+    hint: Cow<'static, str>,
+    icon: Option<&'static str>,
     cmd: Cmd,
     divider: bool,
 }
@@ -34,8 +52,9 @@ struct Item {
 impl Item {
     fn new(label: &'static str, hint: &'static str, cmd: Cmd) -> Self {
         Self {
-            label,
-            hint,
+            label: Cow::Borrowed(label),
+            hint: hint.into(),
+            icon: None,
             cmd,
             divider: false,
         }
@@ -48,7 +67,7 @@ impl Item {
 }
 
 impl Page {
-    fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
             Self::More => "More",
             Self::File => "File",
@@ -59,6 +78,10 @@ impl Page {
             Self::Cloud => "Cloud",
             #[cfg(feature = "workflows")]
             Self::Group(i) => tools::GROUPS[i].0,
+            #[cfg(feature = "workflows")]
+            Self::Shares => "Bookmark sharing and subscriptions",
+            #[cfg(feature = "workflows")]
+            Self::Zmodem => "Zmodem",
         }
     }
     fn parent(self) -> Option<Self> {
@@ -66,6 +89,10 @@ impl Page {
             Self::File | Self::View => Some(Self::More),
             #[cfg(feature = "workflows")]
             Self::Group(i) => Some(Self::section(i)),
+            #[cfg(feature = "workflows")]
+            Self::Shares => Some(Self::Cloud),
+            #[cfg(feature = "workflows")]
+            Self::Zmodem => Some(Self::Tools),
             _ => None,
         }
     }
@@ -87,15 +114,31 @@ impl Page {
                 item("Close", "Ctrl ⇧ W", Cmd::Act(Action::Close)),
             ],
             Self::More => vec![
+                item(
+                    "Command palette",
+                    if cfg!(target_os = "macos") {
+                        "⌘ ⇧ P"
+                    } else {
+                        "Ctrl ⇧ K"
+                    },
+                    Cmd::Palette,
+                ),
                 item("File", "›", Cmd::Menu(Self::File)),
                 item("View", "›", Cmd::Menu(Self::View)),
                 item("Settings", "", Cmd::Settings).separated(),
                 item("Save", "Ctrl ⇧ S", Cmd::Save),
             ],
             Self::File => vec![
-                item("New Session", "", Cmd::NewSession),
+                item(
+                    "New Session",
+                    if cfg!(target_os = "macos") {
+                        "⌘ N"
+                    } else {
+                        "Ctrl ⇧ N"
+                    },
+                    Cmd::NewSession,
+                ),
                 item("SSH", "", Cmd::Ssh),
-                item("Connect", "Ctrl ⇧ N", Cmd::Connect),
                 item("Disconnect", "Ctrl ⇧ X", Cmd::Disconnect).separated(),
                 item("Reconnect", "Ctrl ⇧ R", Cmd::Reconnect),
                 item("Rename", "", Cmd::Title),
@@ -106,6 +149,15 @@ impl Page {
                 item("Close", "Ctrl ⇧ W", Cmd::Act(Action::Close)).separated(),
             ],
             Self::View => vec![
+                item(
+                    "Command palette",
+                    if cfg!(target_os = "macos") {
+                        "⌘ ⇧ P"
+                    } else {
+                        "Ctrl ⇧ K"
+                    },
+                    Cmd::Palette,
+                ),
                 item("Bookmarks", "", Cmd::Bookmarks),
                 item("Manage bookmarks", "", Cmd::ManageBookmarks),
                 item("Toggle input bar", "", Cmd::ToggleInput),
@@ -134,6 +186,10 @@ impl Page {
                 items
             }
             #[cfg(feature = "workflows")]
+            Self::Shares => Self::Group(5).items(local).into_iter().skip(6).collect(),
+            #[cfg(feature = "workflows")]
+            Self::Zmodem => Self::Group(0).items(local).into_iter().skip(8).collect(),
+            #[cfg(feature = "workflows")]
             Self::Group(i) => tools::GROUPS[i]
                 .1
                 .iter()
@@ -145,10 +201,49 @@ impl Page {
 
 impl Desktop {
     pub(super) fn show_menu(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
-        if self.ui.menu.as_ref().is_some_and(|menu| menu.page == page) {
+        if self
+            .ui
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.origin == Origin::Title(page))
+        {
             self.dismiss_menu(w, cx);
             return;
         }
+        #[cfg(feature = "workflows")]
+        let items = self.context_items(page, cx);
+        #[cfg(not(feature = "workflows"))]
+        let items = page.items(self.label == "Local");
+        self.open_menu(Origin::Title(page), items, w, cx);
+    }
+
+    pub(super) fn show_quick_menu(
+        &mut self,
+        anchor: Point<Pixels>,
+        choices: Vec<(String, Cmd, bool)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = choices
+            .into_iter()
+            .map(|(name, cmd, active)| Item {
+                label: Cow::Owned(name),
+                hint: if active { "✓" } else { "" }.into(),
+                icon: None,
+                cmd,
+                divider: false,
+            })
+            .collect();
+        self.open_menu(Origin::Quick(anchor), items, w, cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        origin: Origin,
+        items: Vec<Item>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let restore = self
             .ui
             .menu
@@ -157,9 +252,13 @@ impl Desktop {
             .or_else(|| w.focused(cx));
         let focus = cx.focus_handle();
         focus.focus(w);
-        let items = page.items(self.label == "Local");
         self.ui.menu = Some(Dropdown {
-            page,
+            origin,
+            #[cfg(feature = "workflows")]
+            caption: match origin {
+                Origin::Title(p) if p.is_hub() => Some(self.hub_title(p, cx)),
+                _ => None,
+            },
             focus,
             restore,
             items,
@@ -186,7 +285,7 @@ impl Desktop {
         match key {
             "escape" => self.dismiss_menu(w, cx),
             "left" => {
-                if let Some(parent) = menu.page.parent() {
+                if let Some(parent) = menu.page().and_then(Page::parent) {
                     self.show_menu(parent, w, cx);
                 }
             }
@@ -215,6 +314,13 @@ impl Desktop {
 }
 
 impl Dropdown {
+    pub(super) fn page(&self) -> Option<Page> {
+        match self.origin {
+            Origin::Title(page) => Some(page),
+            Origin::Quick(_) => None,
+        }
+    }
+
     pub(super) fn render(
         &self,
         w: &Window,
@@ -230,8 +336,6 @@ impl Dropdown {
         let popup = div()
             .id("title-menu")
             .absolute()
-            .top(px(42.))
-            .right(px(8.))
             .occlude()
             .w(px(236.))
             .p(px(5.))
@@ -242,8 +346,73 @@ impl Dropdown {
             .border_color(rgb(line))
             .text_color(rgb(fg))
             .text_size(px(13.));
-        let available = w.viewport_size().height - px(64.);
-        let (popup, available) = if let Some(parent) = self.page.parent() {
+        let viewport = w.viewport_size();
+        let (popup, available) = match self.origin {
+            Origin::Title(_) => (popup.top(px(42.)).right(px(8.)), viewport.height - px(64.)),
+            Origin::Quick(anchor) => {
+                let x = anchor.x.clamp(px(8.), viewport.width - px(244.));
+                let y = anchor.y.min(viewport.height - px(8.));
+                if y >= viewport.height / 2. {
+                    (popup.left(x).bottom(viewport.height - y), y - px(22.))
+                } else {
+                    (
+                        popup.left(x).top(y + px(36.)),
+                        viewport.height - y - px(58.),
+                    )
+                }
+            }
+        };
+        #[cfg(feature = "workflows")]
+        let (popup, available) = if let Some(page) = self.page().filter(|p| p.is_hub()) {
+            let (title, subtitle) = self.caption.clone().unwrap_or(("", "".into()));
+            let offset = if page == Page::Tools { 72. } else { 40. };
+            let width = (viewport.width - px(16.)).min(px(306.));
+            let popup = popup
+                .w(width)
+                .right(
+                    (viewport.width - width - px(8.))
+                        .min(px(offset))
+                        .max(px(8.)),
+                )
+                .when(page.parent().is_none(), |p| {
+                    p.child(
+                        div()
+                            .h(px(36.))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(lang.tr(title).to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w(px(164.))
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(rgb(muted))
+                                    .child(subtitle),
+                            ),
+                    )
+                });
+            (
+                popup,
+                available
+                    - if page.parent().is_none() {
+                        px(36.)
+                    } else {
+                        px(0.)
+                    },
+            )
+        } else {
+            (popup, available)
+        };
+        let (popup, available) = if let Origin::Title(page) = self.origin
+            && let Some(parent) = page.parent()
+        {
             let popup = popup.child(
                 div()
                     .id("menu-back")
@@ -263,7 +432,7 @@ impl Dropdown {
                             .size(px(14.))
                             .text_color(rgb(muted)),
                     )
-                    .child(lang.tr(self.page.title()))
+                    .child(lang.tr(page.title()))
                     .on_click(cx.listener(move |d, _, w, cx| d.show_menu(parent, w, cx))),
             );
             (popup, available - px(36.))
@@ -281,8 +450,15 @@ impl Dropdown {
                 .id(("menu-command", i))
                 .flex()
                 .items_center()
-                .h(px(30.))
+                .h(px(if item.icon.is_some() { 36. } else { 30. }))
+                .when_some(item.icon, |r, icon| {
+                    r.child(gpui::svg().path(icon).size(px(16.)).text_color(rgb(muted)))
+                })
                 .px(px(10.))
+                .when(
+                    matches!(cmd, Cmd::QuickFilter(input_bar::Filter::Group(_))),
+                    |r| r.pl(px(24.)),
+                )
                 .gap_2()
                 .rounded(px(6.))
                 .cursor_pointer()
@@ -293,13 +469,18 @@ impl Dropdown {
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .child(lang.tr(item.label)),
+                        .child(match &item.label {
+                            Cow::Borrowed(key) => lang.tr(key).to_owned(),
+                            Cow::Owned(name) => name.clone(),
+                        }),
                 )
                 .child(
                     div()
                         .text_color(rgb(muted))
                         .text_size(px(if item.hint == "›" { 18. } else { 11. }))
-                        .child(item.hint),
+                        .max_w(px(132.))
+                        .truncate()
+                        .child(lang.tr(&item.hint).to_owned()),
                 )
                 .on_click(cx.listener(move |d, _, w, cx| d.command(cmd, w, cx)));
             list = list.child(
@@ -347,6 +528,19 @@ mod mac {
     fn system_menu(page: Page, lang: Language) -> Menu {
         let mut items = Vec::new();
         for (index, entry) in page.items(true).iter().enumerate() {
+            // Keep one AI preferences entry while preserving action indices.
+            if let Cmd::Run(_, tools::Tool(_, key, _)) = entry.cmd {
+                if matches!(key, "apikey" | "ai_clear_api_key" | "ai_test_connection") {
+                    continue;
+                }
+                if key == "model" {
+                    items.push(MenuItem::action(
+                        lang.tr("AI settings").to_owned(),
+                        SystemCommand(page, index),
+                    ));
+                    continue;
+                }
+            }
             if entry.divider {
                 items.push(MenuItem::separator());
             }
@@ -355,7 +549,7 @@ mod mac {
             } else {
                 let suffix = if entry.hint == "…" { "…" } else { "" };
                 items.push(MenuItem::action(
-                    format!("{}{suffix}", lang.tr(entry.label)),
+                    format!("{}{suffix}", lang.tr(&entry.label)),
                     SystemCommand(page, index),
                 ));
             }
@@ -393,6 +587,19 @@ mod mac {
 #[cfg(all(feature = "workflows", target_os = "macos"))]
 pub(crate) use mac::{Quit, install_system_menu};
 
+// Preserve shortcut labels and command identity in the global picker.
+pub(super) fn workspace_commands() -> impl Iterator<Item = (&'static str, &'static str, String, Cmd)>
+{
+    [Page::File, Page::View].into_iter().flat_map(|p| {
+        p.items(true).into_iter().filter_map(move |i| {
+            let Cow::Borrowed(name) = i.label else {
+                return None;
+            };
+            (!matches!(i.cmd, Cmd::Palette)).then(|| (p.title(), name, i.hint.into_owned(), i.cmd))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,7 +634,7 @@ mod tests {
         let tools = Page::Tools.items(true);
         let cloud = Page::Cloud.items(true);
         assert_eq!(
-            cloud.iter().map(|i| i.label).collect::<Vec<_>>(),
+            cloud.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(),
             ["Account", "Sync", "Assist", "Relay"]
         );
         assert_eq!(tools.len() + cloud.len(), tools::GROUPS.len() + 1);

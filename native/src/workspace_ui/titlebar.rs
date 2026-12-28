@@ -50,9 +50,38 @@ impl Desktop {
             )
         };
         let compact = window.viewport_size().width < px(COMPACT);
+        #[cfg(feature = "workflows")]
+        let cloud = (
+            self.ui.hub.indicator(accent),
+            self.ui.hub.syncing,
+            self.ui.hub.sharing(),
+            self.ui.hub.status(),
+        );
+        #[cfg(not(feature = "workflows"))]
+        let cloud = (None::<u32>, false, false, "");
         let button = |icon: &'static str, label: &'static str, cmd: Cmd, on: bool| {
             let color = if on { accent } else { muted };
             let hint = lang.tr(label);
+            let indicator = if icon == "cloud" { cloud.0 } else { None };
+            let sharing = icon == "cloud" && cloud.2;
+            let image = svg().size(px(17.)).text_color(rgb(color));
+            let glyph = if icon == "cloud" && cloud.1 {
+                use gpui::AnimationExt as _;
+                image
+                    .path("sync")
+                    .with_animation(
+                        "cloud-sync",
+                        gpui::Animation::new(Duration::from_secs(1)).repeat(),
+                        |s, delta| {
+                            s.with_transformation(gpui::Transformation::rotate(gpui::percentage(
+                                delta,
+                            )))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                image.path(icon).into_any_element()
+            };
             div()
                 .id(icon)
                 .flex_none()
@@ -65,18 +94,45 @@ impl Desktop {
                 .cursor_pointer()
                 .when(on, |b| b.bg(rgb(tint)))
                 .hover(move |b| b.bg(rgb(tab_bg)))
-                .child(svg().path(icon).size(px(17.)).text_color(rgb(color)))
-                .when(
-                    matches!(icon, "connect" | "tools" | "cloud") && !compact,
-                    |b| {
-                        b.gap_1()
-                            .px_2()
-                            .text_color(rgb(if on { accent } else { fg }))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(hint)
-                    },
-                )
-                .tooltip(move |_, cx| cx.new(|_| Hint(hint.to_owned(), tab_bg, fg)).into())
+                .relative()
+                .child(glyph)
+                .when_some(indicator, |b, c| {
+                    b.child(
+                        div()
+                            .absolute()
+                            .top(px(4.))
+                            .right(px(3.))
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(rgb(c))
+                            .border_1()
+                            .border_color(rgb(bg)),
+                    )
+                })
+                .when(sharing, |b| {
+                    b.gap_1()
+                        .pr_2()
+                        .pl_1()
+                        .text_color(rgb(0xf06d63))
+                        .child(lang.tr("Sharing"))
+                })
+                .tooltip(move |_, cx| {
+                    let text = if icon == "cloud" {
+                        format!("{hint} · {}", lang.tr(cloud.3))
+                    } else if icon == "tools" {
+                        format!("{}  Ctrl+Shift+M", lang.tr("Session tools"))
+                    } else if icon == "add" {
+                        let shortcut = if cfg!(target_os = "macos") {
+                            "⌘N"
+                        } else {
+                            "Ctrl+Shift+N"
+                        };
+                        format!("{hint}  {shortcut}")
+                    } else {
+                        hint.to_owned()
+                    };
+                    cx.new(|_| Hint(text, tab_bg, fg)).into()
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |d, _, w, cx| d.command(cmd, w, cx)))
         };
@@ -197,33 +253,8 @@ impl Desktop {
         }
         bar = bar
             .child(tabs)
-            .child(button("add", "New Session", Cmd::NewSession, false))
+            .child(button("add", "New Session", Cmd::NewSession, true))
             .child(div().h_full().flex_1().min_w(px(24.)));
-        if self.label == "Local" {
-            bar = bar.child(button("connect", "Connect", Cmd::Connect, true));
-            if !compact {
-                bar = bar
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(rgb(fg))
-                            .hover(move |b| b.bg(rgb(tab_bg)))
-                            .child("SSH")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|d, _, w, cx| {
-                                    cx.stop_propagation();
-                                    d.command(Cmd::Ssh, w, cx)
-                                }),
-                            ),
-                    )
-                    .child(divider());
-            }
-        }
         if !compact {
             bar = bar
                 .child(button("right", "Split →", Cmd::Split(Edge::Right), false))
@@ -250,11 +281,13 @@ impl Desktop {
                 ));
             }
         }
-        let menu = self.ui.menu.as_ref().map(|m| m.page);
+        let menu = self.ui.menu.as_ref().and_then(menu::Dropdown::page);
         #[cfg(feature = "workflows")]
         if auraterm_native::workflows::current().is_some() {
             let active = match menu {
                 Some(menu::Page::Group(i)) => Some(menu::Page::section(i)),
+                Some(menu::Page::Zmodem) => Some(menu::Page::Tools),
+                Some(menu::Page::Shares) => Some(menu::Page::Cloud),
                 page => page,
             };
             bar = bar

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 #[cfg(feature = "workflows")]
-fn session(b: &Value) -> &Value {
+pub(super) fn session(b: &Value) -> &Value {
     if b["sshConfig"].is_object() {
         &b["sshConfig"]
     } else {
@@ -97,11 +97,19 @@ impl Dialog {
                 input("Baud rate", &path("baudRate")),
             ]);
         } else if protocol != "local" {
-            rows.extend([input("Host", &path("host")), input("Port", &path("port"))]);
+            rows.extend([
+                input("Hostname or IP address", &path("host")),
+                input("Port", &path("port")),
+            ]);
         }
         if protocol == "ssh" {
             rows.extend([
                 input("Username", &path("user")),
+                #[cfg(feature = "workflows")]
+                Row {
+                    label: "SSH password".into(),
+                    control: Control::Password,
+                },
                 input("Host fingerprint", &path("hostFingerprint")),
                 toggle("Auto reconnect", &path("autoReconnect")),
                 note("Changing the destination clears the saved fingerprint."),

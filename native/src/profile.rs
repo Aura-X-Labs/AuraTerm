@@ -368,6 +368,14 @@ impl Profile {
         Self::write_snapshot(path, &doc)
     }
 
+    /// A separate, local-only file. Never auto-save a draft workspace.
+    pub fn save_recents(path: &Path, recent: Vec<Value>) -> Result<(), String> {
+        if path.exists() && !read(path)?["recent"].is_array() {
+            return Err("Refusing to overwrite a non-history file".into());
+        }
+        Self::write_snapshot(path, &json!({"nativePreview":1,"recent":recent}))
+    }
+
     fn write_snapshot(path: &Path, doc: &Value) -> Result<(), String> {
         let json = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
         if json.len() > 8 * 1024 * 1024 {

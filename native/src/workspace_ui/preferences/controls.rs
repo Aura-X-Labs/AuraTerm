@@ -10,6 +10,8 @@ pub(super) enum Control {
     Toggle(String),
     Buttons(Vec<(String, Edit, bool)>),
     Preview,
+    #[cfg(feature = "workflows")]
+    Password,
 }
 fn row(label: &str, control: Control) -> Row {
     Row {
@@ -149,19 +151,38 @@ impl Dialog {
                 }
                 rows
             }
-            Keyboard => vec![
-                header("Clipboard"),
-                toggle("Copy selected text automatically", "/ctrlCCopy"),
-                note(
-                    "Ctrl+C copies a selection. With no selection it interrupts the running command.",
-                ),
-                toggle("Paste with Ctrl+V", "/ctrlVPaste"),
-                toggle("Paste with middle click", "/middleClickPaste"),
-                header("Shortcuts"),
-                note("Ctrl+Shift+T   ·   New local tab"),
-                note("Ctrl+Shift+F   ·   Find"),
-                note("Ctrl+Shift+S   ·   Save workspace"),
-            ],
+            Keyboard => {
+                let mut rows = vec![
+                    header("Clipboard"),
+                    toggle("Copy selected text automatically", "/ctrlCCopy"),
+                    note(
+                        "Ctrl+C copies a selection. With no selection it interrupts the running command.",
+                    ),
+                    toggle("Paste with Ctrl+V", "/ctrlVPaste"),
+                    toggle("Paste with middle click", "/middleClickPaste"),
+                    header("Shortcuts"),
+                    note(if cfg!(target_os = "macos") {
+                        "⌘N / Ctrl+Shift+N   ·   New session"
+                    } else {
+                        "Ctrl+Shift+N   ·   New session"
+                    }),
+                ];
+                if !MAC_SANDBOX {
+                    rows.push(note(if cfg!(target_os = "macos") {
+                        "⌘T / Ctrl+Shift+T   ·   New local tab"
+                    } else {
+                        "Ctrl+Shift+T   ·   New local tab"
+                    }));
+                }
+                rows.push(note(if cfg!(target_os = "macos") {
+                    "⌘⇧P / Ctrl+Shift+K   ·   Command palette"
+                } else {
+                    "Ctrl+Shift+K   ·   Command palette"
+                }));
+                rows.push(note("Ctrl+Shift+F   ·   Find"));
+                rows.push(note("Ctrl+Shift+S   ·   Save workspace"));
+                rows
+            }
             Theme => {
                 let mut rows = vec![
                     header("Appearance"),
@@ -349,6 +370,18 @@ impl Dialog {
                         ("Remove password", Edit::Service(Remove), false),
                         ("Lock now", Edit::Service(Lock), false),
                     ]),
+                ]);
+                if self.data["canMigrate"] == true {
+                    rows.extend([
+                        header("Migrate legacy SSH passwords"),
+                        note("Fill missing passwords for matching bookmarks and jump hosts. Leave unused master passwords blank."),
+                        note("A new vault inherits the legacy master password. Existing passwords stay unchanged."),
+                        secret("Legacy master password", "/legacyMaster"),
+                        secret("Native master password", "/nativeMaster"),
+                        actions(vec![("Migrate SSH passwords", Edit::Service(MigratePasswords), true)]),
+                    ]);
+                }
+                rows.extend([
                     header("Trusted SSH hosts"),
                     note("Removing a fingerprint requires verification on the next connection."),
                 ]);
@@ -512,14 +545,6 @@ impl Dialog {
             .border_color(rgb(line))
             .overflow_hidden();
         if books {
-            side = side.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(muted))
-                    .child(label("Search by name, host or group")),
-            );
             side = side.child(button(
                 if self.checked.is_empty() {
                     "Select visible"
@@ -537,52 +562,93 @@ impl Dialog {
                 .track_scroll(&self.list);
             for i in self.matches(cx) {
                 let b = &self.books()[i];
+                let checked = self.checked.contains(&i);
+                let selected = self.checked.is_empty() && i == self.selected;
                 let name = strval(&b["name"]);
-                let detail = format!("{}  {}", strval(&b["group"]), strval(&b["host"]));
+                let detail = [
+                    strval(&b["group"]),
+                    strval(&b["host"]),
+                    strval(&b["portName"]),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty() && s != &name)
+                .collect::<Vec<_>>()
+                .join(" · ");
+                let hint = if detail.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} · {detail}")
+                };
                 list = list.child(
                     hrow()
-                        .gap_1()
+                        .h(px(30.))
+                        .gap(px(2.))
+                        .rounded_md()
+                        .bg(rgb(if selected || checked { tint } else { bg }))
+                        .hover(move |s| s.bg(rgb(line)))
                         .child(
-                            button(
-                                if self.checked.contains(&i) {
-                                    "✓"
-                                } else {
-                                    "□"
-                                },
-                                Edit::Check(i),
-                                self.checked.contains(&i),
-                            )
-                            .px_1(),
+                            button(if checked { "✓" } else { "□" }, Edit::Check(i), checked)
+                                .size(px(24.))
+                                .p_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgba(0x00000000)),
                         )
                         .child(
-                            button(
-                                "",
-                                Edit::Select(i),
-                                i == self.selected && self.checked.is_empty(),
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .py_2()
-                            .mb_1()
-                            .child(div().truncate().child(format!(
-                                "{}{}",
-                                if b["pinned"] == true { "★  " } else { "" },
-                                name
-                            )))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(rgb(muted))
-                                    .child(detail),
-                            ),
+                            div()
+                                .id(("manage-bookmark", i))
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .items_center()
+                                .gap_1()
+                                .pr_1()
+                                .cursor_pointer()
+                                .when(b["pinned"] == true, |s| {
+                                    s.child(div().text_color(rgb(accent)).child("★"))
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(if selected { accent } else { fg }))
+                                        .child(name),
+                                )
+                                .when(!narrow && !detail.is_empty(), |s| {
+                                    s.child(
+                                        div()
+                                            .max_w(px(100.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(muted))
+                                            .child(detail),
+                                    )
+                                })
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| titlebar::Hint(hint.clone(), surface, fg)).into()
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |d, _, w, cx| {
+                                        cx.stop_propagation();
+                                        d.edit_preferences(Edit::Select(i), w, cx);
+                                    }),
+                                ),
                         ),
                 );
             }
-            side = side
-                .child(list)
-                .child(button("＋ Current session", Edit::Current, true))
-                .child(button("Save and new", Edit::New, false));
+            let mut add = hrow().gap_1().flex_wrap();
+            add = add
+                .child(
+                    button("＋ Current session", Edit::Current, true)
+                        .px_1()
+                        .text_xs(),
+                )
+                .child(button("Save and new", Edit::New, false).px_1().text_xs());
+            side = side.child(list).child(add);
         } else {
             for (page, name) in PAGES {
                 if !cfg!(feature = "workflows") && matches!(page, Ai | Security | Automation) {
@@ -664,6 +730,58 @@ impl Dialog {
                         }
                         r = r.child(button);
                     }
+                }
+                #[cfg(feature = "workflows")]
+                Control::Password => {
+                    r = match &self.password {
+                        Password::Hidden => {
+                            r.child(button("View saved password", Edit::ViewPassword, true))
+                        }
+                        Password::Checking { .. } | Password::WaitingForFocus { .. } => {
+                            let status =
+                                if matches!(self.password, Password::WaitingForFocus { .. }) {
+                                    "Verified. Return to this window to view."
+                                } else {
+                                    "Verifying…"
+                                };
+                            r.child(label(status)).child(button(
+                                "Cancel",
+                                Edit::HidePassword,
+                                false,
+                            ))
+                        }
+                        Password::Master(source, f) => {
+                            let title = match source {
+                                auraterm_native::ssh::PasswordSource::Native => "Master password",
+                                auraterm_native::ssh::PasswordSource::Legacy => {
+                                    "Legacy master password"
+                                }
+                            };
+                            r.child(label(title))
+                                .child(editor(f).min_w(px(110.)))
+                                .child(button("Verify", Edit::ViewPassword, true))
+                                .child(button("Cancel", Edit::HidePassword, false))
+                        }
+                        Password::Visible { value, .. } => r
+                            .child(
+                                div()
+                                    .id("revealed-password")
+                                    .flex_1()
+                                    .min_w(px(110.))
+                                    .overflow_x_scroll()
+                                    .whitespace_nowrap()
+                                    .font_family(crate::pane::FONT)
+                                    .text_color(rgb(accent))
+                                    .child(value.to_string()),
+                            )
+                            .child(button("Hide", Edit::HidePassword, true))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(muted))
+                                    .child(label("Hides after 15 seconds")),
+                            ),
+                    };
                 }
                 Control::Preview => {
                     let col = |k: &str| {

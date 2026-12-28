@@ -104,6 +104,24 @@ fn four_panes_keep_parsing_with_no_ui_and_route_replies_once() {
 }
 
 #[test]
+fn first_activity_distinguishes_output_from_an_early_exit() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let active = Session::start(broker.clone(), request("active"), tx.clone());
+    let cancelled = Session::start(broker.clone(), request("cancelled"), tx);
+    let first = active.first_activity();
+    let failed = cancelled.first_activity();
+    eventually(|| broker.contains("active") && broker.contains("cancelled"));
+    assert!(first.is_empty() && failed.is_empty());
+    adapter.emit_exit("cancelled", "cancelled");
+    adapter.emit_output("active", b"first");
+    adapter.emit_output("active", b"second");
+    eventually(|| first.is_closed() && failed.is_closed());
+    assert_eq!(first.len(), 1);
+    assert!(failed.is_empty());
+}
+
+#[test]
 fn repeated_frames_reuse_the_grid_and_resize_the_pty_once() {
     let (adapter, broker) = setup();
     let (tx, _) = async_channel::bounded(1);

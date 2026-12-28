@@ -150,11 +150,30 @@ enum Edit {
 }
 
 impl Desktop {
-    pub(super) fn open_ssh(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_ssh(
+        &mut self,
+        draft: Option<new_session::SshDraft>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reset_input(w, cx);
         let lang = Language::from_settings(&self.ui.profile.settings);
         let target = Node::new(lang, cx);
-        target.host.read(cx).focus.focus(w);
+        let focus = if let Some(draft) = draft {
+            target.host.update(cx, |f, cx| f.replace(draft.host, cx));
+            target
+                .port
+                .update(cx, |f, cx| f.replace(draft.port.to_string(), cx));
+            target.user.update(cx, |f, cx| f.replace(draft.user, cx));
+            if target.user.read(cx).text.is_empty() {
+                &target.user
+            } else {
+                &target.pin
+            }
+        } else {
+            &target.host
+        };
+        focus.read(cx).focus.focus(w);
         self.ui.ssh_dialog = Some(SshDialog {
             nodes: vec![target],
             active: 0,
@@ -494,6 +513,16 @@ impl SshDialog {
             4 + usize::from(node.uses_key()) + usize::from(node.method == Auth::KeyPassword)
         };
         self.scroll.scroll_to_item(first + row);
+    }
+
+    #[cfg(feature = "workflows")]
+    pub(super) fn smoke_draft(&self, cx: &App) -> bool {
+        let target = &self.nodes[0];
+        target.host.read(cx).text == "demo.invalid"
+            && target.port.read(cx).text == "2222"
+            && target.user.read(cx).text == "alice"
+            && target.password.read(cx).text.is_empty()
+            && target.pin.read(cx).text.is_empty()
     }
 
     pub(super) fn smoke_fields(&self, cx: &App) -> bool {
