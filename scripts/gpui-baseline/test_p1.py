@@ -1,11 +1,22 @@
 import unittest
+from unittest.mock import Mock, patch
 
 from compare import SAMPLES, template as pairs
-from p1 import check
+from p1 import check, verify_cleanup
 from p1_gate import CHECKS, evaluate, template
 
 
 class P1Test(unittest.TestCase):
+    def test_cleanup_checks_original_process_identity_and_fails_on_survivors(self):
+        gone, live = Mock(), Mock()
+        gone.is_running.return_value = False
+        live.is_running.return_value = True
+        verify_cleanup({gone})
+        with patch("p1.time.monotonic", side_effect=[1, 5]):
+            with self.assertRaisesRegex(RuntimeError, "1 sampled"):
+                verify_cleanup({gone, live})
+        gone.wait.assert_not_called()
+
     def test_incomplete_or_proxy_cannot_pass(self):
         blank = template()
         self.assertEqual(evaluate(blank)["p2"], "hold")
