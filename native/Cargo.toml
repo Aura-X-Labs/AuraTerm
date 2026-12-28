@@ -1,24 +1,28 @@
 [package]
-name = "auraterm-native"
+name = "auraterm"
 version = "0.5.1"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
 publish = false
 
+[lib]
+name = "auraterm_native"
+
 [[bin]]
-name = "auraterm-native"
+name = "auraterm"
 path = "src/main.rs"
 required-features = ["ui"]
 
 [features]
 mac-app-store = ["workflows", "auraterm-services/app-store"]
 default = ["ui"]
-workflows = ["ssh", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
-ui = ["dep:gpui"]
+workflows = ["ssh", "dep:chrono", "dep:keyring", "dep:auraterm-services", "dep:regex", "dep:sha2", "dep:tempfile"]
+ui = ["dep:gpui", "dep:regex", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 ssh = ["dep:russh", "auraterm-protocols/ssh"]
 
 [dependencies]
+chrono = { version = "0.4", optional = true }
 zeroize = "1.9"
 sys-locale = "0.3"
 auraterm-protocols.workspace = true
@@ -36,6 +40,15 @@ socket2 = "0.6"
 gpui = { version = "=0.2.2", optional = true }
 russh = { workspace = true, optional = true }
 tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphics", "NSApplication", "NSEvent", "NSImage", "NSWindow"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSUserNotification", "NSBundle", "NSData", "NSString"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"], optional = true }
 
 [dev-dependencies]
 auraterm-session-core = { path = "../crates/session-core", features = ["test-support"] }

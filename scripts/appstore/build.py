@@ -45,7 +45,7 @@ def main():
     subprocess.run(["cargo", "build", *manifest, "--config", config, "--release",
                     "--features", "mac-app-store,gpui/runtime_shaders"],
                    env={**os.environ, "CARGO_TARGET_DIR": str(NATIVE / "target")}, check=True)
-    binary = NATIVE / "target/release/auraterm-native"
+    binary = NATIVE / "target/release/auraterm"
     if subprocess.check_output(["lipo", "-archs", binary]).strip() != b"arm64":
         raise SystemExit("Expected an arm64 executable")
     data = binary.read_bytes()

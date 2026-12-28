@@ -7,6 +7,14 @@ use russh::{
 use zeroize::Zeroizing;
 
 pub enum Question {
+    #[cfg(feature = "workflows")]
+    Master(bool),
+    #[cfg(feature = "workflows")]
+    NativeMaster(bool),
+    #[cfg(feature = "workflows")]
+    Notice(&'static str),
+    #[cfg(feature = "workflows")]
+    BookmarkPassword(Arc<std::sync::atomic::AtomicBool>, bool),
     Password,
     KeyFile,
     Passphrase,
@@ -20,13 +28,29 @@ pub struct Prompt {
 }
 pub(super) type Sender = async_channel::Sender<Prompt>;
 
+/// One host's optional form input. Never part of a serializable route.
+#[derive(Default)]
+pub struct LoginInput {
+    pub password: Option<Zeroizing<String>>,
+    pub key_file: Option<std::path::PathBuf>,
+    pub passphrase: Option<Zeroizing<String>>,
+}
+
 #[derive(Default)]
 pub(super) struct Credentials {
     pub key: Option<Arc<PrivateKey>>,
-    password: Option<Zeroizing<String>>,
+    pub input: LoginInput,
+    #[cfg(feature = "workflows")]
+    pub(super) remember: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(feature = "workflows")]
+    pub(super) restored: bool,
+    #[cfg(feature = "workflows")]
+    pub(super) accepted_password: bool,
+    #[cfg(feature = "workflows")]
+    pub(super) pem: Option<Zeroizing<String>>,
 }
 
-async fn ask(tx: &Sender, host: &Host, question: Question) -> Result<String, String> {
+pub(super) async fn ask(tx: &Sender, host: &Host, question: Question) -> Result<String, String> {
     let (reply, rx) = oneshot::channel();
     tx.send(Prompt {
         label: host.label(),
@@ -100,12 +124,27 @@ impl Credentials {
         if let Some(key) = &self.key {
             return Ok(key.clone());
         }
-        let path = ask(tx, host, Question::KeyFile).await?;
-        let pem = Zeroizing::new(std::fs::read_to_string(path).map_err(|e| e.to_string())?);
+        #[cfg(feature = "workflows")]
+        let stored = self.pem.take();
+        #[cfg(not(feature = "workflows"))]
+        let stored: Option<Zeroizing<String>> = None;
+        let pem = if let Some(pem) = stored {
+            pem
+        } else {
+            let path = match self.input.key_file.take() {
+                Some(path) => path,
+                None => ask(tx, host, Question::KeyFile).await?.into(),
+            };
+            Zeroizing::new(std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+        };
+        let passphrase = self.input.passphrase.take();
         let decoded = match auth::decode_private_key(&pem, None) {
             Ok(k) => k,
             Err(_) => {
-                let pass = Zeroizing::new(ask(tx, host, Question::Passphrase).await?);
+                let pass = match passphrase {
+                    Some(pass) => pass,
+                    None => Zeroizing::new(ask(tx, host, Question::Passphrase).await?),
+                };
                 auth::decode_private_key(&pem, Some(&pass))?
             }
         };
@@ -138,14 +177,19 @@ impl Credentials {
                     .await?
                 }
                 Password => {
-                    if self.password.is_none() {
-                        self.password =
-                            Some(Zeroizing::new(ask(tx, host, Question::Password).await?))
+                    if self.input.password.is_none() {
+                        let question = Question::Password;
+                        #[cfg(feature = "workflows")]
+                        let question = self
+                            .remember
+                            .clone()
+                            .map_or(question, |r| Question::BookmarkPassword(r, false));
+                        self.input.password = Some(Zeroizing::new(ask(tx, host, question).await?))
                     }
                     session
                         .authenticate_password(
                             host.user.clone(),
-                            self.password.as_deref().unwrap().clone(),
+                            self.input.password.as_deref().unwrap().clone(),
                         )
                         .await
                         .map_err(|e| e.to_string())?
@@ -155,6 +199,31 @@ impl Credentials {
                     interactive(session, host, tx).await?
                 }
             };
+            #[cfg(feature = "workflows")]
+            if step == Password {
+                self.accepted_password = matches!(
+                    result,
+                    AuthResult::Success
+                        | AuthResult::Failure {
+                            partial_success: true,
+                            ..
+                        }
+                );
+                if self.restored
+                    && !self.accepted_password
+                    && let AuthResult::Failure {
+                        remaining_methods, ..
+                    } = &result
+                    && remaining_methods.contains(&Password)
+                    && let Some(flag) = self.remember.clone()
+                {
+                    self.restored = false;
+                    self.input.password = Some(Zeroizing::new(
+                        ask(tx, host, Question::BookmarkPassword(flag, true)).await?,
+                    ));
+                    continue;
+                }
+            }
             let AuthResult::Failure {
                 remaining_methods,
                 partial_success,
@@ -184,4 +253,37 @@ impl Credentials {
         }
         Err("Too many SSH authentication steps".into())
     }
+}
+
+/// Read a direct peer's public fingerprint without trusting it or starting login.
+pub async fn probe_fingerprint(host: &str, port: u16) -> Result<String, String> {
+    struct Inspect(Option<oneshot::Sender<String>>);
+    impl client::Handler for Inspect {
+        type Error = russh::Error;
+        async fn check_server_key(
+            &mut self,
+            key: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            if let Some((fingerprint, _)) = auth::check_fingerprint(key, None)
+                && let Some(tx) = self.0.take()
+            {
+                let _ = tx.send(fingerprint);
+            }
+            Ok(false)
+        }
+    }
+    let (tx, mut rx) = oneshot::channel();
+    let attempt = client::connect(
+        Arc::new(client::Config::default()),
+        (host, port),
+        Inspect(Some(tx)),
+    );
+    let result = timeout(Duration::from_secs(10), attempt)
+        .await
+        .map_err(|_| "SSH handshake timed out")?;
+    rx.try_recv().map_err(|_| {
+        result
+            .err()
+            .map_or_else(|| "SSH handshake failed".into(), |e| e.to_string())
+    })
 }

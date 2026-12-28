@@ -674,7 +674,11 @@ fn unique_path(directory: &Path, file_name: &str) -> PathBuf {
 }
 
 fn download_directory(app: &ServiceContext) -> PathBuf {
-    app.config_dir().join("downloads")
+    let fallback = app.config_dir().join("downloads");
+    crate::settings::get_settings(app.clone()).map_or_else(
+        |_| fallback.clone(),
+        |s| crate::util::configured_directory(&s.zmodem_download_path, &fallback),
+    )
 }
 
 pub fn zmodem_start_send(

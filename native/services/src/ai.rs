@@ -739,6 +739,13 @@ pub async fn ai_complete(
 #[crate::command]
 pub async fn ai_test_connection(app: ServiceContext) -> Result<(), String> {
     let config = settings::get_settings(app.clone())?.ai_config;
+    test_config(app, config).await
+}
+
+pub async fn test_config(
+    app: ServiceContext,
+    config: crate::settings::AiConfig,
+) -> Result<(), String> {
     let api_key = load_api_key(&app, &config)?;
     let client = http_client()?;
     let probe = vec![AiMessage {

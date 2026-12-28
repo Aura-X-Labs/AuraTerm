@@ -19,9 +19,9 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 | 标签 | Ctrl+Shift+T 新建，Ctrl+Tab 前进，Ctrl+Shift+Tab 后退。Rename 修改当前窗格标题。Ctrl+Shift+W 关闭当前窗格，关闭最后一个时退出 |
 | 分屏 | Ctrl+Shift+E 向右，Ctrl+Shift+O 向下，Ctrl+Shift+D 将至多四个窗格排成四格。每个标签最多 16 屏 |
 | 拖动 | 拖动窗格标题，或从标签栏拖入该标签的焦点窗格。边缘插入，中心交换，拖动分隔线调比例。移动现有会话时保留 PTY、历史和输入状态 |
-| 搜索 | Ctrl+Shift+F，输入关键字后回车。F3、Shift+F3 或工具栏箭头循环定位。按物理行忽略大小写匹配，支持历史、中文和组合字符，不跨行或匹配正则 |
+| 搜索 | Ctrl+Shift+F，输入关键字后回车。F3、Shift+F3 或「视图」中的上一处和下一处匹配循环定位。按物理行忽略大小写匹配，支持历史、中文和组合字符，不跨行或匹配正则 |
 | 广播 | 点窗格标题左侧圆圈选择当前标签内至少两屏，须包含焦点屏。Ctrl+Shift+B 开关，橙色边框标出目标。切换焦点、打开表单或改布局时关闭。逐目标处理光标模式和括号粘贴，鼠标报告与终端自动回复只发回源会话 |
-| 书签 | ★ Add 保存当前连接。Bookmarks 按目标打开新标签，Edit 改名，Remove 删除。保留导入的分组信息，列表平铺显示 |
+| 书签 | 「视图 → 书签」切换左侧分组列表，可搜索、在新标签打开、改名或确认删除。「文件 → 添加书签」或侧栏的「+」添加当前连接 |
 | 设置与保存 | Settings 调整深浅主题、字号及启动恢复。Ctrl+Shift+S 或 Save 显式保存整个快照。未保存修改在退出时丢弃。单屏 Ctrl+加减号缩放临时生效 |
 | 连接 | Ctrl+Shift+N 打开 Connect。回车提交，Esc 取消，Ctrl+U 清空，Ctrl+V 粘贴。Ctrl+Shift+X 断开，Ctrl+Shift+R 按原目标重新连接并重建网格 |
 
@@ -34,9 +34,9 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 | `telnet 127.0.0.1 2323` | Telnet IAC、NVT、终端类型和 NAWS。服务端允许时发送网格尺寸 |
 | `serial COM100 115200 8 1 none none` | 设备后按顺序指定波特率、数据位、停止位、校验、流控。省略使用 9600、8、1、none、none。Linux 可填设备路径 |
 | `rfc2217 127.0.0.1 2217 adopt` | adopt 仅查询，不改变服务器串口参数。也可改用与串口相同的参数。要求对端接受 COM-PORT 和双向 BINARY |
-| `ssh HOST 22 USER SHA256:PIN` | 需启用 ssh 特性。填写事先核对的主机指纹，再输入无口令测试私钥路径。旧版书签缺指纹时一并输入指纹和路径。只支持单跳公钥，不读取稳定版凭据 |
+| `ssh HOST 22 USER SHA256:PIN` | 需启用 ssh 特性。填写事先核对的主机指纹，再输入无口令测试私钥路径。旧版书签缺指纹时一并输入指纹和路径。该命令使用单跳公钥。原生版书签登录与旧版凭据兼容性见 [SSH 说明](../../../native/README.md#ssh) |
 
-地址、端口和设备均为示例。Telnet 和裸 TCP 没有传输加密。串口、RFC 2217 和裸 TCP 调整本地网格时不向设备注入窗口控制字节。当前支持手动重连，未接入自动重试策略、SSH 密码、代理、跳板机、MFA、实时调节串口控制线或系统凭据库。
+地址、端口和设备均为示例。Telnet 和裸 TCP 没有传输加密。串口、RFC 2217 和裸 TCP 调整本地网格时不向设备注入窗口控制字节。此阶段的基线为手动重连。当前 SSH 会话另支持密码、跳板机、MFA 和自动重连。
 
 ## 数据与实现边界
 
@@ -75,6 +75,6 @@ cargo build --locked --manifest-path native/Cargo.toml --all-features
 env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- sh -ec '
   xfwm4 --compositor=off &
   sleep 1
-  AURA_ISOLATED_X11=1 python3 native/tests/workspace_x11.py native/target/debug/auraterm-native
+  AURA_ISOLATED_X11=1 python3 native/tests/workspace_x11.py native/target/debug/auraterm
 '
 ```

@@ -53,7 +53,7 @@ def windows(binary, version, out, base, work, test_key):
     sdk_sign = sdk("signtool")
     source = work / "package"
     source.mkdir()
-    app = source / "auraterm-native.exe"
+    app = source / "auraterm.exe"
     shutil.copyfile(binary, app)
     marker = source / "preview.version"
     marker.write_text(version, encoding="ascii")
@@ -160,7 +160,7 @@ def macos_app(binary, version, folder, test):
         raise ValueError("Expected native arm64 executable")
     bundle = folder / (APP + ".app")
     contents = bundle / "Contents"
-    app = contents / "MacOS/auraterm-native"
+    app = contents / "MacOS/auraterm"
     app.parent.mkdir(parents=True)
     shutil.copy2(binary, app)
     resources = contents / "Resources"
@@ -189,7 +189,7 @@ def local_macos(binary, version, out):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, prefix=".signing-") as tmp:
         bundle, _ = macos_app(binary, version, Path(tmp), True)
-        exe = bundle / "Contents/MacOS/auraterm-native"
+        exe = bundle / "Contents/MacOS/auraterm"
         if not output(exe, "--version").startswith(f"{APP} {version} "):
             raise ValueError("Expected the matching native preview build")
         # Rename the whole verified bundle on the same volume. Even two builds
@@ -201,7 +201,7 @@ def local_macos(binary, version, out):
 def macos(binary, version, out, base, work, test):
     folder = work / "image"
     bundle, flags = macos_app(binary, version, folder, test)
-    app = bundle / "Contents/MacOS/auraterm-native"
+    app = bundle / "Contents/MacOS/auraterm"
     (folder / "Applications").symlink_to("/Applications")
     dmg = out / (base + ".dmg")
     run("hdiutil", "create", "-srcfolder", folder, "-volname", APP, "-format", "UDZO", dmg)

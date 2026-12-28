@@ -26,12 +26,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod preferences;
+pub use preferences::Highlight;
 static FLOW: OnceLock<Workflows> = OnceLock::new();
 pub fn current() -> Option<&'static Workflows> {
     FLOW.get()
 }
 pub fn initialize(root: PathBuf) -> Result<(), String> {
-    FLOW.set(Workflows::new(root))
+    let flow = Workflows::new(root);
+    if let Ok(s) = services::settings::get_settings(flow.app.clone()) {
+        services::cloud_bridge::cloud_bridge_set_relay_policy(flow.app.state(), s.live_relay)?;
+    }
+    FLOW.set(flow)
         .map_err(|_| "Services already started".to_string())
 }
 
@@ -256,9 +262,17 @@ impl Workflows {
             out.file = None;
             return Ok("Log stopped".into());
         }
-        let dir = self.root.join("logs");
+        let settings = services::settings::get_settings(self.app.clone())?;
+        let dir =
+            services::util::configured_directory(&settings.log_save_path, &self.root.join("logs"));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let path = dir.join(format!("{}-{}.log", id, crate::profile::unique_id()));
+        let mut path = dir.join(preferences::filename(
+            &out,
+            &settings.log_file_name_template,
+        ));
+        if path.exists() {
+            path.set_extension(format!("{}.log", crate::profile::unique_id()));
+        }
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
@@ -422,6 +436,7 @@ impl Stream {
             output.file = None;
             router.notify("log-error", json!({"id":self.id,"message":e.to_string()}));
         }
+        self.run_triggers(&mut output, bytes, &router);
         if let Some(hit) = output.check(bytes) {
             let reply = output.reply.clone();
             drop(output);
@@ -436,6 +451,11 @@ impl Stream {
 }
 #[derive(Default)]
 struct Output {
+    triggers: Vec<preferences::Trigger>,
+    label: String,
+    host: String,
+    user: String,
+    protocol: String,
     file: Option<File>,
     decoder: services::util::Utf8StreamDecoder,
     rule: Option<regex::Regex>,

@@ -2,6 +2,7 @@ mod field;
 mod i18n;
 mod pane;
 mod probe;
+mod title_icons;
 mod workspace_ui;
 use auraterm_native::workspace::Workspace;
 use auraterm_session_core::{
@@ -32,16 +33,17 @@ struct Desktop {
 }
 
 fn new_pane(broker: &Arc<PtyBroker>, next: &mut usize, cx: &mut App) -> Entity<Pane> {
-    start_pane(broker, next, None, cx)
+    start_pane(broker, next, None, None, cx)
 }
 fn start_pane(
     broker: &Arc<PtyBroker>,
     next: &mut usize,
     cwd: Option<String>,
+    shell: Option<&str>,
     cx: &mut App,
 ) -> Entity<Pane> {
     *next += 1;
-    let request = OpenTerminalRequest {
+    let mut request = OpenTerminalRequest {
         session_id: format!("pane-{next}"),
         size: TerminalSize {
             cols: 100,
@@ -53,6 +55,9 @@ fn start_pane(
         shell_path: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
         cwd,
     };
+    if let Some(path) = shell.filter(|p| !p.is_empty()) {
+        request.shell_path = path.to_owned();
+    }
     cx.new(|cx| Pane::new(broker.clone(), request, cx))
 }
 
@@ -224,6 +229,30 @@ impl Desktop {
     }
 }
 
+/// A standalone Cargo binary has no Info.plist to supply its Dock icon.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{NSBundle, NSData, ns_string};
+
+    if NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(ns_string!("CFBundleIconFile"))
+        .is_some()
+    {
+        return;
+    }
+    let main = MainThreadMarker::new().expect("GPUI starts on the AppKit main thread");
+    let app = NSApplication::sharedApplication(main);
+    let data = NSData::with_bytes(include_bytes!("../icons/icon.icns"));
+    let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        eprintln!("Could not load the AuraTerm Dock icon");
+        return;
+    };
+    // SAFETY: AppKit runs on the main thread and the image is retained for the call.
+    unsafe { app.setApplicationIconImage(Some(&icon)) };
+}
+
 fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--version"] {
@@ -315,7 +344,15 @@ fn main() -> Result<(), String> {
     }
     let passed = Arc::new(AtomicBool::new(false));
     let success = passed.clone();
-    Application::new().run(move |cx: &mut App| {
+    let application = Application::new().with_assets(title_icons::Icons);
+    application.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        set_dock_icon();
+        #[cfg(all(feature = "workflows", target_os = "macos"))]
+        if auraterm_native::workflows::current().is_some() {
+            cx.on_action(|_: &workspace_ui::Quit, cx| cx.quit());
+            cx.bind_keys([gpui::KeyBinding::new("cmd-q", workspace_ui::Quit, None)]);
+        }
         // AppKit terminates the process rather than returning from run().
         // GPUI drops the windows and sessions before polling quit futures.
         #[cfg(target_os = "macos")]
@@ -348,6 +385,12 @@ fn main() -> Result<(), String> {
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
             WindowOptions {
+                #[cfg(target_os = "macos")]
+                titlebar: Some(gpui::TitlebarOptions {
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(14.), px(15.))),
+                    ..Default::default()
+                }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some(
                     if MAC_SANDBOX {

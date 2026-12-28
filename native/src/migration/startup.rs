@@ -4,7 +4,7 @@ use super::*;
 use crate::transport::{MAC_SANDBOX, route::valid_pin};
 use std::{env, path::PathBuf};
 
-fn legacy_dir() -> Option<PathBuf> {
+pub(crate) fn legacy_dir() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         PathBuf::from(env::var_os("HOME")?).join("Library/Application Support")
     } else if cfg!(windows) {
@@ -20,6 +20,16 @@ fn legacy_dir() -> Option<PathBuf> {
     } else {
         "com.auraxlab.auraterm"
     }))
+}
+
+/// Only an explicit import in the command editor reads legacy snippets.
+pub fn legacy_buttons() -> Result<Vec<Value>> {
+    let dir = legacy_dir().ok_or("No legacy settings")?;
+    let settings = optional(&dir.join(SETTINGS))?.ok_or("No legacy settings")?;
+    Ok(settings["quickButtons"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
 }
 
 pub fn migrate_default(dest: &Path) -> Result<bool> {
@@ -56,7 +66,7 @@ fn restore_pin(host: &mut Value, known: &Value) {
     }
 }
 
-fn restore_route(config: &mut Value, known: &Value) {
+pub(crate) fn restore_route(config: &mut Value, known: &Value) {
     restore_pin(config, known);
     if let Some(jumps) = config.get_mut("jumpHosts").and_then(Value::as_array_mut) {
         for host in jumps {

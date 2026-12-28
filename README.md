@@ -26,10 +26,12 @@ make run
 
 On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command is `cargo run --locked --manifest-path native/Cargo.toml --features workflows`.
 
+On macOS, Make switches to runtime shader compilation when the Xcode Metal Toolchain is unavailable. For direct Cargo commands in that environment, add `--features gpui/runtime_shaders`.
+
 | Command | Purpose |
 | --- | --- |
 | `make run NATIVE_ARGS=--p3-smoke` | Open an isolated test window that exits automatically |
-| `make build` or `make build-native` | Build `native/target/release/auraterm-native` with an `.exe` suffix on Windows |
+| `make build` or `make build-native` | Build `native/target/release/auraterm` with an `.exe` suffix on Windows |
 | `make test-native` | Run Rust tests for the app, protocols and services |
 | `make test` | Also run the shared libraries and Python script tests. Requires Python 3 |
 | `make help` | Show all targets |
@@ -37,7 +39,7 @@ On Windows with MinGW Make, run `mingw32-make run`. The equivalent Cargo command
 ## Using and developing AuraTerm
 
 - [Native terminal and shortcuts](native/README.md) covers local PTYs, tabs, splits and input.
-- [Workspaces and connections](plans/gpui-baseline/p2/README.md) covers SSH, serial, RFC 2217, Telnet, TCP, search, broadcast and bookmarks. Choose SSH for password, private key or interactive MFA, jump hosts and automatic reconnection. Choose Settings to switch between English, Simplified Chinese and the system language. Press Ctrl+Shift+S to save settings and layout.
+- [Workspaces and connections](plans/gpui-baseline/p2/README.md) covers SSH, serial, RFC 2217, Telnet, TCP, search, broadcast and bookmarks. Choose SSH for password, private key or interactive MFA, jump hosts and automatic reconnection. Use View → Manage bookmarks to organize, edit, import or export connections. The [Settings dialog](native/README.md) covers terminal, keyboard, theme, automation, AI and security. Save the dialog with Cmd+S or Ctrl+S. Press Ctrl+Shift+S outside it to save the workspace layout.
 - [Workflows and limitations](plans/gpui-baseline/p3/README.md) covers transfers, tunnels, logs, AI, sync and assistance. Sync defaults to off. Explicit remote operations can affect real services.
 - [Packaging, migration and rollback](plans/gpui-baseline/p4/README.md) uses separate preview storage. On first launch without arguments, the workflows build copies settings, bookmarks and matching local SSH pins from the same distribution if no workspace exists. Credentials are excluded. Use `--profile FILE` for isolation. `make release` syncs `STABLE_VERSION` and the changelog to the local site checkout without publishing preview packages.
 

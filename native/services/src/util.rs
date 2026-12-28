@@ -97,6 +97,20 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     write_atomic_bytes(path, content.as_bytes(), false)
 }
 
+pub fn configured_directory(setting: &str, default: &std::path::Path) -> std::path::PathBuf {
+    let setting = setting.trim();
+    if setting.is_empty() {
+        return default.to_owned();
+    }
+    if let (Some(sub), Some(home)) = (
+        setting.strip_prefix("~/"),
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+    ) {
+        return std::path::PathBuf::from(home).join(sub);
+    }
+    std::path::PathBuf::from(setting)
+}
+
 /// [`write_atomic`] for secrets (credential store, device key, encrypted sync
 /// state): the temp file is created owner-only (0600 on unix) *before* any
 /// byte is written, so the data is never readable by others, not even while

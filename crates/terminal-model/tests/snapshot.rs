@@ -50,3 +50,23 @@ fn redraw_replaces_text_colors_and_cursor_even_after_resize_and_scroll() {
         assert_eq!(frame, model.snapshot());
     }
 }
+
+#[test]
+fn applying_preferences_recolors_scrollback_but_keeps_truecolor() {
+    let mut model = TerminalModel::new(12, 2);
+    model.feed(b"A\x1b[31mB\x1b[38;2;1;2;3mC\x1b[0m\r\nline\r\nlast");
+    let mut ansi = [None; 16];
+    ansi[1] = Some(0xaabbcc);
+    model.configure(10, ansi, Some(0x112233), Some(0x445566));
+    model.scroll(1);
+    let frame = model.snapshot();
+    assert_eq!(frame.lines[0][0].text, "A");
+    assert_eq!(frame.lines[0][0].fg, 0x112233);
+    assert_eq!(frame.lines[0][0].bg, 0x445566);
+    assert_eq!(frame.lines[0][1].fg, 0xaabbcc);
+    assert_eq!(frame.lines[0][2].fg, 0x010203);
+    model.scroll_to_bottom();
+    model.configure(0, ansi, None, None);
+    model.scroll(1);
+    assert_eq!(model.snapshot().lines[0][0].text, "l");
+}

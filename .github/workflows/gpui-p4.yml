@@ -83,9 +83,9 @@ jobs:
           set -euo pipefail
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
-          cmd=(python scripts/native-preview/release.py drill --old "./previous-preview$ext" --current "native/target/release/auraterm-native$ext" --out rehearsal)
+          cmd=(python scripts/native-preview/release.py drill --old "./previous-preview$ext" --current "native/target/release/auraterm$ext" --out rehearsal)
           if [[ "$RUNNER_OS" == Linux ]]; then
-            python scripts/native-preview/faults.py native/target/release/auraterm-native
+            python scripts/native-preview/faults.py native/target/release/auraterm
             unset WAYLAND_DISPLAY ZED_HEADLESS
             export XDG_RUNTIME_DIR="$(mktemp -d)"
             xvfb-run -a -s '-screen 0 1440x900x24' bash -ec '

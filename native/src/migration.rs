@@ -1,5 +1,5 @@
 //! Non-destructive profile migration. CLI operations are isolated from automatic startup migration.
-mod startup;
+pub(crate) mod startup;
 use crate::{
     profile::{Profile, read},
     workflows::Workflows,
@@ -7,7 +7,7 @@ use crate::{
 use auraterm_services as services;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-pub use startup::migrate_default;
+pub use startup::{legacy_buttons, migrate_default};
 use std::{collections::HashSet, fs, io::Write, path::Path};
 
 const SETTINGS: &str = "settings.json";

@@ -24,12 +24,12 @@ class PolicyTests(unittest.TestCase):
             with patch.object(packages, "output", side_effect=fake_output), patch.object(packages, "run") as run_mock:
                 binary.write_bytes(b"running")
                 first = packages.local_macos(binary, VERSION, out)
-                exe = first / "Contents/MacOS/auraterm-native"
+                exe = first / "Contents/MacOS/auraterm"
                 original = exe.stat()
                 binary.write_bytes(b"next")
                 second = packages.local_macos(binary, VERSION, out)
                 self.assertNotEqual(first.parent, second.parent)
-                self.assertEqual((second / "Contents/MacOS/auraterm-native").read_bytes(), b"next")
+                self.assertEqual((second / "Contents/MacOS/auraterm").read_bytes(), b"next")
                 run_mock.side_effect = RuntimeError("signing failed")
                 with self.assertRaises(RuntimeError):
                     packages.local_macos(binary, VERSION, out)
