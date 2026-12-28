@@ -1,10 +1,12 @@
 """Local P1 diagnostics. The measurements here cannot satisfy the display gate."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
 from pathlib import Path
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -47,18 +49,25 @@ def sample(child, count, visible, observed):
     observed.update(tree)
     for p in tree:
         p.cpu_percent()
+    # The app counter excludes shells and ConPTY helpers. Context switches
+    # include scheduling preemption and are not a count of timer firings.
+    before = sum(child.num_ctx_switches())
     start = time.monotonic()
     time.sleep(1)
+    switches = sum(child.num_ctx_switches()) - before
     cpu = sum(p.cpu_percent() for p in tree)
+    seconds = time.monotonic() - start
     # USS excludes shared pages. Windows uses the private working set.
     rss = [p.memory_full_info().uss for p in tree]
     shell = [v for p, v in zip(tree, rss)
              if p.name().lower() in {"cmd.exe", "sh", "dash", "bash"}]
     if len(shell) != count:
-        raise ValueError(f"expected {count} shells, observed {len(shell)}")
+        names = Counter(p.name() for p in tree)
+        raise ValueError(f"expected {count} shells, observed {len(shell)}: {dict(names)}")
     return dict(total=count, visible=visible, processes=len(tree), shells=len(shell),
                 uss_bytes=sum(rss), shell_uss_bytes=sum(shell),
-                cpu_one_core_percent=round(cpu, 2), cpu_seconds=time.monotonic()-start,
+                cpu_one_core_percent=round(cpu, 2), cpu_seconds=seconds,
+                app_context_switches=switches,
                 gpu=gpu_percent(tree))
 
 
@@ -91,6 +100,20 @@ def check(mode, result, resources, switches):
         if len(values) != 500 or min(values) <= 0:
             raise ValueError("expected 500 numbered echoes")
         result.update(p50_us=statistics.median(values), p95_us=values[math.ceil(.95*len(values))-1])
+
+
+def verify_cleanup(observed):
+    # On Windows wait() opens a handle by PID. After the 100 -> 1 stage
+    # those numbers may already belong to unrelated processes. is_running()
+    # checks each original process's creation time as well as its PID.
+    deadline = time.monotonic() + 3
+    while observed:
+        observed = {p for p in observed if p.is_running()}
+        if not observed:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{len(observed)} sampled processes survived exit")
+        time.sleep(.05)
 
 
 def run(binary, mode):
@@ -128,14 +151,16 @@ def run(binary, mode):
                     report["result"] = json.loads(line.split(" ", 1)[1])
                     if prompt is not None:
                         report["result"]["launch_to_prompt_us"] = prompt
-            if process.wait() or "result" not in report:
+            code = process.wait()
+            if code or "result" not in report:
                 err.seek(0)
-                errors = [s for s in err.read().decode(errors="replace").splitlines()
-                          if not s.startswith("pane-")]
-                raise RuntimeError(f"{mode}: completed stages {report['switch_us']} "
+                errors = err.read().decode(errors="replace").splitlines()
+                raise RuntimeError(f"{mode}: exit {code}, completed stages {report['switch_us']} "
                                    + "\n".join(errors)[-1200:])
             err.seek(0)
-            report["closed"] = sum(s.startswith(b"pane-") and b" close_us=" in s for s in err)
+            report["close_us"] = [int(m[1]) for line in err
+                                  if (m := re.match(rb"pane-\d+ .* close_us=(\d+)", line))]
+            report["closed"] = len(report["close_us"])
             needed = 100 if mode.startswith("scale") else 4 if mode == "quad" else 1
             if report["closed"] != needed:
                 raise ValueError("missing close records")
@@ -143,10 +168,7 @@ def run(binary, mode):
             watchdog.cancel()
             if process.poll() is None:
                 process.terminate()
-    if observed:
-        _, alive = psutil.wait_procs(observed, timeout=3)
-        if alive:
-            raise RuntimeError("sampled descendants survived exit")
+    verify_cleanup(observed)
     check(mode, report["result"], report["resources"], report["switch_us"])
     return report
 

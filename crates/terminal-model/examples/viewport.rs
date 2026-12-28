@@ -1,5 +1,5 @@
 //! Headless comparison of fresh and reused frames, plus a full history scan.
-use auraterm_terminal_model::{Snapshot, TerminalModel};
+use auraterm_terminal_model::{Snapshot, TerminalModel, Viewport};
 use std::{hint::black_box, time::Instant};
 
 const SAMPLES: usize = 24;
@@ -37,6 +37,23 @@ fn main() {
         model.snapshot_into(&mut frame);
         black_box(&frame);
     });
+    let mut viewport = Viewport::default();
+    model.update_viewport(&mut viewport);
+    assert_eq!(viewport.frame, frame);
+    let idle = median_us(1024, || {
+        model.update_viewport(&mut viewport);
+        black_box(&viewport);
+    });
+    assert!(viewport.dirty.is_empty());
+    let mut update = false;
+    let single = median_us(128, || {
+        update = !update;
+        model.feed(if update { b"\rA" } else { b"\rB" });
+        model.update_viewport(&mut viewport);
+        black_box(&viewport);
+    });
+    assert_eq!(viewport.dirty, [39]);
+    assert_eq!(viewport.frame, model.snapshot());
     let mut reverse = false;
     let miss = median_us(1, || {
         assert!(model
@@ -46,4 +63,14 @@ fn main() {
     });
     println!("120x40 history=10000 samples={SAMPLES} median_us_per_call");
     println!("snapshot={fresh:.2} snapshot_into={reused:.2} search_miss={miss:.2}");
+    println!("unchanged={idle:.4} feed_one_row={single:.2}");
+    println!(
+        "{}",
+        serde_json::json!({
+            "platform": std::env::consts::OS, "arch":std::env::consts::ARCH,
+            "diagnostic_only":true, "samples": SAMPLES, "cols":120,"rows":40,"history":10000,
+            "median_us":{"snapshot":fresh,"snapshot_into":reused,"unchanged":idle,
+                "feed_one_row":single,"search_miss":miss}
+        })
+    );
 }
