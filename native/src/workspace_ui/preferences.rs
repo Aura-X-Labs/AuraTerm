@@ -5,6 +5,10 @@ use std::sync::LazyLock;
 mod controls;
 mod manager;
 #[cfg(feature = "workflows")]
+mod password;
+#[cfg(feature = "workflows")]
+use password::Password;
+#[cfg(feature = "workflows")]
 mod services;
 use controls::{Control, Row};
 
@@ -30,6 +34,10 @@ enum Edit {
     Set(String, String),
     Theme(String),
     Select(usize),
+    #[cfg(feature = "workflows")]
+    ViewPassword,
+    #[cfg(feature = "workflows")]
+    HidePassword,
     Check(usize),
     CheckVisible,
     MoveGroup,
@@ -65,6 +73,8 @@ pub(super) struct Dialog {
     confirm: bool,
     pub(super) message: String,
     busy: bool,
+    #[cfg(feature = "workflows")]
+    password: Password,
 }
 
 fn field(text: String, secret: bool, cx: &mut App) -> Entity<Field> {
@@ -177,6 +187,8 @@ impl Dialog {
             if let Some(dialog) = &d.ui.preferences {
                 dialog.list.scroll_to_item(0);
             }
+            #[cfg(feature = "workflows")]
+            d.hide_password(cx);
             cx.notify()
         };
         if self.page == Books {
@@ -193,6 +205,11 @@ impl Dialog {
                     secret,
                     cx,
                 );
+                #[cfg(feature = "workflows")]
+                if self.page == Books {
+                    self.observers
+                        .push(cx.observe(&f, |d, _, cx| d.hide_password(cx)));
+                }
                 if self.page == Theme {
                     self.observers.push(cx.observe(&f, |_, _, cx| cx.notify()));
                 }
@@ -224,6 +241,14 @@ impl Dialog {
 }
 
 impl Desktop {
+    #[cfg(feature = "workflows")]
+    pub(super) fn open_ai_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(false, w, cx);
+        if self.ui.preferences.is_some() {
+            self.edit_preferences(Edit::Page(Ai), w, cx);
+        }
+    }
+
     pub(super) fn open_preferences(&mut self, books: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.ui.picker.is_some() || self.ui.input.dialog.is_some() || self.ui.ssh_dialog_open() {
             return;
@@ -248,6 +273,8 @@ impl Desktop {
             confirm: false,
             message: String::new(),
             busy: false,
+            #[cfg(feature = "workflows")]
+            password: Password::Hidden,
         };
         #[cfg(feature = "workflows")]
         if !books {
@@ -255,7 +282,11 @@ impl Desktop {
         }
         d.reload(cx);
         if books {
-            d.search.read(cx).focus.focus(w);
+            let lang = Language::from_settings(&self.ui.profile.settings);
+            d.search.update(cx, |f, _| {
+                f.placeholder = Some(lang.tr("Search by name, host or group").into());
+                f.focus.focus(w);
+            });
         }
         self.ui.preferences = Some(d);
         cx.notify();
@@ -272,6 +303,12 @@ impl Desktop {
         };
         let k = &e.keystroke;
         let action = match k.key.as_str() {
+            #[cfg(feature = "workflows")]
+            "escape" if !matches!(d.password, Password::Hidden) => Edit::HidePassword,
+            #[cfg(feature = "workflows")]
+            "enter" if matches!(&d.password, Password::Master(_, f) if f.read(cx).focus.is_focused(w)) => {
+                Edit::ViewPassword
+            }
             "escape" => Edit::Close,
             "s" | "enter" if k.modifiers.platform || k.modifiers.control => Edit::Save,
             "enter" if d.page == Books && d.search.read(cx).focus.is_focused(w) => {
@@ -328,6 +365,10 @@ impl Desktop {
         }
         d.flush(cx);
         d.message.clear();
+        #[cfg(feature = "workflows")]
+        if !matches!(action, Edit::ViewPassword) {
+            d.password = Password::Hidden;
+        }
         let confirm = d.confirm;
         d.confirm = false;
         let mut rebuild = true;
@@ -349,6 +390,19 @@ impl Desktop {
                     }
                     Err(e) => d.message = e,
                 }
+                rebuild = false;
+            }
+            #[cfg(feature = "workflows")]
+            Edit::ViewPassword => {
+                if let Err(message) = d.view_password(&self.ui, w, cx) {
+                    d.password = Password::Hidden;
+                    d.message = message.into();
+                }
+                rebuild = false;
+            }
+            #[cfg(feature = "workflows")]
+            Edit::HidePassword => {
+                d.focus.focus(w);
                 rebuild = false;
             }
             Edit::Page(p) => d.page = p,
@@ -568,9 +622,29 @@ impl Desktop {
                     return false;
                 }
                 self.command(Cmd::ManageBookmarks, w, cx);
+                let dialog = self.ui.preferences.as_mut().unwrap();
+                let books = dialog.data["books"].as_array_mut().unwrap();
+                for i in 0..30 {
+                    books.push(json!({"name": format!("Test bookmark {i}"), "host":"example.test", "group":"测试", "protocol":"ssh"}));
+                }
                 return true;
             }
-            36 => Edit::Duplicate,
+            36 => {
+                let Some(row) = d.list.bounds_for_item(0) else {
+                    return false;
+                };
+                let visible = (d.list.bounds().size.height / row.size.height).floor();
+                if row.size.height != px(30.) || visible < 14. {
+                    return false;
+                }
+                println!(
+                    "AURATERM_BOOKMARK_LIST row={} visible={visible}",
+                    f32::from(row.size.height)
+                );
+                let dialog = self.ui.preferences.as_mut().unwrap();
+                dialog.data["books"] = json!(dialog.initial);
+                Edit::Duplicate
+            }
             37 => {
                 if d.books().len() != 2 || d.books()[0]["id"] == d.books()[1]["id"] {
                     return false;

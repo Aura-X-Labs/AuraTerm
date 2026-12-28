@@ -2,7 +2,7 @@
 #[cfg(feature = "workflows")]
 mod bookmark;
 #[cfg(feature = "workflows")]
-pub use bookmark::BookmarkLogin;
+pub use bookmark::{BookmarkLogin, MigrationReport, PasswordError, PasswordSource};
 #[cfg(feature = "workflows")]
 mod unlock;
 #[cfg(feature = "workflows")]

@@ -89,6 +89,17 @@ impl Desktop {
             Action::Select(i) => self.tabs.active = i,
             Action::Focus(i) => self.tabs.tabs[self.tabs.active].focus = i,
         }
+        if matches!(action, Action::Add | Action::Four)
+            && self.label == "Local"
+            && !auraterm_native::transport::MAC_SANDBOX
+        {
+            self.track_recent(
+                self.tabs.focused(),
+                auraterm_native::transport::Endpoint::Local,
+                None,
+                cx,
+            );
+        }
         self.tabs.focused().read(cx).focus.focus(window);
         cx.notify();
     }
@@ -317,7 +328,7 @@ fn main() -> Result<(), String> {
         _ if smoke => (Box::new(SmokePtyAdapter), "Smoke"),
         _ if MAC_SANDBOX && (ui.path.is_some() || args.is_empty()) => (
             Box::new(Endpoint::Inactive(
-                "Choose Connect to open a remote or serial session".into(),
+                "Choose + to open a remote or serial session".into(),
             )),
             "Local",
         ),

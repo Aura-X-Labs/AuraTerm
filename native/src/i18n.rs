@@ -214,6 +214,9 @@ impl Language {
             "foreground" => "前景",
             "cursor" => "光标",
             "selectionBackground" => "选区背景",
+            "⌘N / Ctrl+Shift+N   ·   New session" => "⌘N / Ctrl+Shift+N   ·   新建会话",
+            "Ctrl+Shift+N   ·   New session" => "Ctrl+Shift+N   ·   新建会话",
+            "⌘T / Ctrl+Shift+T   ·   New local tab" => "⌘T / Ctrl+Shift+T   ·   新建本地标签",
             "Ctrl+Shift+T   ·   New local tab" => "Ctrl+Shift+T   ·   新建本地标签",
             "Ctrl+Shift+F   ·   Find" => "Ctrl+Shift+F   ·   查找",
             "Ctrl+Shift+S   ·   Save workspace" => "Ctrl+Shift+S   ·   保存工作区",
@@ -236,7 +239,13 @@ impl Language {
             "Local" => "本地终端",
             "Session" => "会话",
             "New connection" => "新建连接",
+            "Bookmark" => "书签",
             "New Session" => "新建会话",
+            "Address, user@host or search bookmarks" => "输入地址、用户名@主机，或搜索书签",
+            "SSH connection" => "SSH 连接",
+            "Recent connections" => "最近连接",
+            "↑ ↓ Select    ↵ Open    Esc Cancel" => "↑ ↓ 选择    ↵ 打开    Esc 取消",
+            "⌘ T  Local shell" => "⌘ T  本地终端",
             "Hostname or IP address" => "主机名或 IP 地址",
             "Port" => "端口",
             "Username" => "用户名",
@@ -282,8 +291,17 @@ impl Language {
             "Larger text" => "增大字号",
             "Smaller text" => "减小字号",
             "Switch theme" => "切换主题",
+            "Default" => "默认",
+            "Category" => "分类",
             "All groups" => "全部分组",
-            "+ Add quick command" => "＋ 添加快捷命令",
+            "Add quick command" => "添加快捷命令",
+            "Expand input" => "展开输入框",
+            "Collapse input" => "收起输入框",
+            "Previous commands" => "向前滚动快捷命令",
+            "Next commands" => "向后滚动快捷命令",
+            "Describe a command" => "描述操作",
+            "Type a command" => "输入命令",
+            "AI command mode" => "AI 命令模式",
             "Manage" => "管理",
             "Send" => "发送",
             "Generate" => "生成",
@@ -315,6 +333,104 @@ impl Language {
             "Review the command before sending" => "发送前请核对生成的命令",
             "Command too long" => "命令过长",
             "Missing variable" => "缺少变量值",
+            "Session tools" => "会话工具",
+            "Remote files" => "远程文件",
+            "Upload file" => "上传文件",
+            "SSH tunnels" => "SSH 隧道",
+            "Port forwarding" => "端口转发",
+            "Recording" => "记录中",
+            "Not recording" => "未开启",
+            "AI settings" => "AI 设置",
+            "Rules and auto reply" => "匹配与自动回复",
+            "Bookmark sharing and subscriptions" => "书签分享与订阅",
+            "Sync bookmarks and settings" => "书签与设置同步",
+            "Remote assistance" => "远程协助",
+            "Device relay" => "设备中继",
+            "Signed in" => "已登录",
+            "Signed out" => "未登录",
+            "Sharing" => "共享中",
+            "Not shared" => "未共享",
+            "Stop sharing this pane" => "停止共享当前窗格",
+            "End assistance" => "结束协助",
+            "Syncing" => "同步中",
+            "Sync failed" => "同步失败",
+            "Never synced" => "尚未同步",
+            "Unavailable" => "不可用",
+            "Loading" => "正在加载",
+            "Manage account" => "账号管理",
+            "Zmodem transfer" => "Zmodem 传输",
+            "View shared panes" => "查看共享窗格",
+            "Cloud status" => "云端状态",
+            "Complete all fields" => "请填写所有字段",
+            "Choose an option" => "请选择一项",
+            "Remove the separator or surrounding spaces" => "请移除竖线或首尾空格",
+            "Loopback port" => "回环地址端口",
+            "Loopback SOCKS5 port" => "本地 SOCKS5 端口",
+            "Destination host" => "目标主机",
+            "Destination port" => "目标端口",
+            "Transfer protocol" => "传输协议",
+            "Local file" => "本地文件",
+            "Local directory" => "本地目录",
+            "Remote file" => "远程文件",
+            "Remote directory" => "远程目录",
+            "Existing file" => "同名文件处理",
+            "Download mode" => "下载方式",
+            "Parent directory" => "上级目录",
+            "Folder name" => "文件夹名称",
+            "Remote path" => "远程路径",
+            "New text" => "新内容",
+            "Entry type" => "类型",
+            "Reply" => "回复内容",
+            "Email" => "邮箱",
+            "Preview plan ID" => "导入预览 ID",
+            "Share route" => "分享路径",
+            "Share code" => "分享码",
+            "Invitation code" => "邀请码",
+            "Bundle ID" => "订阅包 ID",
+            "Device ID" => "设备 ID",
+            "Session ID" => "会话 ID",
+            "Display name" => "显示名称",
+            "Question" => "问题",
+            "Overwrite" => "覆盖",
+            "New file" => "新建文件",
+            "Resume" => "断点续传",
+            "Directory" => "目录",
+            "Browse…" => "选择…",
+            "Overwrite may replace a remote file. Resume requires SFTP." => {
+                "覆盖会替换远程同名文件。断点续传需要 SFTP。"
+            }
+            "Confirm" => "确认",
+            "Label" => "标签",
+            "Session changed" => "会话已切换",
+            "Invalid fields" => "输入字段无效",
+            "Type SHARE to confirm" => "输入 SHARE 确认",
+            "Type REVOKE to confirm" => "输入 REVOKE 确认",
+            "Type IMPORT to confirm" => "输入 IMPORT 确认",
+            "Type CONTROL to confirm" => "输入 CONTROL 确认",
+            "Type DELETE to confirm" => "输入 DELETE 确认",
+            "Type ENABLE to confirm" => "输入 ENABLE 确认",
+            "Type REPLACE to confirm" => "输入 REPLACE 确认",
+            "Create tunnel" => "新建隧道",
+            "Local forwarding" => "本地转发",
+            "Remote forwarding" => "远程转发",
+            "Active tunnels" => "运行中的隧道",
+            "No active tunnels" => "暂无运行中的隧道",
+            "Discard" => "丢弃",
+            "active" => "运行中",
+            "A sync is already running" => "已有同步任务在运行",
+            "One redemption within 24 hours" => "24 小时内可兑换一次",
+            "Credentials and commands will be excluded" => "导入时排除凭据和登录命令",
+            "Enroll this device in the console" => "将本机注册到控制台",
+            "⌘⇧P / Ctrl+Shift+K   ·   Command palette" => "⌘⇧P / Ctrl+Shift+K   ·   命令面板",
+            "Ctrl+Shift+K   ·   Command palette" => "Ctrl+Shift+K   ·   命令面板",
+            "Command palette" => "命令面板",
+            "Search commands, tools or cloud actions" => "搜索命令、工具或云端操作",
+            "No matching commands" => "没有匹配的命令",
+            "Requires SSH" => "需要 SSH",
+            "Connect an SSH session first" => "请先连接 SSH 会话",
+            "Tools and commands" => "工具与命令",
+            "Bookmark sync" => "书签与设置同步",
+            "An AI request is running" => "AI 正在回答，请等待或取消当前请求",
             "Tools" => "工具",
             "No tool results yet" => "暂无工具结果",
             "Tool results" => "工具结果",
@@ -364,6 +480,53 @@ impl Language {
                 "请输入已核对的主机公钥指纹（SHA256:…）"
             }
             "SSH password" => "SSH 登录密码",
+            "View saved password" => "查看已保存的密码",
+            "View the saved SSH password" => "查看已保存的 SSH 登录密码",
+            "Legacy master password" => "旧版主密码",
+            "Native master password" => "新版主密码",
+            "Migrate legacy SSH passwords" => "迁移旧版 SSH 密码",
+            "Fill missing passwords for matching bookmarks and jump hosts. Leave unused master passwords blank." => {
+                "仅补全匹配的书签和跳板机密码。未设置的主密码请留空。"
+            }
+            "A new vault inherits the legacy master password. Existing passwords stay unchanged." => {
+                "首次创建凭据库时沿用旧版主密码。新版已保存的密码保持不变。"
+            }
+            "Migrate SSH passwords" => "迁移 SSH 密码",
+            "Migrated" => "已迁移",
+            "Unchanged" => "未变更",
+            "Failed" => "失败",
+            "SSH passwords migrated for this bookmark" => "此书签的 SSH 密码已迁移至新版",
+            "Migrate SSH passwords in Settings → Security" => {
+                "自动迁移未完成，请在「设置 → 安全」中迁移 SSH 密码"
+            }
+            "No legacy passwords found" => "未找到旧版密码",
+            "Cannot read legacy credentials" => "无法读取旧版凭据",
+            "Could not unlock legacy credentials" => "无法解锁旧版凭据，请检查旧版主密码",
+            "Enter the legacy master password" => "请输入旧版主密码",
+            "Cannot read native credentials" => "无法读取新版凭据，请检查凭据库和设备密钥",
+            "Cannot create native vault" => "无法创建新版凭据库",
+            "Set a native master password before migrating" => {
+                "请先在上方设置新版主密码，再迁移 SSH 密码"
+            }
+            "Unlock the native vault before migrating" => "请先解锁新版凭据库再迁移",
+            "Hide" => "隐藏",
+            "Window inactive. Verify again to view the password." => {
+                "窗口已切到后台，请重新验证后查看密码。"
+            }
+            "Hides after 15 seconds" => "15 秒后自动隐藏",
+            "Verifying…" => "正在验证…",
+            "Verified. Return to this window to view." => "验证通过，请返回此窗口查看",
+            "Save this SSH bookmark before viewing its password" => {
+                "请先保存此 SSH 书签，再查看密码"
+            }
+            "No saved SSH password for this target" => "此主机和账号没有已保存的 SSH 密码",
+            "Device authentication cancelled or failed" => "系统身份验证已取消或未通过",
+            "Viewing a device-only password requires macOS or master password protection" => {
+                "此系统不支持设备验证，请先为原生版密码设置主密码"
+            }
+            "Check the saved SSH host and fingerprint" => {
+                "无法读取密码，请检查已保存的 SSH 主机和指纹"
+            }
             "Private key passphrase" => "私钥口令",
             "Choose SSH key" => "选择 SSH 私钥",
             "SSH verification" => "SSH 身份验证",
@@ -407,8 +570,8 @@ impl Language {
             "Could not remove saved passwords" => "无法移除已保存的密码",
             "Saved login removed for this bookmark" => "已忘记该书签的登录信息",
             "Bookmark saved" => "书签已保存",
-            "0.4.2 master password · Leave blank for manual login" => {
-                "输入 0.4.2 主密码解锁凭据，留空则手动登录"
+            "Legacy master password · Leave blank for manual login" => {
+                "输入旧版主密码解锁并迁移密码，留空则手动登录"
             }
             "Unlock failed · Retry master password or leave blank" => {
                 "解锁失败，请重试主密码或留空手动登录"
@@ -432,10 +595,10 @@ impl Language {
             "Workspace restored · Reconnect external sessions manually" => {
                 "工作区已恢复，请手动重连远程会话"
             }
-            "Connect to get started · Save keeps your workspace" => {
-                "点击「连接」开始，点击「保存」保留工作区"
+            "Choose + to start a session · Save keeps your workspace" => {
+                "点击「+」新建会话，点击「保存」保留工作区"
             }
-            "Choose Connect to open a remote or serial session" => "点击「连接」打开远程会话或串口",
+            "Choose + to open a remote or serial session" => "点击「+」打开远程会话或串口",
             "Offline · Reconnect to start" => "已离线，点击「重连」开始",
             "Starting" => "正在启动",
             "Disconnected" => "连接已断开",
@@ -471,8 +634,8 @@ impl Language {
             }
             "At most 8 jump hosts" => "最多支持 8 台跳板机",
             "Port must be 1–65535" => "端口范围为 1 至 65535",
-            "Local shells are disabled in the Mac App Store sandbox. Use Connect." => {
-                "Mac App Store 版不支持本地终端，请使用「连接」"
+            "Local shells are disabled in the Mac App Store sandbox. Use + to start a session." => {
+                "Mac App Store 版不支持本地终端，请点击「+」新建会话"
             }
             "Disconnected · Use Reconnect to start a new session" => {
                 "连接已断开，点击「重连」启动新会话"

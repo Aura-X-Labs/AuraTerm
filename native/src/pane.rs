@@ -40,6 +40,43 @@ pub(crate) const FONT: &str = if cfg!(windows) {
 } else {
     "DejaVu Sans Mono"
 };
+
+fn terminal_font(configured: Option<&str>, mut is_monospace: impl FnMut(&str) -> bool) -> &str {
+    // The WebView default was a Windows-first CSS stack on every platform.
+    const LEGACY_DEFAULT: &str = r#"Consolas, "Courier New", monospace"#;
+    configured
+        .map(str::trim)
+        .filter(|s| *s != LEGACY_DEFAULT)
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().trim_matches(['"', '\'']).trim())
+        .map(|name| {
+            if name.eq_ignore_ascii_case("monospace") {
+                FONT
+            } else {
+                name
+            }
+        })
+        .chain([FONT, "Liberation Mono", "Noto Sans Mono", "Courier New"])
+        .find(|name| !name.is_empty() && is_monospace(name))
+        .unwrap_or(FONT)
+}
+
+fn is_monospace(system: &gpui::TextSystem, family: &str) -> bool {
+    // GPUI can silently substitute a proportional UI face for a missing family.
+    let id = system.resolve_font(&font(family.to_owned()));
+    let size = px(16.);
+    let Ok(width) = system.ch_advance(id, size) else {
+        return false;
+    };
+    width > px(0.)
+        && ['i', 'W', '@'].into_iter().all(|ch| {
+            system
+                .advance(id, size, ch)
+                .is_ok_and(|advance| advance.width == width)
+        })
+}
+
 type Position = (usize, usize);
 
 // Receiving the notification schedules a draw, but only reading the grid
@@ -175,6 +212,7 @@ impl Pane {
         font_size: f32,
         light: bool,
         language: crate::i18n::Language,
+        text_system: &gpui::TextSystem,
     ) {
         #[cfg(feature = "workflows")]
         if let Some(flow) = auraterm_native::workflows::current()
@@ -192,14 +230,11 @@ impl Pane {
         }
         self.language = language;
         self.metrics = Metrics(font_size);
-        self.family = settings["fontFamily"]
-            .as_str()
-            .and_then(|s| s.split(',').next())
-            .map(|s| s.trim().trim_matches(['"', '\'']))
-            .filter(|s| !s.is_empty())
-            .unwrap_or(FONT)
-            .to_owned()
-            .into();
+        self.family = terminal_font(settings["fontFamily"].as_str(), |name| {
+            is_monospace(text_system, name)
+        })
+        .to_owned()
+        .into();
         let color = |key: &str| {
             settings["theme"][key]
                 .as_str()
@@ -586,6 +621,7 @@ impl Render for Pane {
         let view = cx.entity();
         div()
             .size_full()
+            .px(px(8.))
             .overflow_hidden()
             .bg(rgb(self.background))
             .on_mouse_down(
@@ -887,6 +923,38 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_font_skips_missing_and_proportional_faces_in_order() {
+        let stack = r#"Missing, Helvetica, , 'Custom Fixed', "Other Mono", monospace"#;
+        assert_eq!(
+            terminal_font(Some(stack), |name| matches!(
+                name,
+                "Custom Fixed" | "Other Mono"
+            )),
+            "Custom Fixed"
+        );
+        assert_eq!(
+            terminal_font(Some(stack), |name| name == "Other Mono"),
+            "Other Mono"
+        );
+    }
+
+    #[test]
+    fn terminal_font_uses_platform_default_for_legacy_and_generic_settings() {
+        for setting in [
+            None,
+            Some(""),
+            Some("monospace"),
+            Some("Unavailable"),
+            Some(r#"Consolas, "Courier New", monospace"#),
+        ] {
+            assert_eq!(
+                terminal_font(setting, |name| name == FONT || name == "Courier New"),
+                FONT
+            );
+        }
+    }
 
     #[test]
     fn viewport_counts_whole_cells_and_clamps_grid_dimensions() {

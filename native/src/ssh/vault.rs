@@ -38,6 +38,75 @@ impl Vault {
             return crypto::load_or_create_key_file(file);
         }
         let raw = Zeroizing::new(read(&file).map_err(|_| "Could not read the device key")?);
+        Self::decode_key(raw, password)
+    }
+    // The caller holds WRITE. Never downgrade master-protected credentials or
+    // replace the key of an existing vault whose key file has gone missing.
+    pub(super) fn migration_key(
+        &self,
+        legacy: Option<&str>,
+        current: Option<&str>,
+    ) -> Result<Key, String> {
+        let file = self.file();
+        if !file
+            .try_exists()
+            .map_err(|_| "Cannot read native credentials")?
+        {
+            use std::io::Write;
+            let create_error = "Cannot create native vault";
+            fs::create_dir_all(&self.dir).map_err(|_| create_error)?;
+            for entry in fs::read_dir(&self.dir).map_err(|_| "Cannot read native credentials")? {
+                let path = entry.map_err(|_| "Cannot read native credentials")?.path();
+                if path.extension().is_some_and(|s| s == "enc") {
+                    return Err("Cannot read native credentials".into());
+                }
+            }
+            let key = crypto::generate_device_key();
+            let mut temp = tempfile::NamedTempFile::new_in(&self.dir).map_err(|_| create_error)?;
+            if let Some(password) = legacy {
+                if password.chars().count() < 8 {
+                    return Err("Set a native master password before migrating".into());
+                }
+                let wrapped = crypto::encrypt_credentials_envelope(&key[..], password)?;
+                temp.write_all(&wrapped).map_err(|_| create_error)?;
+            } else {
+                temp.write_all(&key[..]).map_err(|_| create_error)?;
+            }
+            temp.as_file().sync_all().map_err(|_| create_error)?;
+            temp.persist_noclobber(file).map_err(|_| create_error)?;
+            if let Some(password) = legacy {
+                // Only the newly initialized vault shares the verified source password.
+                // Keep it for this session without opting in to OS credential storage.
+                self.master.verified(password, false)?;
+            }
+            return Ok(key);
+        }
+        if legacy.is_some() && !self.protected() {
+            return Err("Set a native master password before migrating".into());
+        }
+        match current {
+            Some(password) => self.key(password, false),
+            None => self
+                .cached_key(false)
+                .map_err(|_| "Unlock the native vault before migrating".into()),
+        }
+    }
+    pub(super) fn view_key(
+        &self,
+        password: Option<&str>,
+        authenticate: impl FnOnce() -> Result<(), super::PasswordError>,
+    ) -> Result<Key, super::PasswordError> {
+        use super::{PasswordError::*, PasswordSource};
+        let raw = Zeroizing::new(read(&self.file()).map_err(|_| Unavailable)?);
+        if raw.len() == 32 {
+            authenticate()?;
+            Self::decode_key(raw, "").map_err(|_| Unavailable)
+        } else {
+            Self::decode_key(raw, password.unwrap_or_default())
+                .map_err(|_| MasterRequired(PasswordSource::Native))
+        }
+    }
+    fn decode_key(raw: Zeroizing<Vec<u8>>, password: &str) -> Result<Key, String> {
         let key = if raw.len() == 32 {
             raw
         } else {

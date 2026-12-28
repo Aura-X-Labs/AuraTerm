@@ -2316,6 +2316,19 @@ fn share_status_view(local: &str, share: &SharedSession, allow_remote_send: bool
     }
 }
 
+/// Session IDs only. The title bar never needs invite codes, tokens or peer details.
+pub fn sharing_sessions(
+    state: State<'_, CloudBridgeState>,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let mut shares = inner.shares.keys().cloned().collect::<Vec<_>>();
+    shares.sort();
+    Ok((
+        inner.assist.as_ref().map(|a| a.local_session_id.clone()),
+        shares,
+    ))
+}
+
 #[crate::command]
 pub fn cloud_bridge_status(state: State<'_, CloudBridgeState>) -> Result<BridgeStatus, String> {
     let inner = state.inner.lock().map_err(|e| e.to_string())?;

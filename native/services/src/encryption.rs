@@ -123,12 +123,18 @@ pub fn load_or_create_key_file(path: std::path::PathBuf) -> Result<Zeroizing<[u8
             .map_err(|e| format!("Failed to create config directory: {}", e))?;
     }
 
-    let mut key = Zeroizing::new([0u8; 32]);
-    rand::thread_rng().fill(&mut key[..]);
+    let key = generate_device_key();
     crate::util::write_private_atomic(&path, &key[..])
         .map_err(|e| format!("Failed to write local key: {}", e))?;
 
     Ok(key)
+}
+
+/// Generate a key without publishing its plaintext when a master password is in use.
+pub fn generate_device_key() -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand::thread_rng().fill(&mut key[..]);
+    key
 }
 
 /// Resolve the secret that unlocks the credential store for the *current* mode:

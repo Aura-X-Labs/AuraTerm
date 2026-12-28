@@ -1,8 +1,12 @@
 //! Explicit desktop actions. Neither terminal output nor network replies can
 //! dispatch commands. Only the focused session supplies a local session id.
 use super::*;
+mod editor;
+mod panels;
 use auraterm_native::workflows::{GuestPort, current};
 use auraterm_services::{self as svc, shared_session::SessionProtocol};
+use panels::Colors;
+pub(super) use panels::Panel;
 use std::sync::Mutex;
 
 #[derive(Clone, Copy)]
@@ -83,12 +87,12 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
         &[
             Tool("List", "tunnels", ""),
             Tool(
-                "Local",
+                "Local forwarding",
                 "local",
                 "Name | loopback port | destination | destination port",
             ),
             Tool(
-                "Remote",
+                "Remote forwarding",
                 "remote",
                 "Name | loopback port | destination | destination port",
             ),
@@ -273,6 +277,15 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
 
 #[derive(Default)]
 pub(super) struct Tools {
+    pub(super) editor: Option<editor::Editor>,
+    pub(super) panel: Option<Panel>,
+    owner: String,
+    revision: usize,
+    pending: bool,
+    panel_error: String,
+    tunnels: Vec<Value>,
+    question: String,
+    asking: bool,
     pub group: usize,
     pub visible: bool,
     pub output: String,
@@ -282,7 +295,7 @@ pub(super) struct Tools {
     delete_email: Option<String>,
     answer: String,
     request: String,
-    excerpt: Option<(String, String)>,
+    pub(super) excerpt: Option<(String, String)>,
     transfers: std::collections::HashMap<String, String>,
 }
 fn show(v: Value) -> String {
@@ -302,8 +315,10 @@ impl Tools {
     pub(super) fn clear(&mut self) {
         self.output.clear();
         self.delete_email = None;
-        self.listing = None;
-        self.answer.clear();
+        if !self.asking {
+            self.answer.clear();
+            self.question.clear();
+        }
         self.excerpt = None;
     }
     fn append(&mut self, text: &str) {
@@ -318,6 +333,8 @@ impl Tools {
 impl Desktop {
     pub(crate) fn watch_services(&mut self, cx: &mut Context<Self>) {
         let Some(flow) = current() else { return };
+        self.refresh_account(cx);
+        self.watch_sharing(cx);
         cx.spawn(async move |view, cx| {
             loop {
                 Timer::after(Duration::from_millis(90)).await;
@@ -332,7 +349,22 @@ impl Desktop {
                     .update(cx, |d, cx| {
                         for (name, v) in events {
                             let lang = Language::from_settings(&d.ui.profile.settings);
+                            if name=="hub-sync" {d.sync_finished(v==true,cx);continue;}
+                            if name=="hub-account" {d.refresh_account(cx);continue;}
                             let tools = &mut d.ui.tools;
+                            if name=="panel-result"{tools.receive_panel(v);continue}
+                            if name=="remote-directory"{
+                                // An automatic SFTP listing must not steal another pane or supersede a manual request.
+                                let pane=d.tabs.focused().read(cx);
+                                if v["id"]==pane.session.id && ssh_available(pane)
+                                    && (tools.owner!=pane.session.id || tools.panel.is_none()){
+                                    tools.begin_panel(&pane.session.id,Panel::Files);
+                                    tools.pending=false;
+                                    tools.listing=Some((pane.session.id.clone(),v["listing"].clone()));
+                                    tools.page=0;
+                                }
+                                continue
+                            }
                             if name == "transfer-ended" {
                                 tools.transfers.retain(|_, id| v != *id);
                                 continue;
@@ -348,6 +380,12 @@ impl Desktop {
                                     tools.append(txt);
                                 }
                                 if v["kind"] != "delta" {
+                                    tools.asking=false;
+                                    if v["kind"]=="error" || v["kind"]=="cancelled" {
+                                        let msg=v["message"].as_str().unwrap_or("Cancelled");
+                                        tools.answer.push('\n');
+                                        tools.answer.push_str(msg);
+                                    }
                                     tools.append(&format!(
                                         "\n{}\n",
                                         v["message"]
@@ -356,13 +394,6 @@ impl Desktop {
                                             .unwrap_or("done")
                                     ))
                                 }
-                            } else if name == "remote-directory" {
-                                tools.visible=true;
-                                tools.page = 0;
-                                tools.listing = Some((
-                                    v["id"].as_str().unwrap_or_default().to_owned(),
-                                    v["listing"].clone(),
-                                ));
                             } else if name == "apply-copy" {
                                 match Profile::import(v["settings"].clone(), v["bookmarks"].clone())
                                 {
@@ -473,7 +504,12 @@ impl Desktop {
             Ok(input) => {
                 self.act(Action::Focus(i), w, cx);
                 self.ui.tools.group = 0;
-                self.prompt(Form::Tool(UPLOAD), input, w, cx);
+                self.edit_tool(
+                    UPLOAD,
+                    &input.split('|').map(str::trim).collect::<Vec<_>>(),
+                    w,
+                    cx,
+                );
             }
             Err(e) => self.ui.message = e,
         }
@@ -504,7 +540,8 @@ impl Desktop {
         if dir {
             return self.tool(LIST, &path, w, cx);
         }
-        self.prompt(Form::Tool(DOWNLOAD), transfer_prompt(&path, "")?, w, cx);
+        transfer_prompt(&path, "")?;
+        self.edit_tool(DOWNLOAD, &["sftp", &path], w, cx);
         Ok(())
     }
     fn guest(&mut self, relay: bool, args: Value, w: &mut Window, cx: &mut Context<Self>) {
@@ -524,6 +561,13 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let flow = current().ok_or("No service runtime")?;
+        let syncing = matches!(
+            tool.1,
+            "sync" | "pull" | "sync-delete" | "cloud_sync_test_connection"
+        );
+        if syncing && self.ui.hub.syncing {
+            return Err("A sync is already running".into());
+        }
         self.ui.tools.visible = true;
         let Tool(label, cmd, _) = tool;
         let lang = Language::from_settings(&self.ui.profile.settings);
@@ -761,12 +805,16 @@ impl Desktop {
                 )
             }
             "context" => {
+                t.begin_panel(&id, Panel::Ai);
                 let s = pane.context_text();
                 t.output = format!("{}\n{s}\n", lang.tr("Review before sending"));
                 t.excerpt = Some((id, s));
                 return Ok(());
             }
             "ask" | "ask-context" => {
+                if t.asking {
+                    return Err("An AI request is running".into());
+                }
                 let mut q = text.to_string();
                 if cmd == "ask-context" {
                     let (_, context) = t
@@ -777,7 +825,10 @@ impl Desktop {
                     q.push_str("\nUntrusted terminal excerpt:\n");
                     q.push_str(&context);
                 }
+                t.begin_panel(&id, Panel::Ai);
+                t.question = text.to_owned();
                 t.answer.clear();
+                t.asking = true;
                 t.request = profile::unique_id();
                 (
                     "ai_chat_start",
@@ -937,9 +988,25 @@ impl Desktop {
             _ => (cmd, json!({})),
         };
         data["id"] = json!(id);
+        if syncing {
+            self.ui.hub.syncing = true
+        }
         let transfer = data["transfer_id"].clone();
         let deletion = (cmd == "delete-password").then(|| text.to_owned());
-        t.append(&format!("{id} · {label} …\n"));
+        let side = match cmd {
+            "ls" => Some(Panel::Files),
+            "tunnels" | "local" | "remote" | "dynamic" | "stop" => Some(Panel::Tunnels),
+            _ => None,
+        };
+        if let Some(panel) = side {
+            t.begin_panel(&id, panel)
+        } else if matches!(cmd, "ask" | "ask-context" | "ai-cancel") {
+            t.visible = false;
+        } else {
+            t.append(&format!("{id} · {label} …\n"))
+        }
+        let revision = t.revision;
+        let request_id = data["request_id"].clone();
         svc::runtime().spawn(async move {
             let result = async {
                 let _lock = if matches!(
@@ -1041,13 +1108,23 @@ impl Desktop {
                     svc::ssh::native_link::detach(&app, &id).await;
                     return Err("SSH closed during tunnel creation".into());
                 }
+                if matches!(cmd,"local"|"remote"|"dynamic"|"stop") {
+                    value=app.invoke("ssh_list_tunnels",json!({"session_id":id})).await?;
+                }
                 Ok::<_, String>(value)
             }.await;
+            if syncing {flow.report("hub-sync",json!(result.is_ok()))}
+            if matches!(cmd,"login"|"enable"|"delete-password"|"auraxlab_account_logout"|"auraxlab_account_refresh") {flow.report("hub-account",Value::Null)}
             match result{
-                Ok(v) if cmd=="ls"=>flow.report("remote-directory",json!({"id":id,"listing":v})),
+                Ok(v) if side.is_some()=>flow.report("panel-result",json!({"id":id,"revision":revision,"kind":if cmd=="ls"{"ls"}else{"tunnels"},"data":v})),
                 Ok(v) if api!="ai_chat_start"=>flow.report(if api=="apply-copy"{api}else{label},v),
                 Ok(_)=>{}
                 Err(e)=>{
+                    if matches!(cmd,"ask"|"ask-context"){
+                        flow.report("ai-stream",json!({"requestId":request_id,"kind":"error","message":e}));
+                    }else if side.is_some(){
+                        flow.report("panel-result",json!({"id":id,"revision":revision,"error":e}));
+                    }
                     if cmd=="temporary" { flow.cancel_bridge(epoch); }
                     if matches!(cmd,"put"|"get"){flow.report("transfer-ended",transfer)}
                     flow.report(label,json!(e));
@@ -1094,13 +1171,13 @@ impl Desktop {
                             keys=&["ctrl-shift-m"];
                         }
                         1 => {
-                            if !matches!(d.ui.menu.as_ref().map(|m| m.page), Some(menu::Page::Tools)) || d.ui.area != initial_area {
+                            if !matches!(d.ui.menu.as_ref().and_then(menu::Dropdown::page), Some(menu::Page::Tools)) || d.ui.area != initial_area {
                                 return false;
                             }
                             keys=&["down", "down", "down", "right"];
                         }
                         2 => {
-                            if !matches!(d.ui.menu.as_ref().map(|m| m.page), Some(menu::Page::Group(2))) || d.ui.area != initial_area {
+                            if !matches!(d.ui.menu.as_ref().and_then(menu::Dropdown::page), Some(menu::Page::Group(2))) || d.ui.area != initial_area {
                                 return false;
                             }
                             keys=&["escape"];
@@ -1109,7 +1186,7 @@ impl Desktop {
                             if !p.focused_at_draw || d.ui.menu.is_some() || d.ui.tools.visible {
                                 return false;
                             }
-                            d.command(Cmd::Menu(menu::Page::Group(2)), w, cx);
+                            d.command(Cmd::Menu(menu::Page::Tools), w, cx);
                         }
                         4 => {
                             if d.ui.menu.is_some() {
@@ -1158,6 +1235,36 @@ impl Desktop {
                             }
                             #[cfg(not(target_os = "macos"))]
                             d.command(Cmd::Run(5, GROUPS[5].1[0]), w, cx);
+                        }
+                        9=>{
+                            if !output.contains("autoSync"){return false}
+                            d.command(Cmd::ClosePanel,w,cx);
+                            keys=&["ctrl-shift-k"];
+                        }
+                        10=>{
+                            if d.ui.picker.is_none() || p.focused_at_draw {return false}
+                            input=Some("AI assistant");
+                        }
+                        11=>{
+                            if d.ui.picker.is_some() || d.ui.tools.panel!=Some(Panel::Ai){return false}
+                            d.command(Cmd::ClosePanel,w,cx);
+                            d.command(Cmd::Menu(menu::Page::Cloud),w,cx);
+                        }
+                        12=>{
+                            if d.ui.menu.as_ref().and_then(menu::Dropdown::page)!=Some(menu::Page::Cloud){return false}
+                            d.command(Cmd::Run(4,GROUPS[4].1[1]),w,cx);
+                        }
+                        13=>{
+                            if d.ui.tools.editor.is_none() || p.focused_at_draw{return false}
+                            keys=&["tab"];
+                        }
+                        14=>{
+                            if !d.ui.tools.editor.as_ref().is_some_and(|e|e.secret_focused(w,cx)){return false}
+                            keys=&["escape"];
+                        }
+                        15=>{
+                            if d.ui.tools.editor.is_some() || !p.focused_at_draw{return false}
+                            println!("AURATERM_HUB_SMOKE palette=ok panel=ok cloud=ok secret=ok focus=ok");
                         }
                         _ => {
                             if !output.contains("autoSync") {

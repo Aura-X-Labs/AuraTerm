@@ -1,5 +1,8 @@
 use super::*;
-use auraterm_native::{ssh::Vault, workflows::current};
+use auraterm_native::{
+    ssh::{BookmarkLogin, Vault},
+    workflows::current,
+};
 use auraterm_services::{
     self as svc,
     settings::{self, AiConfig, LiveRelaySettings, OutputRule},
@@ -13,6 +16,7 @@ pub(super) enum Action {
     TestAi,
     AutoUnlock,
     NativeUnlock,
+    MigratePasswords,
     Change,
     Remove,
     Lock,
@@ -22,6 +26,8 @@ pub(super) enum Action {
 use self::Action::*;
 impl Dialog {
     pub(super) fn load_services(&mut self, ui: &Ui) {
+        self.data["canMigrate"] =
+            json!(ui.legacy_login && !ui.imported && BookmarkLogin::has_legacy_passwords());
         self.data["canUnlock"] = json!(ui.master.enabled().is_some());
         self.data["nativeUnlock"] = json!(ui.native_master.enabled().is_some());
         self.data["nativeEnabled"] = json!(ui.native_master.enabled() == Some(true));
@@ -164,6 +170,14 @@ impl Dialog {
             self.message = "Credentials locked".into();
             return Ok(());
         }
+        if a == MigratePasswords
+            && (!ui.legacy_login || ui.imported || ui.path != profile::default_path())
+        {
+            return Err("No legacy settings".into());
+        }
+        let legacy = take(self, "/legacyMaster", cx);
+        let destination = take(self, "/nativeMaster", cx);
+        let lang = Language::from_settings(&ui.profile.settings);
         let key = take(self, "/apiKey", cx);
         let current = take(self, "/current", cx);
         let next = take(self, "/new", cx);
@@ -199,7 +213,7 @@ impl Dialog {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = (|| -> Result<(), String> {
+                    let result = (|| -> Result<String, String> {
                         match a {
                             SaveKey => {
                                 let ai = ai.unwrap();
@@ -218,6 +232,19 @@ impl Dialog {
                                 }
                                 svc::runtime().block_on(svc::ai::test_config(app.clone(), ai))?;
                             }
+                            MigratePasswords => {
+                                let report =
+                                    BookmarkLogin::migrate_passwords(&legacy, &destination)?;
+                                return Ok(format!(
+                                    "{} {} · {} {} · {} {}",
+                                    lang.tr("Migrated"),
+                                    report.migrated,
+                                    lang.tr("Unchanged"),
+                                    report.unchanged,
+                                    lang.tr("Failed"),
+                                    report.failed
+                                ));
+                            }
                             Change => vault.change(&current, Some(&next))?,
                             Remove => vault.change(&current, None)?,
                             Backup | Restore => vault.backup(
@@ -229,7 +256,7 @@ impl Dialog {
                             NativeUnlock => native.set_enabled(native.enabled() != Some(true))?,
                             _ => unreachable!(),
                         }
-                        Ok(())
+                        Ok("Done".into())
                     })();
                     (result, vault.protected(), native.enabled() == Some(true))
                 })
@@ -242,7 +269,7 @@ impl Dialog {
                     if result.0.is_ok() && matches!(a, SaveKey | ClearKey) {
                         dialog.data["hasKey"] = json!(a == SaveKey);
                     }
-                    dialog.message = result.0.err().unwrap_or_else(|| "Done".into());
+                    dialog.message = result.0.unwrap_or_else(|error| error);
                     cx.notify()
                 }
             });

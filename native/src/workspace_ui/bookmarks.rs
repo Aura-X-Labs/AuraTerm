@@ -9,19 +9,19 @@ pub(super) struct Sidebar {
     _observe: Subscription,
 }
 
-fn width(viewport: Pixels) -> Pixels {
+pub(super) fn width(viewport: Pixels) -> Pixels {
     (viewport * 0.32).clamp(px(184.), px(260.))
 }
 
-struct Entry<'a> {
-    index: usize,
-    group: &'a str,
-    name: &'a str,
-    icon: &'static str,
-    detail: String,
+pub(super) struct Entry<'a> {
+    pub(super) index: usize,
+    pub(super) group: &'a str,
+    pub(super) name: &'a str,
+    pub(super) icon: &'static str,
+    pub(super) detail: String,
 }
 
-fn entries<'a>(bookmarks: &'a [Value], query: &str, lang: Language) -> Vec<Entry<'a>> {
+pub(super) fn entries<'a>(bookmarks: &'a [Value], query: &str, lang: Language) -> Vec<Entry<'a>> {
     let query = query.trim().to_lowercase();
     let mut rows = Vec::new();
     for (index, bookmark) in bookmarks.iter().enumerate() {

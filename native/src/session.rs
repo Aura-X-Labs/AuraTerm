@@ -52,6 +52,7 @@ pub struct Session {
     lease: Arc<PtyLease>,
     pub screen: Arc<Mutex<Screen>>,
     queue: Receiver<Packet>,
+    first_activity: Receiver<()>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -89,6 +90,7 @@ impl Session {
         #[cfg(feature = "workflows")]
         let stream =
             crate::workflows::current().map(|flow| flow.register(&id, &broker, lease.clone()));
+        let (activity, first_activity) = async_channel::bounded(1);
         let worker = {
             #[cfg(feature = "workflows")]
             let lease_id = id.clone();
@@ -113,8 +115,14 @@ impl Session {
                         state.input_error = None;
                     }
                     repaint();
+                    let mut activity = Some(activity);
                     let mut detector = auraterm_protocols::zmodem::Detector::default();
                     while let Ok((at, event)) = rx.recv_blocking() {
+                        if matches!(event, TerminalEvent::Output(_) | TerminalEvent::Reconnected)
+                            && let Some(signal) = activity.take()
+                        {
+                            let _ = signal.try_send(());
+                        }
                         let mut state = screen.lock().unwrap();
                         state.peak = state.peak.max((rx.len() + 1).min(CAPACITY));
                         state.lag_us = state.lag_us.max(at.elapsed().as_micros());
@@ -203,8 +211,15 @@ impl Session {
             lease,
             screen,
             queue,
+            first_activity,
             worker: Some(worker),
         }
+    }
+
+    /// A single listener can distinguish a working session from a failed open
+    /// without polling the screen or retaining the session itself.
+    pub fn first_activity(&self) -> Receiver<()> {
+        self.first_activity.clone()
     }
 
     pub fn disconnect(&self) {
