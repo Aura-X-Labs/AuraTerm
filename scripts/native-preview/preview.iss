@@ -19,7 +19,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
-UninstallDisplayIcon={app}\auraterm-native.exe
+UninstallDisplayIcon={app}\auraterm.exe
 CreateUninstallRegKey=not Drill
 ChangesAssociations=no
 #ifdef SignRelease
@@ -28,12 +28,12 @@ SignedUninstaller=yes
 #endif
 
 [Files]
-Source: "{#Binary}"; DestDir: "{app}"; DestName: "auraterm-native.exe"; Flags: ignoreversion
+Source: "{#Binary}"; DestDir: "{app}"; DestName: "auraterm.exe"; Flags: ignoreversion
 Source: "{#LicensePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Marker}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\AuraTerm Native Preview"; Filename: "{app}\auraterm-native.exe"; Check: not Drill
+Name: "{userprograms}\AuraTerm Native Preview"; Filename: "{app}\auraterm.exe"; Check: not Drill
 
 [Code]
 function Drill: Boolean;
@@ -49,7 +49,7 @@ var
 begin
   Result := '';
   Marker := ExpandConstant('{app}\preview.version');
-  if FileExists(ExpandConstant('{app}\auraterm-native.exe')) and not FileExists(Marker) then
+  if (FileExists(ExpandConstant('{app}\auraterm.exe')) or FileExists(ExpandConstant('{app}\auraterm-native.exe'))) and not FileExists(Marker) then
     Result := 'Choose an empty directory or an existing native preview.'
   else if FileExists(Marker) then begin
     if not LoadStringFromFile(Marker, Current) or

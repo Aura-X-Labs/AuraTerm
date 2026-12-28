@@ -26,17 +26,19 @@ make run
 
 Windows 上安装了 MinGW Make 时使用 `mingw32-make run`。也可以直接执行 `cargo run --locked --manifest-path native/Cargo.toml --features workflows`。
 
+在 macOS 上，如果 Xcode 的 Metal Toolchain 不可用，Make 会自动改为在运行时编译着色器。此时直接使用 Cargo 命令需加上 `--features gpui/runtime_shaders`。
+
 | 命令 | 用途 |
 | --- | --- |
 | `make run NATIVE_ARGS=--p3-smoke` | 打开隔离测试窗口并自动退出 |
-| `make build` 或 `make build-native` | 生成优化版 `native/target/release/auraterm-native`，Windows 后缀为 `.exe` |
+| `make build` 或 `make build-native` | 生成优化版 `native/target/release/auraterm`，Windows 后缀为 `.exe` |
 | `make test-native` | 运行应用、协议库和服务的 Rust 测试 |
 | `make test` | 额外运行共享库及 Python 脚本测试，需要 Python 3 |
 | `make help` | 查看全部命令 |
 
 ## 使用与开发
 
-点击「SSH」可选择密码、私钥或多因素认证，配置多级跳板机和断线自动重连。点击「设置」可选简体中文、英文或跟随系统。详见[连接与迁移说明](native/README.md)。
+点击「SSH」可选择密码、私钥或多因素认证，配置多级跳板机和断线自动重连。在「视图 → 书签管理」可编辑、分组和批量导入导出书签。打开「设置」对话框可配置终端、键盘、主题、自动化、AI 和安全选项。详见[连接与迁移说明](native/README.md)。
 
 - [原生终端与快捷键](native/README.md)涵盖本地 PTY、标签、分屏和输入。
 - [工作区与连接](plans/gpui-baseline/p2/README.md)涵盖 SSH、串口、RFC 2217、Telnet、TCP、搜索、广播和书签。用 Ctrl+Shift+S 保存布局和设置。

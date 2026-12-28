@@ -96,7 +96,11 @@ fn local_key_path(app: &ServiceContext) -> Result<std::path::PathBuf, String> {
 /// Read the device-local key, generating and persisting a fresh random one on
 /// first use. Used in no-master-password mode.
 pub fn load_or_create_local_key(app: &ServiceContext) -> Result<Zeroizing<[u8; 32]>, String> {
-    let path = local_key_path(app)?;
+    load_or_create_key_file(local_key_path(app)?)
+}
+
+/// Used by isolated, device-only stores outside the sync directory.
+pub fn load_or_create_key_file(path: std::path::PathBuf) -> Result<Zeroizing<[u8; 32]>, String> {
     // Two first-use callers racing would each generate a key, and whatever the
     // loser encrypted could never be read again.
     static CREATE: Mutex<()> = Mutex::new(());
@@ -571,7 +575,29 @@ pub fn load_encrypted_credentials(
     let file_data = fs::read(&credentials_path)
         .map_err(|e| format!("Failed to read credentials file: {}", e))?;
 
-    let (header, encrypted_data) = EncryptedFileHeader::from_bytes(&file_data)?;
+    let (store, version) = decode_store(&file_data, secret)?;
+
+    // 透明迁移：首次读取到旧版 (v1) 文件时，用 v2 KDF 重新加密回写，逐步淘汰遗留派生方式。
+    // 仅在密码模式发生（v1 永远是密码派生）。尽力而为——回写失败不应影响本次读取。
+    if version == VERSION_V1_LEGACY {
+        let _ = save_encrypted_credentials(app, &store, secret);
+    }
+
+    Ok(store)
+}
+
+/// Inspect a legacy file without deriving a key or changing its contents.
+pub fn requires_master_password(bytes: &[u8]) -> Result<bool, String> {
+    let (header, _) = EncryptedFileHeader::from_bytes(bytes)?;
+    Ok(header.version != VERSION_V3_LOCAL_KEY)
+}
+
+/// Read-only path for the native app. Never upgrade the source file in place.
+pub fn decode_store(
+    file_data: &[u8],
+    secret: &CredentialSecret,
+) -> Result<(CredentialStore, u32), String> {
+    let (header, encrypted_data) = EncryptedFileHeader::from_bytes(file_data)?;
 
     // 按文件版本 + secret 解析出 AES 密钥（并校验模式匹配）
     let key = aes_key_for_header(secret, &header)?;
@@ -583,13 +609,7 @@ pub fn load_encrypted_credentials(
     let store: CredentialStore = serde_json::from_slice(&decrypted)
         .map_err(|e| format!("Failed to parse credentials JSON: {}", e))?;
 
-    // 透明迁移：首次读取到旧版 (v1) 文件时，用 v2 KDF 重新加密回写，逐步淘汰遗留派生方式。
-    // 仅在密码模式发生（v1 永远是密码派生）。尽力而为——回写失败不应影响本次读取。
-    if header.version == VERSION_V1_LEGACY {
-        let _ = save_encrypted_credentials(app, &store, secret);
-    }
-
-    Ok(store)
+    Ok((store, header.version))
 }
 
 /// 加密并保存凭据到文件系统

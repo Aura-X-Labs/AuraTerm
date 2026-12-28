@@ -33,7 +33,7 @@ impl Metrics {
         }
     }
 }
-const FONT: &str = if cfg!(windows) {
+pub(crate) const FONT: &str = if cfg!(windows) {
     "Consolas"
 } else if cfg!(target_os = "macos") {
     "Menlo"
@@ -64,7 +64,18 @@ pub struct Pane {
     pub target: bool,
     pub recipients: Vec<gpui::WeakEntity<Pane>>,
     pub hit: Option<auraterm_terminal_model::Match>,
-    light: bool,
+    background: u32,
+    cursor: u32,
+    selection_bg: u32,
+    family: gpui::SharedString,
+    copy_on_select: bool,
+    ctrl_paste: bool,
+    middle_paste: bool,
+    batch: bool,
+    #[cfg(feature = "workflows")]
+    highlights: Vec<auraterm_native::workflows::Highlight>,
+    #[cfg(feature = "workflows")]
+    configured: bool,
     language: crate::i18n::Language,
     pub focus: FocusHandle,
     pub session: Session,
@@ -126,7 +137,18 @@ impl Pane {
             target: false,
             recipients: vec![],
             hit: None,
-            light: false,
+            background: BACKGROUND,
+            cursor: 0x89e2ca,
+            selection_bg: 0x324f76,
+            family: FONT.into(),
+            copy_on_select: false,
+            ctrl_paste: false,
+            middle_paste: false,
+            batch: true,
+            #[cfg(feature = "workflows")]
+            highlights: vec![],
+            #[cfg(feature = "workflows")]
+            configured: false,
             language: Default::default(),
             focus: cx.focus_handle(),
             session: Session::start_notifying(broker, request, move || signal.request(&tx)),
@@ -147,10 +169,79 @@ impl Pane {
         }
     }
 
-    pub fn configure(&mut self, font_size: f32, light: bool, language: crate::i18n::Language) {
+    pub fn configure(
+        &mut self,
+        settings: &serde_json::Value,
+        font_size: f32,
+        light: bool,
+        language: crate::i18n::Language,
+    ) {
+        #[cfg(feature = "workflows")]
+        if let Some(flow) = auraterm_native::workflows::current()
+            && let Ok(stream) = flow.stream(&self.session.id)
+            && let Ok(s) = auraterm_services::settings::get_settings(flow.app.clone())
+        {
+            self.highlights = stream.configure_rules(&self.record, &s);
+            if !self.configured
+                && s.auto_share_to_cloud
+                && self.record["session"]["startOffline"] != true
+            {
+                flow.auto_share(&self.session.id, &self.record);
+            }
+            self.configured = true;
+        }
         self.language = language;
         self.metrics = Metrics(font_size);
-        self.light = light;
+        self.family = settings["fontFamily"]
+            .as_str()
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().trim_matches(['"', '\'']))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(FONT)
+            .to_owned()
+            .into();
+        let color = |key: &str| {
+            settings["theme"][key]
+                .as_str()
+                .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok())
+        };
+        let ansi = [
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "brightBlack",
+            "brightRed",
+            "brightGreen",
+            "brightYellow",
+            "brightBlue",
+            "brightMagenta",
+            "brightCyan",
+            "brightWhite",
+        ]
+        .map(color);
+        self.background = color("background").unwrap_or(if light { 0xf5f7fa } else { BACKGROUND });
+        self.selection_bg =
+            color("selectionBackground").unwrap_or(if light { 0x9ed2ff } else { 0x324f76 });
+        self.cursor = color("cursor").unwrap_or(0x89e2ca);
+        self.batch = match settings["nativeRenderer"].as_str() {
+            Some("cell") => false,
+            Some("batch") => true,
+            _ => self.family.as_str() == FONT || self.family.to_ascii_lowercase().contains("mono"),
+        };
+        self.copy_on_select = settings["ctrlCCopy"] != false;
+        self.ctrl_paste = settings["ctrlVPaste"] != false;
+        self.middle_paste = settings["middleClickPaste"] != false;
+        self.session.screen.lock().unwrap().model.configure(
+            settings["scrollback"].as_u64().unwrap_or(10_000) as usize,
+            ansi,
+            color("foreground").or(light.then_some(0x172333)),
+            Some(self.background),
+        );
         self.selection = None;
         self.hit = None;
     }
@@ -236,6 +327,19 @@ impl Pane {
         cx.notify();
     }
 
+    pub fn send_command(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> bool {
+        if !self.session.screen.lock().unwrap().status.is_empty() {
+            return false;
+        }
+        self.route(cx, |_| bytes.to_vec());
+        self.session
+            .screen
+            .lock()
+            .unwrap()
+            .display_status()
+            .is_empty()
+    }
+
     // Only user input fans out. Mouse reports and terminal replies stay local.
     fn route(
         &mut self,
@@ -265,17 +369,20 @@ impl Pane {
             && matches!(key.key.as_str(), "=" | "+" | "-" | "0")
         {
             self.metrics.0 = match key.key.as_str() {
-                "-" => (self.metrics.0 - 1.).max(9.),
+                "-" => (self.metrics.0 - 1.).max(8.),
                 "0" => 15.,
-                _ => (self.metrics.0 + 1.).min(32.),
+                _ => (self.metrics.0 + 1.).min(72.),
             };
             self.selection = None;
             cx.notify();
-        } else if shortcut && key.key == "v" {
+        } else if (shortcut || self.ctrl_paste && m.control && !m.alt) && key.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.route(cx, |model| model.paste(&text));
             }
-        } else if shortcut && key.key == "c" {
+        } else if (shortcut
+            || self.copy_on_select && self.selection.is_some_and(|(a, b)| a != b) && m.control)
+            && key.key == "c"
+        {
             if let Some((a, b)) = self.selection {
                 let text = self.session.screen.lock().unwrap().model.selection(a, b);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -321,16 +428,38 @@ impl Pane {
                 bounds.top() + px(self.metrics.height() * row as f32),
             )
         };
-        if self.light {
-            for cell in snap.lines.iter_mut().flatten() {
-                if cell.bg == BACKGROUND {
-                    cell.bg = 0xf5f7fa;
-                    if cell.fg == auraterm_terminal_model::FOREGROUND || cell.fg == 0xffffff {
-                        cell.fg = 0x172333;
+        #[cfg(feature = "workflows")]
+        if !self.highlights.is_empty() {
+            for cells in &mut snap.lines {
+                let text = cells.iter().map(|c| c.text.as_str()).collect::<String>();
+                for rule in &self.highlights {
+                    let mut matches = rule
+                        .regex
+                        .find_iter(&text)
+                        .filter(|m| !m.is_empty())
+                        .peekable();
+                    let mut start = 0;
+                    for cell in cells.iter_mut() {
+                        let end = start + cell.text.len();
+                        while matches.peek().is_some_and(|m| m.end() <= start) {
+                            matches.next();
+                        }
+                        if matches.peek().is_some_and(|m| m.start() < end) {
+                            cell.fg = rule.fg.unwrap_or(cell.fg);
+                            cell.bg = rule.bg.unwrap_or(cell.bg);
+                        }
+                        start = end;
                     }
                 }
             }
         }
+        let painter = Painter {
+            metrics: self.metrics,
+            batch: self.batch,
+            family: &self.family,
+            selection_bg: self.selection_bg,
+            background: self.background,
+        };
         let cursor = snap.cursor.unwrap_or_default();
         self.caret = Bounds::new(
             origin(cursor.0, cursor.1),
@@ -347,8 +476,7 @@ impl Pane {
                         .contains(marker)
                 })
             });
-        self.metrics
-            .paint_grid(snap, self.selection, bounds, window, cx);
+        painter.paint_grid(snap, self.selection, bounds, window, cx);
         if let Some(frames) = &mut self.frames {
             frames.push(std::time::Instant::now());
         }
@@ -363,7 +491,7 @@ impl Pane {
         }
         if self.focused_at_draw {
             if !self.marked.is_empty() {
-                self.metrics.paint_text(
+                painter.paint_text(
                     String::from_utf16_lossy(&self.marked),
                     (0x101820, Some(0x9de7dc)),
                     self.caret.origin,
@@ -374,13 +502,13 @@ impl Pane {
             } else if cursor_visible {
                 window.paint_quad(fill(
                     Bounds::new(self.caret.origin, size(px(2.), px(self.metrics.height()))),
-                    rgb(0x89e2ca),
+                    rgb(self.cursor),
                 ));
             }
         }
         if !status.is_empty() {
             let text = self.language.status(&status).replace(['\n', '\r'], " ");
-            self.metrics.paint_text(
+            painter.paint_text(
                 text,
                 (0xffdfb0, Some(0x482e1f)),
                 point(bounds.left(), bounds.bottom() - px(self.metrics.height())),
@@ -459,7 +587,18 @@ impl Render for Pane {
         div()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(if self.light { 0xf5f7fa } else { BACKGROUND }))
+            .bg(rgb(self.background))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, w, cx| {
+                    if this.middle_paste
+                        && let Some(text) = cx.read_from_clipboard().and_then(|v| v.text())
+                    {
+                        this.focus.focus(w);
+                        this.route(cx, |model| model.paste(&text));
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
@@ -478,7 +617,14 @@ impl Render for Pane {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseUpEvent, window, _| {
+                cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                    if this.copy_on_select
+                        && let Some((a, b)) = this.selection
+                        && a != b
+                    {
+                        let text = this.session.screen.lock().unwrap().model.selection(a, b);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
                     if this.focus.is_focused(window) && this.selection.is_none() {
                         this.mouse(MouseAction::Release, this.cell(e.position), e.modifiers, 1);
                     }
@@ -553,7 +699,21 @@ impl Render for Pane {
     }
 }
 
-impl Metrics {
+#[derive(Clone, Copy)]
+struct Painter<'a> {
+    batch: bool,
+    metrics: Metrics,
+    family: &'a gpui::SharedString,
+    selection_bg: u32,
+    background: u32,
+}
+impl std::ops::Deref for Painter<'_> {
+    type Target = Metrics;
+    fn deref(&self) -> &Metrics {
+        &self.metrics
+    }
+}
+impl Painter<'_> {
     fn paint_grid(
         self,
         snap: &Snapshot,
@@ -568,11 +728,7 @@ impl Metrics {
             let pos = |col: usize| point(bounds.left() + px(self.width() * col as f32), y);
             let bg = |col: usize| {
                 if range.as_ref().is_some_and(|r| r.contains(&(row, col))) {
-                    if cells[col].bg == 0xf5f7fa {
-                        0x9ed2ff
-                    } else {
-                        0x324f76
-                    }
+                    self.selection_bg
                 } else {
                     cells[col].bg
                 }
@@ -584,7 +740,7 @@ impl Metrics {
                 while col < cells.len() && bg(col) == color {
                     col += 1;
                 }
-                if color != BACKGROUND {
+                if color != self.background {
                     window.paint_quad(fill(
                         Bounds::new(
                             pos(start),
@@ -607,6 +763,7 @@ impl Metrics {
                 let mut text = cell.text.clone();
                 let ascii = text.len() == 1;
                 while ascii
+                    && self.batch
                     && col < cells.len()
                     && cells[col].fg == cell.fg
                     && cells[col].text.len() == 1
@@ -631,7 +788,7 @@ impl Metrics {
     ) {
         let run = TextRun {
             len: text.len(),
-            font: font(FONT),
+            font: font(self.family.clone()),
             color: rgb(fg).into(),
             background_color: bg.map(|v| rgb(v).into()),
             underline: None,

@@ -67,10 +67,261 @@ impl Language {
             return text;
         }
         match text {
+            "Terminal" => "终端",
+            "Keyboard" => "键盘",
+            "Theme" => "主题",
+            "Automation" => "自动化",
+            "Security" => "安全",
+            "Display" => "显示",
+            "Font size" => "字号",
+            "Font family" => "字体",
+            "Scrollback lines" => "回滚行数",
+            "GPUI renderer" => "GPUI 渲染方式",
+            "Automatic" => "自动",
+            "Batch text" => "批量绘制",
+            "Cell by cell" => "逐格绘制",
+            "Clear selection" => "清除选择",
+            "Select visible" => "全选当前列表",
+            "Selected bookmarks" => "已选书签",
+            "Target group" => "目标分组",
+            "Leave blank to move out of the group" => "留空移至未分组",
+            "Move" => "移动",
+            "Export selected" => "导出选中项",
+            "Save and new" => "保存并新建",
+            "Show input bar" => "显示底部输入栏",
+            "Local shell" => "本地 Shell",
+            "Executable path" => "可执行文件路径",
+            "Leave blank for the system shell" => "留空使用系统默认 Shell",
+            "Logs and files" => "日志与文件",
+            "Log directory" => "日志保存目录",
+            "Log filename" => "日志文件名模板",
+            "Zmodem downloads" => "Zmodem 下载目录",
+            "Open SFTP after SSH login" => "SSH 登录后打开 SFTP",
+            "Cloud and Live Relay" => "云端与实时中继",
+            "Auto-share new sessions read-only" => "自动只读共享新会话",
+            "Allow temporary remote control" => "允许临时远程控制",
+            "Enable Live Relay" => "启用实时中继",
+            "Require approval" => "连接前需要批准",
+            "Allow opening serial ports" => "允许打开串口",
+            "Allow opening bookmarks" => "允许打开书签",
+            "Allow opening shells" => "允许打开本地 Shell",
+            "Idle timeout (minutes)" => "空闲超时（分钟）",
+            "Clipboard" => "剪贴板",
+            "Copy selected text automatically" => "选中文字时自动复制",
+            "Ctrl+C copies a selection. With no selection it interrupts the running command." => {
+                "有选区时 Ctrl+C 复制文字，无选区时中断当前命令。"
+            }
+            "Paste with Ctrl+V" => "Ctrl+V 粘贴",
+            "Paste with middle click" => "鼠标中键粘贴",
+            "Shortcuts" => "快捷键",
+            "Appearance" => "外观",
+            "Interface" => "界面风格",
+            "Follow terminal" => "跟随终端",
+            "Terminal palette" => "终端配色",
+            "Reset" => "重置",
+            "Core colors" => "基础颜色",
+            "Bright ANSI" => "高亮 ANSI",
+            "Output rules" => "输出规则",
+            "Rules apply to matching sessions. Automatic replies send text to the terminal." => {
+                "规则应用于匹配的会话。自动回复会向终端发送文本。"
+            }
+            "Add rule" => "添加规则",
+            "Remove rule" => "删除规则",
+            "Enabled" => "启用",
+            "Name" => "名称",
+            "Pattern" => "匹配内容",
+            "Regular expression" => "正则表达式",
+            "Case sensitive" => "区分大小写",
+            "Scope" => "应用范围",
+            "All" => "全部",
+            "Hosts (comma separated)" => "主机（英文逗号分隔）",
+            "Text color" => "文字颜色",
+            "Background color" => "背景颜色",
+            "Bell" => "响铃",
+            "Notification" => "通知",
+            "Automatic reply" => "自动回复",
+            "Cooldown (ms)" => "冷却时间（毫秒）",
+            "AI assistant" => "AI 助手",
+            "Provider" => "服务商",
+            "OpenAI compatible" => "兼容 OpenAI",
+            "Base URL" => "接口地址",
+            "Model" => "模型",
+            "Max tokens" => "最大输出 Token 数",
+            "Key configured" => "已配置密钥",
+            "No key configured" => "尚未配置密钥",
+            "New API key" => "新 API 密钥",
+            "Key changes take effect immediately. Test sends a ping to this endpoint." => {
+                "密钥修改立即生效。测试会向此接口发送 ping。"
+            }
+            "Save key" => "保存密钥",
+            "Master password" => "主密码",
+            "Security actions take effect immediately." => {
+                "密码与锁定操作立即生效。主机指纹修改需保存。"
+            }
+            "Native passwords protected" => "原生版登录密码已受主密码保护",
+            "Native passwords use a device key" => "原生版登录密码当前使用设备密钥",
+            "Auto-unlock native passwords" => "自动解锁原生版密码",
+            "Current password" => "当前主密码",
+            "New password" => "新主密码",
+            "Confirm password" => "确认新密码",
+            "Change password" => "修改主密码",
+            "Set password" => "设置主密码",
+            "Remove password" => "移除主密码",
+            "Lock now" => "立即锁定",
+            "Trusted SSH hosts" => "受信任的 SSH 主机",
+            "Removing a fingerprint requires verification on the next connection." => {
+                "点击下方指纹可移除信任，下次连接时需要重新核对。"
+            }
+            "Confirm reset" => "确认重置",
+            "Reset all" => "全部重置",
+            "Encrypted password backup" => "凭据加密备份",
+            "Native bookmarks only. Restore requires the same bookmark IDs and host fingerprints." => {
+                "仅包含原生版密码。恢复时需匹配书签 ID 和主机指纹。"
+            }
+            "Backup password" => "备份密码",
+            "Confirm backup password" => "确认备份密码",
+            "Export backup" => "导出备份",
+            "Import backup" => "导入备份",
+            "Import" => "导入",
+            "Export" => "导出",
+            "Search by name, host or group" => "按名称、主机或分组搜索",
+            "＋ Current session" => "＋ 当前会话",
+            "✓ On" => "✓ 开启",
+            "Off" => "关闭",
+            "Pinned" => "置顶",
+            "Serial port" => "串口",
+            "Baud rate" => "波特率",
+            "Changing the destination clears the saved fingerprint." => {
+                "更改目标地址或用户将清除已保存的指纹。"
+            }
+            "Save and connect" => "保存并连接",
+            "Duplicate" => "复制书签",
+            "Confirm deletion" => "确认删除",
+            "Add the current session or import bookmarks." => "可以添加当前会话或导入书签。",
+            "Bookmarks changed · Reopen the dialog" => "书签已在其他位置更改，请重新打开对话框",
+            "Use at least 8 characters" => "密码长度至少为 8 个字符",
+            "Passwords do not match" => "两次输入的密码不一致",
+            "Could not unlock credentials" => "凭据解锁失败",
+            "Enter your current master password" => "请输入当前主密码",
+            "Credentials locked" => "已锁定凭据",
+            "No master password set" => "尚未设置主密码",
+            "No saved passwords" => "尚未保存密码",
+            "Cannot unlock backup" => "备份解锁失败",
+            "Enter a pattern" => "请填写匹配内容",
+            "Check model and token limit" => "请检查模型与 Token 数限制",
+            "Enable AI first" => "请先启用 AI",
+            "background" => "背景",
+            "foreground" => "前景",
+            "cursor" => "光标",
+            "selectionBackground" => "选区背景",
+            "Ctrl+Shift+T   ·   New local tab" => "Ctrl+Shift+T   ·   新建本地标签",
+            "Ctrl+Shift+F   ·   Find" => "Ctrl+Shift+F   ·   查找",
+            "Ctrl+Shift+S   ·   Save workspace" => "Ctrl+Shift+S   ·   保存工作区",
+            "black" => "黑色",
+            "brightBlack" => "亮黑色",
+            "red" => "红色",
+            "brightRed" => "亮红色",
+            "green" => "绿色",
+            "brightGreen" => "亮绿色",
+            "yellow" => "黄色",
+            "brightYellow" => "亮黄色",
+            "blue" => "蓝色",
+            "brightBlue" => "亮蓝色",
+            "magenta" => "紫色",
+            "brightMagenta" => "亮紫色",
+            "cyan" => "青色",
+            "brightCyan" => "亮青色",
+            "white" => "白色",
+            "brightWhite" => "亮白色",
             "Local" => "本地终端",
             "Session" => "会话",
             "New connection" => "新建连接",
-            "+ Tab" => "+ 标签页",
+            "New Session" => "新建会话",
+            "Hostname or IP address" => "主机名或 IP 地址",
+            "Port" => "端口",
+            "Username" => "用户名",
+            "Authentication" => "认证方式",
+            "Host fingerprint" => "主机指纹",
+            "Ask on connection if empty" => "留空时在连接时询问",
+            "Optional" => "选填",
+            "Answer authentication prompts after connecting." => "连接后按服务器提示完成验证。",
+            "Enter a hostname or IP address" => "请填写主机名或 IP 地址",
+            "Enter a username" => "请填写用户名",
+            "Destination" => "目标主机",
+            "Jump host" => "跳板机",
+            "Add bookmark" => "添加书签",
+            "Session log" => "记录日志",
+            "Use session title" => "默认使用会话标题",
+            "Bookmark added · Save to keep changes" => "书签已添加，点击保存以保留更改",
+            "Test connection" => "测试连接",
+            "Testing…" => "正在测试…",
+            "SSH handshake complete · Check the fingerprint independently" => {
+                "已获取主机指纹，请与管理员提供的指纹核对"
+            }
+            "Verified · Use fingerprint" => "已核对，使用此指纹",
+            "Fingerprint matches" => "主机指纹一致",
+            "SSH handshake timed out" => "SSH 握手超时",
+            "Local Shell" => "本地终端",
+            "Open a local terminal session" => "打开本地 Shell 会话",
+            "Connect to a remote shell over SSH" => "通过 SSH 连接远程主机",
+            "Open a TCP terminal session" => "通过 Telnet 打开远程终端",
+            "Serial" => "串口",
+            "Enumerate and connect to a serial device" => "选择并连接本机串口设备",
+            "Network Serial" => "网络串口",
+            "Reach a serial port on a device server (RFC 2217)" => "通过 RFC 2217 连接串口服务器",
+            "Open a bare byte pipe to a host and port" => "直连主机端口，收发原始字节",
+            "Telnet · HOST PORT" => "Telnet · 主机 端口",
+            "Serial · DEVICE [BAUD]" => "串口 · 设备名 [波特率]",
+            "Network Serial · HOST PORT [BAUD|adopt]" => "网络串口 · 主机 端口 [波特率或 adopt]",
+            "Raw TCP · HOST PORT" => "Raw TCP · 主机 端口",
+            "File" => "文件",
+            "View" => "视图",
+            "Cloud" => "云端",
+            "Toggle input bar" => "显示或隐藏输入栏",
+            "Quick commands" => "快捷命令",
+            "Larger text" => "增大字号",
+            "Smaller text" => "减小字号",
+            "Switch theme" => "切换主题",
+            "All groups" => "全部分组",
+            "+ Add quick command" => "＋ 添加快捷命令",
+            "Manage" => "管理",
+            "Send" => "发送",
+            "Generate" => "生成",
+            "New command" => "新建快捷命令",
+            "Button name" => "按钮名称",
+            "Command" => "命令",
+            "Toolbar" => "工具栏",
+            "Group" => "分组",
+            "Hosts" => "主机",
+            "Bookmark groups" => "书签分组",
+            "Line + Enter" => "按行发送",
+            "Raw" => "原样发送",
+            "Variables: {{name}} · ^C · \\r" => "变量 {{name}} · ^C · \\r",
+            "Separate patterns with commas · * matches any text" => {
+                "多个条件以逗号分隔，支持通配符 *"
+            }
+            "Import 0.4.2" => "导入 0.4.2",
+            "No legacy settings" => "未找到旧版设置",
+            "No new quick commands" => "没有可导入的新命令",
+            "Enter a command" => "请输入命令",
+            "Could not send to this session" => "当前会话无法发送",
+            "Describe a command · Enter to generate" => "描述想执行的操作，按回车生成命令",
+            "Enter for newline · Ctrl/Cmd + Enter to send" => {
+                "输入命令，回车换行，Ctrl 或 ⌘ + 回车发送"
+            }
+            "Configure AI and set a key in Tools first" => "请先在「工具 → AI」中配置模型和密钥",
+            "Generating command…" => "正在生成命令…",
+            "No usable command returned" => "未返回可用命令",
+            "Review the command before sending" => "发送前请核对生成的命令",
+            "Command too long" => "命令过长",
+            "Missing variable" => "缺少变量值",
+            "Tools" => "工具",
+            "No tool results yet" => "暂无工具结果",
+            "Tool results" => "工具结果",
+            "Previous match" => "上一处匹配",
+            "Next match" => "下一处匹配",
+            "Quit AuraTerm" => "退出 AuraTerm",
+            "More" => "更多操作",
             "Split →" => "向右分屏",
             "Split ↓" => "向下分屏",
             "Rename" => "重命名",
@@ -81,8 +332,13 @@ impl Language {
             "Find" => "查找",
             "Broadcast ON" => "广播中",
             "Broadcast" => "广播",
-            "★ Add" => "★ 添加书签",
             "Bookmarks" => "书签",
+            "Manage bookmarks" => "书签管理",
+            "Search bookmarks" => "搜索书签",
+            "No bookmarks yet" => "还没有书签",
+            "No matching bookmarks" => "没有匹配的书签",
+            "Remove bookmark?" => "移除此书签？",
+            "Ungrouped" => "未分组",
             "Settings" => "设置",
             "Save" => "保存",
             "Edit" => "编辑",
@@ -92,7 +348,6 @@ impl Language {
             "Restore on startup" => "启动时恢复",
             "Restore on startup ✓" => "启动时恢复 ✓",
             "Save to keep changes" => "点击保存以保留更改",
-            "Use ★ Add to save the focused connection" => "点击「★ 添加书签」保存当前连接",
             "Enter" => "确定",
             "Esc" => "取消",
             "Copy" => "复制",
@@ -122,13 +377,54 @@ impl Language {
                 "ssh 主机 端口 用户 [SHA256:指纹] [password|key|key+password|mfa] [via 跳板机 端口 用户 …] [auto]"
             }
             "Password" => "密码",
+            "Bookmark could not be saved · Password will not be remembered" => {
+                "书签保存失败，本次不会记住密码"
+            }
+            "Updating…" => "正在更新…",
+            "Auto-unlock credentials" => "自动解锁凭据",
+            "✓ Auto-unlock credentials" => "✓ 自动解锁凭据",
+            "Remember the master password in this device’s credential manager" => {
+                "使用本机系统凭据管理器记住主密码"
+            }
+            "System credential storage unavailable" => "系统凭据管理器不可用",
+            "Could not save master password in system credential storage" => {
+                "无法将主密码保存到系统凭据管理器"
+            }
+            "Could not remove master password from system credential storage" => {
+                "无法从系统凭据管理器移除主密码"
+            }
+            "Could not save auto-unlock preference" => "无法保存自动解锁设置",
+            "Auto-unlock off · Master password removed from this device" => {
+                "已关闭自动解锁，已清除原生版记住的主密码"
+            }
+            "Auto-unlock on · Only verified master passwords are remembered" => {
+                "已开启自动解锁，主密码验证成功后会保存在本机"
+            }
+            "Remember password" => "记住密码",
+            "✓ Remember password" => "✓ 记住密码",
+            "Remember passwords for all hosts" => "记住目标和跳板机密码",
+            "Forget saved login" => "忘记已保存的登录信息",
+            "Could not remove saved passwords" => "无法移除已保存的密码",
+            "Saved login removed for this bookmark" => "已忘记该书签的登录信息",
+            "Bookmark saved" => "书签已保存",
+            "0.4.2 master password · Leave blank for manual login" => {
+                "输入 0.4.2 主密码解锁凭据，留空则手动登录"
+            }
+            "Unlock failed · Retry master password or leave blank" => {
+                "解锁失败，请重试主密码或留空手动登录"
+            }
+            "Saved password rejected · Enter a new password" => "已保存的密码被拒绝，请输入新密码",
+            "Saved login unavailable · Enter credentials manually" => {
+                "无法读取已保存的凭据，请手动登录"
+            }
+            "Login succeeded but the password could not be saved" => "登录成功，但密码保存失败",
             "Private key" => "私钥",
             "Interactive" => "交互验证",
             "Add jump host" => "添加跳板机",
             "Auto reconnect" => "自动重连",
             "Key + password" => "私钥和密码",
-            "Previous settings and bookmarks imported · Reconnect and re-enter credentials" => {
-                "已迁移旧版设置和书签，请手动重连并重新输入凭据"
+            "Previous settings and bookmarks imported · Open a bookmark to sign in" => {
+                "已迁移旧版设置和书签，打开书签即可登录"
             }
             "Imported a copy · Review before saving · Reconnect external sessions manually" => {
                 "已导入副本，请核对后保存，远程会话需手动重连"
@@ -182,9 +478,6 @@ impl Language {
                 "连接已断开，点击「重连」启动新会话"
             }
             "Broadcast active · sending to all orange panes" => "正在广播到所有橙色窗格",
-            "Drag a title to an edge to split or to the center to swap  ·  ○ selects a broadcast target  ·  Ctrl Shift S saves" => {
-                "拖动标题到边缘以分屏，拖到中央以交换位置  ·  点击 ○ 选择广播目标  ·  Ctrl Shift S 保存"
-            }
             "Match · F3 next · Shift F3 previous" => "找到匹配项 · F3 下一处 · Shift F3 上一处",
             "No match" => "未找到匹配项",
             "16 panes per tab" => "每个标签页最多 16 个窗格",

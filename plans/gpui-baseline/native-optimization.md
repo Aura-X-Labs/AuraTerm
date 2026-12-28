@@ -63,7 +63,7 @@ make run NATIVE_ARGS=--window-smoke
 make run NATIVE_ARGS=--p2-smoke
 make run NATIVE_ARGS=--p3-smoke
 cargo build --locked --release --features workflows --manifest-path native/Cargo.toml
-python scripts/gpui-baseline/p1.py native/target/release/auraterm-native.exe quad-run quad
+python scripts/gpui-baseline/p1.py native/target/release/auraterm.exe quad-run quad
 ```
 
 ## 下一轮重点

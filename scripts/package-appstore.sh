@@ -29,7 +29,7 @@ python3 scripts/appstore/build.py
 mkdir "$out/$build"  # A previous build may still be running, even after a failed export.
 app="$out/$build/AuraTerm.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$out/auraterm-native" "$app/Contents/MacOS/AuraTerm"
+cp "$out/auraterm" "$app/Contents/MacOS/AuraTerm"
 cp native/icons/icon.icns LICENSE "$app/Contents/Resources/"
 cp "$APPSTORE_PROVISIONING_PROFILE" "$app/Contents/embedded.provisionprofile"
 python3 - "$app" "$version" "$build" "$id" <<'PY'

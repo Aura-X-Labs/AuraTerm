@@ -118,7 +118,7 @@ impl Profile {
         self.settings["fontSize"]
             .as_f64()
             .unwrap_or(15.)
-            .clamp(9., 32.) as f32
+            .clamp(8., 72.) as f32
     }
     pub fn light(&self) -> bool {
         match self.settings["uiThemeMode"].as_str() {
@@ -275,7 +275,101 @@ impl Profile {
     }
 
     pub fn save(&self, path: &Path, tabs: &Workspace<Value>) -> Result<(), String> {
-        let json = serde_json::to_vec_pretty(&self.snapshot(tabs)?).map_err(|e| e.to_string())?;
+        Self::write_snapshot(path, &self.snapshot(tabs)?)
+    }
+
+    /// Save only the explicitly edited bookmark, keeping unrelated workspace changes in memory.
+    pub fn save_bookmark(&self, path: &Path, id: &str) -> Result<(), String> {
+        let mut doc = if path.try_exists().map_err(|e| e.to_string())? {
+            read(path)?
+        } else {
+            json!({"nativePreview":1,"settings":{}, "connections":[]})
+        };
+        if doc["nativePreview"] != 1 || id.is_empty() {
+            return Err("Not an AuraTerm preview snapshot".into());
+        }
+        let items = doc["connections"]
+            .as_array_mut()
+            .ok_or("Invalid bookmarks")?;
+        if let Some(value) = self.bookmarks.iter().find(|v| v["id"] == id) {
+            let mut value = value.clone();
+            clean(&mut value);
+            if let Some(slot) = items.iter_mut().find(|v| v["id"] == id) {
+                *slot = value;
+            } else {
+                items.push(value);
+            }
+        } else {
+            items.retain(|v| v["id"] != id);
+        }
+        Self::write_snapshot(path, &doc)
+    }
+
+    /// Preserve on-disk tabs and unrelated unsaved changes.
+    pub fn save_preferences(&self, path: &Path, settings: bool, books: bool) -> Result<(), String> {
+        if !settings && !books {
+            return Ok(());
+        }
+        let mut doc = if path.try_exists().map_err(|e| e.to_string())? {
+            read(path)?
+        } else {
+            json!({"nativePreview":1,"settings":{},"connections":[]})
+        };
+        if doc["nativePreview"] != 1 || !doc["settings"].is_object() {
+            return Err("Not an AuraTerm preview snapshot".into());
+        }
+        if settings {
+            for k in [
+                "language",
+                "fontSize",
+                "fontFamily",
+                "nativeRenderer",
+                "scrollback",
+                "shellPath",
+                "logSavePath",
+                "logFileNameTemplate",
+                "zmodemDownloadPath",
+                "ctrlCCopy",
+                "ctrlVPaste",
+                "middleClickPaste",
+                "showInputBar",
+                "restoreTabsOnStartup",
+                "uiThemeMode",
+                "theme",
+                "autoOpenSftp",
+            ] {
+                if let Some(v) = self.settings.get(k) {
+                    doc["settings"][k] = v.clone();
+                }
+            }
+        }
+        if books {
+            doc["connections"] = json!(self.bookmarks);
+            clean(&mut doc["connections"]);
+        }
+        Self::write_snapshot(path, &doc)
+    }
+
+    /// Persist explicit bar edits without saving unrelated open connections or layout changes.
+    pub fn save_input_bar(&self, path: &Path) -> Result<(), String> {
+        let mut doc = if path.try_exists().map_err(|e| e.to_string())? {
+            read(path)?
+        } else {
+            json!({"nativePreview":1, "settings":{}, "connections":[]})
+        };
+        if doc["nativePreview"] != 1 || !doc["settings"].is_object() {
+            return Err("Not an AuraTerm preview snapshot".into());
+        }
+        for key in ["quickButtons", "showInputBar", "inputBarHeight"] {
+            if let Some(value) = self.settings.get(key) {
+                doc["settings"][key] = value.clone();
+            }
+        }
+        Self::write_snapshot(path, &doc)
+    }
+
+    fn write_snapshot(path: &Path, doc: &Value) -> Result<(), String> {
+        let json = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
         if json.len() > 8 * 1024 * 1024 {
             return Err("Snapshot exceeds 8 MiB".into());
         }

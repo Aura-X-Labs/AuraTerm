@@ -457,3 +457,140 @@ async fn reconnect_reprompts_for_mfa_and_manual_close_interrupts_backoff() {
     );
     assert!(rx.is_empty());
 }
+
+#[tokio::test]
+async fn dialog_probe_and_login_keep_hop_credentials_scoped() {
+    let (mut target, _target_socket) = fixture(None, false).await;
+    let (jump, _jump_socket) = fixture(Some(target.port), false).await;
+    assert_eq!(
+        probe_fingerprint(&jump.host, jump.port).await.unwrap(),
+        jump.host_fingerprint
+    );
+    target.host = "remote.invalid".into();
+    let route = Route {
+        target: target.clone(),
+        jump_hosts: vec![jump],
+        auto_reconnect: false,
+    };
+    let (port, rx) = SshPort::with_logins(
+        route,
+        vec![
+            LoginInput {
+                password: Some(zeroize::Zeroizing::new(" demo password ".into())),
+                ..Default::default()
+            },
+            LoginInput::default(),
+        ],
+    );
+    let mut h = port
+        .open(&OpenTerminalRequest {
+            session_id: "form".into(),
+            size: TerminalSize { cols: 80, rows: 24 },
+            shell_path: String::new(),
+            cwd: None,
+        })
+        .unwrap();
+    let events = h.take_events().unwrap();
+    let prompt = next(&rx).await;
+    assert_eq!(prompt.label, target.label());
+    prompt.reply.send(" demo password ".into()).unwrap();
+    assert_eq!(
+        event(&events).await,
+        TerminalEvent::Output(b"connected".to_vec())
+    );
+    h.close(CloseReason::LocalRequest).unwrap();
+}
+
+#[cfg(feature = "workflows")]
+#[tokio::test]
+async fn remember_only_accepted_password_and_reopen_without_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("test.json");
+    let (target, _socket) = fixture(None, false).await;
+    let route = Route {
+        target,
+        jump_hosts: vec![],
+        auto_reconnect: false,
+    };
+    let login = || BookmarkLogin::new(&path, "demo", false, Default::default(), false);
+    let start = || {
+        let (mut port, rx) = SshPort::interactive(route.clone());
+        port.set_bookmark(Some(login()));
+        let mut h = port
+            .open(&OpenTerminalRequest {
+                session_id: "remember-test".into(),
+                size: TerminalSize { cols: 80, rows: 24 },
+                shell_path: String::new(),
+                cwd: None,
+            })
+            .unwrap();
+        let events = h.take_events().unwrap();
+        (h, events, rx)
+    };
+    for (password, remember, ok) in [
+        ("wrong", true, false),
+        (" demo password ", false, true),
+        (" demo password ", true, true),
+    ] {
+        let (mut h, events, rx) = start();
+        let prompt = next(&rx).await;
+        let Question::BookmarkPassword(flag, false) = prompt.question else {
+            panic!("missing remember option")
+        };
+        flag.store(remember, Ordering::Release);
+        prompt.reply.send(password.into()).unwrap();
+        if ok {
+            assert_eq!(
+                event(&events).await,
+                TerminalEvent::Output(b"connected".to_vec())
+            );
+        } else {
+            assert!(matches!(event(&events).await, TerminalEvent::Exit(_)));
+        }
+        h.close(CloseReason::LocalRequest).unwrap();
+        assert_eq!(path.with_added_extension("ssh").exists(), ok && remember);
+    }
+    let (mut h, events, rx) = start();
+    assert_eq!(
+        event(&events).await,
+        TerminalEvent::Output(b"connected".to_vec())
+    );
+    assert!(rx.is_empty());
+    h.close(CloseReason::LocalRequest).unwrap();
+    // Simulate a password changed on the server. A saved rejection must
+    // offer a single manual retry, then replace the old value on success.
+    let mut old = login::Credentials::default();
+    old.input.password = Some(zeroize::Zeroizing::new("expired".into()));
+    old.remember = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    old.accepted_password = true;
+    login()
+        .save_after_login(&route, &[old], &async_channel::bounded(1).0)
+        .await
+        .unwrap();
+    let (mut h, events, rx) = start();
+    let prompt = next(&rx).await;
+    let Question::BookmarkPassword(flag, true) = prompt.question else {
+        panic!("expected manual retry")
+    };
+    flag.store(true, Ordering::Release);
+    prompt.reply.send(" demo password ".into()).unwrap();
+    assert_eq!(
+        event(&events).await,
+        TerminalEvent::Output(b"connected".to_vec())
+    );
+    h.close(CloseReason::LocalRequest).unwrap();
+    let (mut h, events, rx) = start();
+    assert_eq!(
+        event(&events).await,
+        TerminalEvent::Output(b"connected".to_vec())
+    );
+    assert!(rx.is_empty());
+    h.close(CloseReason::LocalRequest).unwrap();
+    login().forget().unwrap();
+    let (mut h, _, rx) = start();
+    assert!(matches!(
+        next(&rx).await.question,
+        Question::BookmarkPassword(_, false)
+    ));
+    h.close(CloseReason::LocalRequest).unwrap();
+}

@@ -41,7 +41,7 @@ python scripts/gpui-baseline/p0.py --output window.json
 
 ### macOS arm64
 
-- 核对 `uname -m` 为 `arm64`，记录 `sw_vers`、`xcodebuild -version` 和 `xcrun --sdk macosx --show-sdk-version`。默认构建使用 bindgen、Clang 和 Xcode 的 Metal 工具。用 `xcrun --sdk macosx --find metal` 与 `xcrun --sdk macosx --find metallib` 检查。缺少组件时按 [Apple 安装说明](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) 补齐 Metal Toolchain。
+- 核对 `uname -m` 为 `arm64`，记录 `sw_vers`、`xcodebuild -version` 和 `xcrun --sdk macosx --show-sdk-version`。构建使用 bindgen 和 Clang。用 `xcrun --sdk macosx metal --version` 与 `xcrun --sdk macosx --find metallib` 检查预编译工具。任一检查失败时，`make run`、`make build` 和 `make test-native` 会启用 `gpui/runtime_shaders`。如需预编译着色器，按 [Apple 安装说明](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) 补齐 Metal Toolchain。
 - 在已登录图形会话中运行 `xcrun swift -e 'import Metal; print(MTLCopyAllDevices().map { $0.name })'`。设备列表为空时，`gpui-0.2.2/src/platform/mac/metal_renderer.rs` 会退出。改用具备 Metal 设备的 arm64 桌面复测。未取得探测结果时标记为未知。
 - 该版本 `src/platform/mac/window.rs` 的 `gpu_specs()` 固定返回 `None`。因此 `window.gpu` 为空时，结合设备枚举、系统版本和实际开窗结果记录。不能把候选设备列表当作 GPUI 选中设备的直接证据。
 

@@ -1,7 +1,19 @@
 //! A pinned route owns its jump connections, interactive prompts and reconnect loop.
+#[cfg(feature = "workflows")]
+mod bookmark;
+#[cfg(feature = "workflows")]
+pub use bookmark::BookmarkLogin;
+#[cfg(feature = "workflows")]
+mod unlock;
+#[cfg(feature = "workflows")]
+mod vault;
+#[cfg(feature = "workflows")]
+pub use unlock::MasterUnlock;
+#[cfg(feature = "workflows")]
+pub use vault::Vault;
 mod login;
 mod loopback;
-pub use login::{Prompt, Question};
+pub use login::{LoginInput, Prompt, Question, probe_fingerprint};
 pub use loopback::numbered_echo;
 #[cfg(test)]
 mod tests;
@@ -47,6 +59,9 @@ pub struct SshPort {
     route: Route,
     key: Option<Arc<PrivateKey>>,
     prompts: login::Sender,
+    initial: Arc<std::sync::Mutex<Vec<LoginInput>>>,
+    #[cfg(feature = "workflows")]
+    bookmark: Option<BookmarkLogin>,
 }
 
 struct Handle {
@@ -69,6 +84,11 @@ struct Worker {
 }
 
 impl SshPort {
+    #[cfg(feature = "workflows")]
+    pub fn set_bookmark(&mut self, bookmark: Option<BookmarkLogin>) {
+        self.bookmark = bookmark;
+    }
+
     fn with_key(host: Host, key: Arc<PrivateKey>) -> Self {
         Self {
             route: Route {
@@ -78,6 +98,9 @@ impl SshPort {
             },
             key: Some(key),
             prompts: async_channel::bounded(1).0,
+            #[cfg(feature = "workflows")]
+            bookmark: None,
+            initial: Default::default(),
         }
     }
     pub fn new(
@@ -105,12 +128,23 @@ impl SshPort {
         ))
     }
     pub fn interactive(route: Route) -> (Self, async_channel::Receiver<Prompt>) {
+        Self::with_logins(route, Vec::new())
+    }
+
+    /// Entries follow Route::hosts() order. The first worker takes ownership.
+    pub fn with_logins(
+        route: Route,
+        inputs: Vec<LoginInput>,
+    ) -> (Self, async_channel::Receiver<Prompt>) {
         let (prompts, rx) = async_channel::bounded(1);
         (
             Self {
                 route,
                 key: None,
                 prompts,
+                #[cfg(feature = "workflows")]
+                bookmark: None,
+                initial: Arc::new(std::sync::Mutex::new(inputs)),
             },
             rx,
         )
@@ -177,6 +211,15 @@ impl Worker {
             .map_err(|e| Failure::Stop(format!("{}: {e}", host.label())))?;
             chain.push(Arc::new(connection));
         }
+        #[cfg(feature = "workflows")]
+        if let Some(bookmark) = self.port.bookmark.take()
+            && bookmark
+                .save_after_login(&self.port.route, &self.credentials, &self.port.prompts)
+                .await
+                .is_err()
+        {
+            self.notice("Login succeeded but the password could not be saved");
+        }
         let session = chain.last().unwrap();
         let size = *self.size.borrow_and_update();
         let mut channel = timeout(DEADLINE, async {
@@ -225,6 +268,30 @@ impl Worker {
         #[cfg(feature = "workflows")]
         if let Some(flow) = crate::workflows::current() {
             link.attach(&flow.app, &self.id, session.clone()).await;
+            if epoch == 1
+                && auraterm_services::settings::get_settings(flow.app.clone())
+                    .is_ok_and(|s| s.auto_open_sftp)
+            {
+                let id = self.id.clone();
+                auraterm_services::runtime().spawn(async move {
+                    let listing = flow
+                        .app
+                        .invoke(
+                            "ssh_list_remote_dir",
+                            serde_json::json!({"id":id,"path":"."}),
+                        )
+                        .await;
+                    if flow.stream(&id).is_ok() {
+                        match listing {
+                            Ok(listing) => flow.report(
+                                "remote-directory",
+                                serde_json::json!({"id":id,"listing":listing}),
+                            ),
+                            Err(e) => flow.report("SFTP", serde_json::json!(e)),
+                        }
+                    }
+                });
+            }
         }
         self.connected_at = Some(std::time::Instant::now());
         self.generation.store(epoch, Ordering::Release);
@@ -258,7 +325,25 @@ impl Worker {
             }
         }
     }
+    #[cfg(feature = "workflows")]
+    fn notice(&self, message: &'static str) {
+        let _ = self.port.prompts.try_send(Prompt {
+            label: self.port.route.target.label(),
+            question: Question::Notice(message),
+            reply: oneshot::channel().0,
+        });
+    }
+
     async fn run(&mut self) -> Result<(), String> {
+        #[cfg(feature = "workflows")]
+        if let Some(bookmark) = &self.port.bookmark
+            && bookmark
+                .prepare(&self.port.route, &mut self.credentials, &self.port.prompts)
+                .await
+                .is_err()
+        {
+            self.notice("Saved login unavailable · Enter credentials manually");
+        }
         let mut retries = 0;
         for epoch in 1.. {
             let result = self.attempt(epoch).await;
@@ -309,10 +394,17 @@ impl LocalTerminalPort for SshPort {
         let (stop, cancel) = oneshot::channel();
         let (out, events) = mpsc::sync_channel(32);
         let generation = Arc::new(AtomicUsize::new(0));
-        let mut credentials = self
-            .route
-            .hosts()
-            .map(|_| login::Credentials::default())
+        let mut inputs = std::mem::take(&mut *self.initial.lock().unwrap());
+        if !inputs.is_empty() && inputs.len() != self.route.hosts().count() {
+            return Err("Invalid SSH login count".into());
+        }
+        inputs.resize_with(self.route.hosts().count(), LoginInput::default);
+        let mut credentials = inputs
+            .into_iter()
+            .map(|input| login::Credentials {
+                input,
+                ..Default::default()
+            })
             .collect::<Vec<_>>();
         credentials.last_mut().unwrap().key = self.key.clone();
         let mut worker = Worker {

@@ -440,3 +440,68 @@ fn serial_lifecycle_on_virtual_uart() {
         ));
     }
 }
+
+#[test]
+fn command_bar_preferences_preserve_saved_layout_and_exclude_transient_edits() {
+    let root = std::env::temp_dir().join(unique_id());
+    let file = root.join("workspace.json");
+    let (settings, bookmarks) = sample();
+    let mut profile = Profile::import(settings, bookmarks).unwrap();
+    profile
+        .save(&file, &profile.restore().unwrap().unwrap())
+        .unwrap();
+    let saved = Profile::load(&file).unwrap();
+    profile.bookmarks.clear();
+    profile.settings["inputHistory"] = json!(["temporary"]);
+    profile.settings["workspaceState"] = Value::Null;
+    profile.settings["quickButtons"] =
+        json!([{"id":"test","label":"Interrupt","command":"^C","sendMode":"raw"}]);
+    profile.settings["inputBarHeight"] = json!(0);
+    profile.settings["showInputBar"] = json!(true);
+    profile.save_input_bar(&file).unwrap();
+    let next = Profile::load(&file).unwrap();
+    assert_eq!(
+        next.settings["workspaceState"],
+        saved.settings["workspaceState"]
+    );
+    assert_eq!(next.bookmarks, saved.bookmarks);
+    assert_eq!(
+        next.settings["quickButtons"],
+        profile.settings["quickButtons"]
+    );
+    assert_eq!(next.settings["inputBarHeight"], 0);
+    assert!(next.settings["inputHistory"].is_null());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn dialog_saves_only_its_own_settings_or_public_bookmarks() {
+    let (settings, bookmarks) = sample();
+    let mut profile = Profile::import(settings, bookmarks).unwrap();
+    let ws = profile.restore().unwrap().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    profile.save(&path, &ws).unwrap();
+    let before = Profile::load(&path).unwrap();
+    profile.settings["fontSize"] = json!(21);
+    profile.settings["nativeRenderer"] = json!("cell");
+    profile.settings["workspaceState"] = Value::Null;
+    profile.settings["apiKey"] = json!("secret-marker");
+    profile.bookmarks[0]["name"] = json!("Renamed");
+    profile.bookmarks[0]["password"] = json!("secret-marker");
+    profile.save_preferences(&path, true, false).unwrap();
+    let saved = Profile::load(&path).unwrap();
+    assert_eq!(saved.settings["fontSize"], 21);
+    assert_eq!(saved.settings["nativeRenderer"], "cell");
+    assert_eq!(
+        saved.settings["workspaceState"],
+        before.settings["workspaceState"]
+    );
+    assert_eq!(saved.bookmarks, before.bookmarks);
+    profile.settings["fontSize"] = json!(19);
+    profile.save_preferences(&path, false, true).unwrap();
+    let saved = Profile::load(&path).unwrap();
+    assert_eq!(saved.settings["fontSize"], 21);
+    assert_eq!(saved.bookmarks[0]["name"], "Renamed");
+    assert!(!fs::read_to_string(&path).unwrap().contains("secret-marker"));
+}

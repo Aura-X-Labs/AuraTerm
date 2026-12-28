@@ -25,7 +25,7 @@ def rejected(operation):
 def install(folder, release, root, step):
     package = folder / release["installer"]
     if target() == "windows-x64":
-        app = root / "install/auraterm-native.exe"
+        app = root / "install/auraterm.exe"
         args = [package, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS",
                 "/PREVIEWDRILL=1", "/DIR=" + str(app.parent), "/LOG=" + str(root / (step + ".log"))]
         if step == "rollback":
@@ -59,7 +59,7 @@ def install(folder, release, root, step):
             run("codesign", "--verify", "--strict", bundle)
         finally:
             run("hdiutil", "detach", mount)
-        app = bundle / "Contents/MacOS/auraterm-native"
+        app = bundle / "Contents/MacOS/auraterm"
     require(digest(app) == release["binarySha256"], "Installed executable mismatch")
     flag = "--p3-smoke" if step == "upgrade" else "--window-smoke"
     result = output(app, flag)

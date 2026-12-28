@@ -96,6 +96,7 @@ pub struct TerminalModel {
     term: Term<Replies>,
     parser: Processor,
     replies: Replies,
+    palette: Colors,
 }
 
 impl TerminalModel {
@@ -108,9 +109,35 @@ impl TerminalModel {
         };
         Self {
             term: Term::new(config, &Size(cols, rows), replies.clone()),
+            palette: Colors::default(),
             parser: Processor::new(),
             replies,
         }
+    }
+
+    /// Application defaults, underneath any colors explicitly set by the terminal.
+    pub fn configure(
+        &mut self,
+        history: usize,
+        ansi: [Option<u32>; 16],
+        fg: Option<u32>,
+        bg: Option<u32>,
+    ) {
+        self.term.set_options(Config {
+            scrolling_history: history.min(100_000),
+            osc52: Osc52::Disabled,
+            ..Config::default()
+        });
+        let rgb = |v: u32| Rgb {
+            r: (v >> 16) as u8,
+            g: (v >> 8) as u8,
+            b: v as u8,
+        };
+        for (i, value) in ansi.into_iter().enumerate() {
+            self.palette[i] = value.map(rgb);
+        }
+        self.palette[NamedColor::Foreground] = fg.map(rgb);
+        self.palette[NamedColor::Background] = bg.map(rgb);
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -391,8 +418,12 @@ impl TerminalModel {
                 bg: BACKGROUND,
             });
         }
+        let mut colors = *view.colors;
+        for i in (0..16).chain(256..=257) {
+            colors[i] = colors[i].or(self.palette[i]);
+        }
         for (out, cell) in frame.lines.iter_mut().flatten().zip(view.display_iter) {
-            render_into(cell.cell, view.colors, out);
+            render_into(cell.cell, &colors, out);
         }
     }
 }

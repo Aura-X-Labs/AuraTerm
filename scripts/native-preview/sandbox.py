@@ -15,9 +15,9 @@ def main():
         tmp = Path(td)
         bundle = tmp / "AuraTermSandboxProbe.app"
         contents = bundle / "Contents"
-        executable = contents / "MacOS/auraterm-native"
+        executable = contents / "MacOS/auraterm"
         executable.parent.mkdir(parents=True)
-        shutil.copy2(ROOT / "native/target/release/auraterm-native", executable)
+        shutil.copy2(ROOT / "native/target/release/auraterm", executable)
         metadata = dict(CFBundleIdentifier="com.auraterm.native.sandboxprobe",
                         CFBundleExecutable=executable.name, CFBundleVersion="1",
                         CFBundleName="AuraTermSandboxProbe", CFBundlePackageType="APPL")

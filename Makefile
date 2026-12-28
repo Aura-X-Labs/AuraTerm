@@ -4,24 +4,33 @@ all: help
 
 NATIVE := --locked --manifest-path native/Cargo.toml
 
+# Xcode can expose a stub metal executable without the Metal Toolchain.
+ifneq ($(OS),Windows_NT)
+ifeq ($(shell uname -s),Darwin)
+SHADER_FLAGS = $(shell (xcrun -sdk macosx metal --version && \
+                        xcrun -sdk macosx --find metallib) >/dev/null 2>&1 \
+                       || echo --features gpui/runtime_shaders)
+endif
+endif
+
 run:
-	cargo run $(NATIVE) --features workflows -- $(NATIVE_ARGS)
+	cargo run $(NATIVE) --features workflows $(SHADER_FLAGS) -- $(NATIVE_ARGS)
 
 build: build-native
 
 build-native:
-	cargo build $(NATIVE) --release --features workflows
+	cargo build $(NATIVE) --release --features workflows $(SHADER_FLAGS)
 
 preview-macos:
 	cargo build $(NATIVE) --release --features workflows,gpui/runtime_shaders --target-dir native/target
-	python3 scripts/native-preview/release.py local-macos native/target/release/auraterm-native native/target/preview
+	python3 scripts/native-preview/release.py local-macos native/target/release/auraterm native/target/preview
 
 test: test-native test-scripts
 	cargo test --locked --manifest-path crates/session-core/Cargo.toml
 	cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 
 test-native:
-	cargo test $(NATIVE) --workspace --all-features
+	cargo test $(NATIVE) --workspace --all-features $(SHADER_FLAGS)
 
 test-scripts:
 	python -m unittest discover -s scripts -p "test_*.py"

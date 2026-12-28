@@ -26,7 +26,7 @@ $subject = [Security.SecurityElement]::Escape($Publisher)
  <Properties><DisplayName>AuraTerm Native Preview</DisplayName><PublisherDisplayName>Aura X Labs</PublisherDisplayName><Logo>logo50.png</Logo></Properties>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
  <Resources><Resource Language="en-us"/></Resources>
- <Applications><Application Id="NativePreview" Executable="auraterm-native.exe" EntryPoint="Windows.FullTrustApplication">
+ <Applications><Application Id="NativePreview" Executable="auraterm.exe" EntryPoint="Windows.FullTrustApplication">
  <uap:VisualElements DisplayName="AuraTerm Native Preview" Description="Standalone native preview"
  BackgroundColor="transparent" Square150x150Logo="logo150.png" Square44x44Logo="logo44.png"/>
  </Application></Applications>

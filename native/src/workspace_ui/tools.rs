@@ -273,7 +273,8 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
 
 #[derive(Default)]
 pub(super) struct Tools {
-    pub group: Option<usize>,
+    pub group: usize,
+    pub visible: bool,
     pub output: String,
     pub scroll: gpui::ScrollHandle,
     pub(super) listing: Option<(String, Value)>,
@@ -356,6 +357,7 @@ impl Desktop {
                                     ))
                                 }
                             } else if name == "remote-directory" {
+                                tools.visible=true;
                                 tools.page = 0;
                                 tools.listing = Some((
                                     v["id"].as_str().unwrap_or_default().to_owned(),
@@ -365,6 +367,12 @@ impl Desktop {
                                 match Profile::import(v["settings"].clone(), v["bookmarks"].clone())
                                 {
                                     Ok(copy) => {
+                                        if matches!(d.ui.form, Some((Form::Rename(_), _))) {
+                                            d.ui.form = None;
+                                        }
+                                        if let Some(sidebar) = &mut d.ui.bookmarks {
+                                            sidebar.removing = None;
+                                        }
                                         d.ui.profile.bookmarks = copy.bookmarks;
                                         for k in ["fontSize", "uiThemeMode"] {
                                             d.ui.profile.settings[k] = copy.settings[k].clone()
@@ -390,6 +398,24 @@ impl Desktop {
                                     tools.transfers.retain(|_, id| v["transferId"] != *id);
                                 }
                                 if name == "rule-match" {
+                                    if v["bell"]==true{
+                                        #[cfg(target_os="macos")]
+                                        // Called on the AppKit main thread by the GPUI service watcher.
+                                        unsafe { objc2_app_kit::NSBeep() };
+                                        #[cfg(not(target_os="macos"))]
+                                        eprint!("\x07");
+                                    }
+                                    #[cfg(target_os="macos")]
+                                    if v["notify"]==true{
+                                        #[allow(deprecated)]
+                                        {
+                                            use objc2_foundation::{NSUserNotification,NSUserNotificationCenter,NSString};
+                                            let note=NSUserNotification::new();
+                                            note.setTitle(Some(&NSString::from_str("AuraTerm")));
+                                            note.setInformativeText(Some(&NSString::from_str(v["text"].as_str().unwrap_or_default())));
+                                            NSUserNotificationCenter::defaultUserNotificationCenter().deliverNotification(&note);
+                                        }
+                                    }
                                     d.ui.message = format!("{} · {}", v["id"], v["text"]);
                                 }
                                 let entry = if name == "ssh-transfer-progress"
@@ -402,7 +428,7 @@ impl Desktop {
                                     show(v)
                                 };
                                 tools.append(&format!("\n{name}  {entry}\n"));
-                                if tools.group.is_none() && name != "rule-match" {
+                                if !tools.visible && name != "rule-match" {
                                     d.ui.message = format!("{name} · Ctrl Shift P for details")
                                 }
                             }
@@ -446,7 +472,7 @@ impl Desktop {
         match transfer_prompt(local, folder) {
             Ok(input) => {
                 self.act(Action::Focus(i), w, cx);
-                self.ui.tools.group = Some(0);
+                self.ui.tools.group = 0;
                 self.prompt(Form::Tool(UPLOAD), input, w, cx);
             }
             Err(e) => self.ui.message = e,
@@ -498,6 +524,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let flow = current().ok_or("No service runtime")?;
+        self.ui.tools.visible = true;
         let Tool(label, cmd, _) = tool;
         let lang = Language::from_settings(&self.ui.profile.settings);
         let label = lang.tr(label);
@@ -978,7 +1005,9 @@ impl Desktop {
                     return Err("SSH is not connected".into());
                 }
                 if matches!(cmd, "share" | "temporary") {
-                    app.invoke("cloud_bridge_set_relay_policy",json!({"policy":{"enabled":true,"allowAttach":true,"requireApproval":true,"allowRemoteInput":true,"allowOpenShell":false,"allowOpenSerial":false,"allowOpenBookmark":false}})).await?;
+                    let settings=svc::settings::get_settings(app.clone())?;
+                    if cmd=="temporary" && !settings.allow_remote_send {return Err("Remote control disabled in Settings".into())}
+                    svc::cloud_bridge::cloud_bridge_set_relay_policy(app.state(),settings.live_relay)?;
                     if cmd == "temporary" {
                         flow.enable_bridge(epoch)?;
                     }
@@ -1037,12 +1066,16 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let flow = current().unwrap();
-        self.command(Cmd::Group(2), w, cx);
         cx.spawn_in(w, async move |view, cx| {
             let until=Instant::now()+Duration::from_secs(20);
             let mut step=0;
+            let mut initial_area=Bounds::default();
             loop{
                 Timer::after(Duration::from_millis(150)).await;
+                // An occluded window may not receive display-link callbacks. Lay
+                // out the new form and install its IME handler before sending keys.
+                let _ = cx.update(|w,cx| w.draw(cx).clear());
+                let mut keys: &[&str] = &[];
                 let mut input=None;
                 let stop = view.update_in(cx, |d, w, cx| {
                     if Instant::now() > until {
@@ -1057,16 +1090,45 @@ impl Desktop {
                             if !p.focused_at_draw || p.session.screen.lock().unwrap().bytes == 0 {
                                 return false;
                             }
-                            d.command(Cmd::Run(GROUPS[2].1[0]), w, cx);
-                            d.command(Cmd::Run(GROUPS[2].1[2]), w, cx);
+                            initial_area=d.ui.area;
+                            keys=&["ctrl-shift-m"];
                         }
                         1 => {
+                            if !matches!(d.ui.menu.as_ref().map(|m| m.page), Some(menu::Page::Tools)) || d.ui.area != initial_area {
+                                return false;
+                            }
+                            keys=&["down", "down", "down", "right"];
+                        }
+                        2 => {
+                            if !matches!(d.ui.menu.as_ref().map(|m| m.page), Some(menu::Page::Group(2))) || d.ui.area != initial_area {
+                                return false;
+                            }
+                            keys=&["escape"];
+                        }
+                        3 => {
+                            if !p.focused_at_draw || d.ui.menu.is_some() || d.ui.tools.visible {
+                                return false;
+                            }
+                            d.command(Cmd::Menu(menu::Page::Group(2)), w, cx);
+                        }
+                        4 => {
+                            if d.ui.menu.is_some() {
+                                keys=&["down", "enter"];
+                                return false;
+                            }
+                            if !d.ui.tools.visible || d.ui.tools.group != 2 {
+                                return false;
+                            }
+                            println!("AURATERM_MENU_SMOKE navigation=ok layout=ok focus=ok");
+                            d.command(Cmd::Run(2, GROUPS[2].1[2]), w, cx);
+                        }
+                        5 => {
                             if d.ui.form.is_none() {
                                 return false;
                             }
                             input = Some("AURA_P[3]_OK");
                         }
-                        2 => {
+                        6 => {
                             if d.ui.form.is_some() {
                                 return false;
                             }
@@ -1076,20 +1138,26 @@ impl Desktop {
                                 "echo AURA''_P3_OK"
                             });
                         }
-                        3 => {
+                        7 => {
                             if !output.contains("rule-match") {
                                 return false;
                             }
-                            d.command(Cmd::Run(GROUPS[2].1[1]), w, cx);
-                            d.command(Cmd::Group(3), w, cx);
-                            d.command(Cmd::Run(GROUPS[3].1[5]), w, cx);
+                            d.command(Cmd::Run(2, GROUPS[2].1[1]), w, cx);
+                            d.command(Cmd::Run(3, GROUPS[3].1[5]), w, cx);
                         }
-                        4 => {
+                        8 => {
                             if !output.contains(Language::from_settings(&d.ui.profile.settings).tr("Review before sending")) || !output.contains("AURA_P3_OK") {
                                 return false;
                             }
-                            d.command(Cmd::Group(5), w, cx);
-                            d.command(Cmd::Run(GROUPS[5].1[0]), w, cx);
+                            #[cfg(target_os = "macos")]
+                            {
+                                let menus = cx.get_menus().unwrap();
+                                let gpui::OwnedMenuItem::Submenu(sync) = &menus[4].items[1] else { return false };
+                                let gpui::OwnedMenuItem::Action { action, .. } = &sync.items[0] else { return false };
+                                w.dispatch_action(action.boxed_clone(), cx);
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            d.command(Cmd::Run(5, GROUPS[5].1[0]), w, cx);
                         }
                         _ => {
                             if !output.contains("autoSync") {
@@ -1122,6 +1190,13 @@ impl Desktop {
                     false
                 }).unwrap_or(true);
                 if stop{break}
+                if !keys.is_empty() {
+                    let _ = cx.update(|w, cx| {
+                        for key in keys {
+                            w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                        }
+                    });
+                }
                 if let Some(text)=input{
                     let _=cx.update(|w,cx|{
                         for c in text.chars(){w.dispatch_keystroke(gpui::Keystroke{key:c.to_string(),key_char:Some(c.to_string()),..Default::default()},cx);}

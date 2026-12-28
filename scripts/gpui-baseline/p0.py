@@ -80,13 +80,13 @@ def build():
     # Read Cargo's actual executable path, including configured target directories.
     output = subprocess.check_output(
         ["cargo", "build", "--locked", "--manifest-path", str(MANIFEST),
-         "--message-format=json-render-diagnostics", "--bin", "auraterm-native"],
+         "--message-format=json-render-diagnostics", "--bin", "auraterm"],
         cwd=ROOT, text=True, encoding="utf-8"
     )
     for line in output.splitlines():
         item = json.loads(line)
         if (item.get("reason") == "compiler-artifact" and item.get("executable")
-                and item["target"]["name"] == "auraterm-native"):
+                and item["target"]["name"] == "auraterm"):
             return Path(item["executable"])
     raise ValueError("cargo did not report the native executable")
 

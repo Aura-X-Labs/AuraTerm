@@ -32,14 +32,14 @@ python -m unittest discover -s scripts/native-preview -p 'test_*.py'
 git worktree add --detach ../AuraTerm-previous c060fee
 cargo build --manifest-path ../AuraTerm-previous/native/Cargo.toml --locked --release --features workflows
 cargo build --manifest-path native/Cargo.toml --locked --release --features workflows
-python scripts/native-preview/release.py drill --old ../AuraTerm-previous/native/target/release/auraterm-native --current native/target/release/auraterm-native --out native/target/p4/rehearsal
+python scripts/native-preview/release.py drill --old ../AuraTerm-previous/native/target/release/auraterm-native --current native/target/release/auraterm --out native/target/p4/rehearsal
 ```
 
 Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路径。若自行设置 CARGO_TARGET_DIR，确保两个版本分开存放。演练仅接收本地可信源码构建的程序，最终会运行它们。成功后得到每版安装包、`release.json`、`release.sig`，以及本次测试公钥和 `drill.json`。本次 Windows 工作树下的目录为 `native/target/p4/verified` 和 `native/target/p4/ubuntu`。Ubuntu 原件在独立 P4 目录 `native/target/p4/verified`。
 
 以上命令使用 0.1.0 作为旧版。若要验证 0.5.0 → 0.5.1 → 0.5.0，将旧版源码提交 `c060fee` 换成 `v0.5.0`，并给 `drill` 加上 `--previous-version 0.5.0`。本页原有的安装记录和文件哈希仅适用于 2026-12-26 的 0.1.0 与 0.2.0 演练。
 
-先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/native-preview/faults.py native/target/release/auraterm-native`。
+先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/native-preview/faults.py native/target/release/auraterm`。
 
 ### 正式签名路径
 

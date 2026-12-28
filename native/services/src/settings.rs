@@ -394,13 +394,14 @@ fn default_rule_cooldown() -> u64 {
     1000
 }
 fn default_log_save_path() -> String {
-    crate::distribution::default_log_dir_tilde()
+    // Empty paths resolve against this service context, including isolated profiles.
+    String::new()
 }
 fn default_log_file_name_template() -> String {
     "{session}_{timestamp}".to_string()
 }
 fn default_zmodem_download_path() -> String {
-    crate::distribution::default_download_dir_tilde()
+    String::new()
 }
 
 impl Default for Settings {
@@ -523,7 +524,7 @@ fn write_settings_at(path: &std::path::Path, settings: &Settings) -> Result<(), 
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let content = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    crate::util::write_atomic(path, &content)?;
+    crate::util::write_private_atomic(path, content.as_bytes())?;
     Ok(())
 }
 

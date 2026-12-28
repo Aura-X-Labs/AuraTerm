@@ -67,7 +67,7 @@ cargo test --locked --all-features --manifest-path native/Cargo.toml
 cargo test --locked --manifest-path crates/session-core/Cargo.toml
 cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 python -B -m unittest discover -s scripts/gpui-baseline -p "test_*.py"
-python scripts/gpui-baseline/p1.py native/target/release/auraterm-native p1-run prompt idle quad ssh scale1 scale4 stream
+python scripts/gpui-baseline/p1.py native/target/release/auraterm p1-run prompt idle quad ssh scale1 scale4 stream
 python scripts/gpui-baseline/p1_gate.py --input plans/gpui-baseline/p1/checks.json
 ```
 
