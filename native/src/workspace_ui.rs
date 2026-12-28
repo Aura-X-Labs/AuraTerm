@@ -1480,8 +1480,8 @@ impl Render for Desktop {
                 .unwrap_or_default();
             #[cfg(not(feature = "workflows"))]
             let badges = String::new();
-            let show_header =
-                self.label == "Local" && (tab.panes.len() > 1 || marked || !badges.is_empty());
+            let split = tab.panes.len() > 1;
+            let show_header = self.label == "Local" && (split || marked || !badges.is_empty());
             let color = if marked && self.ui.live {
                 0xee9248
             } else if active {
@@ -1510,6 +1510,15 @@ impl Render for Desktop {
                     }),
                 );
             if show_header {
+                if split {
+                    frame = frame.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |d, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            d.show_pane_menu(i, e.position, w, cx);
+                        }),
+                    );
+                }
                 frame = frame.child(
                     div()
                         .flex()
@@ -1523,6 +1532,9 @@ impl Render for Desktop {
                                 format!("⠿  {}{badges}", display_title(pane, lang, cx)),
                                 active,
                             )
+                            .flex_initial()
+                            .min_w_0()
+                            .truncate()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener({
@@ -1532,7 +1544,40 @@ impl Render for Desktop {
                                     }
                                 }),
                             ),
-                        ),
+                        )
+                        .when(split, |header| {
+                            header.child(div().flex_1()).child(
+                                div()
+                                    .id(("close-pane", i))
+                                    .flex_none()
+                                    .size(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(selected)))
+                                    .child(
+                                        gpui::svg().path("close").size(px(14.)).text_color(rgb(fg)),
+                                    )
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| {
+                                            titlebar::Hint(
+                                                lang.tr("Close Pane").to_owned(),
+                                                subtle,
+                                                fg,
+                                            )
+                                        })
+                                        .into()
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |d, _, w, cx| {
+                                        d.command(Cmd::Act(Action::CloseSplit(i)), w, cx)
+                                    })),
+                            )
+                        }),
                 );
             }
             #[cfg(feature = "workflows")]

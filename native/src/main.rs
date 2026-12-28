@@ -66,6 +66,9 @@ enum Action {
     Add,
     Four,
     Close,
+    CloseSplit(usize),
+    DetachPane,
+    Unsplit,
     Select(usize),
     Focus(usize),
 }
@@ -86,6 +89,9 @@ impl Desktop {
                     return;
                 }
             }
+            Action::CloseSplit(i) => self.tabs.close_split(i),
+            Action::DetachPane => self.tabs.detach_focused(),
+            Action::Unsplit => self.tabs.unsplit(),
             Action::Select(i) => self.tabs.active = i,
             Action::Focus(i) => self.tabs.tabs[self.tabs.active].focus = i,
         }
