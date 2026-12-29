@@ -38,6 +38,20 @@ impl Metrics {
         (self.0 * 1.33).round()
     }
 
+    fn fit_host(self, viewport: gpui::Size<Pixels>, host: TerminalSize) -> Self {
+        let width = f32::from(viewport.width) / f32::from(host.cols);
+        let height = (f32::from(viewport.height) / f32::from(host.rows)).floor();
+        if width >= self.width() && height >= self.height() {
+            return self;
+        }
+        // Preserve the grid's aspect ratio. Font rasterization requires
+        // positive dimensions even while a split temporarily has no bounds.
+        let scale = (width / self.width())
+            .min(height / (self.0 * 1.33))
+            .clamp(1. / self.0, 1.);
+        Self(self.0 * scale, self.width() * scale)
+    }
+
     fn grid_size(self, viewport: gpui::Size<Pixels>) -> TerminalSize {
         TerminalSize {
             cols: (viewport.width / px(self.width())).clamp(2., 4000.) as u16,
@@ -148,6 +162,7 @@ impl Delivery {
 }
 
 pub struct Pane {
+    pub device: Option<auraterm_native::transport::Device>,
     pub record: serde_json::Value,
     pub target: bool,
     pub recipients: Vec<gpui::WeakEntity<Pane>>,
@@ -163,6 +178,7 @@ pub struct Pane {
     family: gpui::SharedString,
     copy_on_select: bool,
     ctrl_copy: bool,
+    copied_ctrl_c: bool,
     ctrl_paste: bool,
     middle_paste: bool,
     option_meta: String,
@@ -186,6 +202,7 @@ pub struct Pane {
     pub painted_at: Option<std::time::Instant>,
     base_size: f32,
     metrics: Metrics,
+    display_metrics: Metrics,
     last_motion: Option<Position>,
     bounds: Bounds<Pixels>,
     caret: Bounds<Pixels>,
@@ -213,6 +230,7 @@ impl Pane {
         })
         .detach();
         Self {
+            device: None,
             record: serde_json::json!({"id":auraterm_native::profile::unique_id(),"title":"Local","session":{"protocol":"local"}}),
             target: false,
             recipients: vec![],
@@ -228,6 +246,7 @@ impl Pane {
             family: FONT.into(),
             copy_on_select: false,
             ctrl_copy: false,
+            copied_ctrl_c: false,
             ctrl_paste: false,
             middle_paste: false,
             option_meta: String::new(),
@@ -251,6 +270,7 @@ impl Pane {
             painted_at: None,
             base_size: 15.,
             metrics: Metrics(15., 9.),
+            display_metrics: Metrics(15., 9.),
             last_motion: None,
             bounds: Bounds::default(),
             caret: Bounds::default(),
@@ -366,7 +386,9 @@ impl Pane {
             return None;
         }
         self.hit = screen.model.reveal(search, hit);
-        self.selection = self.hit.map(|m| ((m.start, m.row), (m.end, m.row)));
+        self.selection = self
+            .hit
+            .map(|m| ((m.start, m.row), (m.end, m.row + m.wrapped_rows)));
         Some(self.hit.is_some())
     }
 
@@ -398,8 +420,8 @@ impl Pane {
     }
 
     fn cell(&self, p: Point<Pixels>) -> Position {
-        let col = ((p.x - self.bounds.left()) / px(self.metrics.width())) as usize;
-        let row = ((p.y - self.bounds.top()) / px(self.metrics.height())) as usize;
+        let col = ((p.x - self.bounds.left()) / px(self.display_metrics.width())) as usize;
+        let row = ((p.y - self.bounds.top()) / px(self.display_metrics.height())) as usize;
         let size = self.session.screen.lock_recover().size;
         (
             col.min(size.cols as usize - 1),
@@ -467,6 +489,15 @@ impl Pane {
     }
 
     pub fn send_command(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Delivery {
+        self.send_scoped(bytes, None, cx)
+    }
+
+    pub fn send_scoped(
+        &mut self,
+        bytes: &[u8],
+        approved: Option<&[gpui::EntityId]>,
+        cx: &mut Context<Self>,
+    ) -> Delivery {
         if self.recipients.is_empty() {
             let screen = self.session.screen.lock_recover();
             if !screen.status.is_empty() {
@@ -476,13 +507,22 @@ impl Pane {
                 };
             }
         }
-        self.route(cx, |_| bytes.to_vec())
+        self.route_to(cx, approved, |_| bytes.to_vec())
     }
 
     // Only user input fans out. Mouse reports and terminal replies stay local.
     fn route(
         &mut self,
         cx: &mut Context<Self>,
+        encode: impl Fn(&auraterm_terminal_model::TerminalModel) -> Vec<u8>,
+    ) -> Delivery {
+        self.route_to(cx, None, encode)
+    }
+
+    fn route_to(
+        &mut self,
+        cx: &mut Context<Self>,
+        approved: Option<&[gpui::EntityId]>,
         encode: impl Fn(&auraterm_terminal_model::TerminalModel) -> Vec<u8>,
     ) -> Delivery {
         let mut result = Delivery::default();
@@ -507,6 +547,9 @@ impl Pane {
         let sent = deliver(self, cx);
         result.record(self.record["title"].as_str().unwrap_or("Session"), sent);
         for recipient in &self.recipients {
+            if approved.is_some_and(|ids| !ids.contains(&recipient.entity_id())) {
+                continue;
+            }
             if let Some(p) = recipient.upgrade() {
                 let sent = p.update(cx, deliver);
                 result.record(
@@ -528,9 +571,12 @@ impl Pane {
 
     pub fn copy(&self, cx: &mut App) {
         if let Some((a, b)) = self.selection {
-            let text = self.session.screen.lock_recover().model.selection(a, b);
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.copy_range(a, b, cx);
         }
+    }
+    fn copy_range(&self, a: Position, b: Position, cx: &mut App) {
+        let text = self.session.screen.lock_recover().model.selection(a, b);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -574,6 +620,14 @@ impl Pane {
         }
         let key = &event.keystroke;
         let m = key.modifiers;
+        if key.key == "c" {
+            // A held copy key must not turn into an interrupt on repeat.
+            if self.copied_ctrl_c && event.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            self.copied_ctrl_c = false;
+        }
         let shortcut = (m.control && m.shift) || (cfg!(target_os = "macos") && m.platform);
         if m.secondary() && !m.alt && matches!(key.key.as_str(), "=" | "+" | "-" | "0") {
             let size = match key.key.as_str() {
@@ -587,14 +641,19 @@ impl Pane {
             cx.notify();
         } else if (shortcut || self.ctrl_paste && m.control && !m.alt) && key.key == "v" {
             self.paste(cx);
-        } else if (shortcut
-            || self.ctrl_copy
-                && (self.multi_click || self.selection.is_some_and(|(a, b)| a != b))
-                && self.selection.is_some()
-                && m.control)
-            && key.key == "c"
-        {
+        } else if shortcut && key.key == "c" {
             self.copy(cx);
+        } else if key.key == "c"
+            && m.control
+            && !m.alt
+            && !m.platform
+            && let Some((a, b)) =
+                take_ctrl_selection(&mut self.selection, self.ctrl_copy, self.multi_click)
+        {
+            self.copy_range(a, b, cx);
+            self.multi_click = false;
+            self.copied_ctrl_c = true;
+            cx.notify();
         } else {
             if key.key == "f3" && self.hit.is_some() {
                 return;
@@ -622,15 +681,20 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.bounds = bounds;
-        let style = (self.metrics, self.family.clone(), self.batch);
-        if grid_state.style.as_ref() != Some(&style) {
-            *grid_state = GridState {
-                style: Some(style),
-                ..Default::default()
-            };
-        }
         let grid = self.metrics.grid_size(bounds.size);
         let (status, clipboard) = self.session.with_resized_screen(grid, |state| {
+            self.display_metrics = if state.host_grid {
+                self.metrics.fit_host(bounds.size, state.size)
+            } else {
+                self.metrics
+            };
+            let style = (self.display_metrics, self.family.clone(), self.batch);
+            if grid_state.style.as_ref() != Some(&style) {
+                *grid_state = GridState {
+                    style: Some(style),
+                    ..Default::default()
+                };
+            }
             // Acknowledge under the screen lock. Later output requests a new
             // frame even if it arrives while this one is still being painted.
             self.pending.begin_draw();
@@ -659,8 +723,8 @@ impl Pane {
         );
         let origin = |col: usize, row: usize| {
             point(
-                bounds.left() + px(self.metrics.width() * col as f32),
-                bounds.top() + px(self.metrics.height() * row as f32),
+                bounds.left() + px(self.display_metrics.width() * col as f32),
+                bounds.top() + px(self.display_metrics.height() * row as f32),
             )
         };
         #[cfg(feature = "workflows")]
@@ -690,7 +754,7 @@ impl Pane {
             }
         }
         let painter = Painter {
-            metrics: self.metrics,
+            metrics: self.display_metrics,
             batch: self.batch,
             family: &self.family,
             selection_bg: self.selection_bg,
@@ -699,7 +763,10 @@ impl Pane {
         let cursor = snap.cursor.unwrap_or_default();
         self.caret = Bounds::new(
             origin(cursor.0, cursor.1),
-            size(px(self.metrics.width()), px(self.metrics.height())),
+            size(
+                px(self.display_metrics.width()),
+                px(self.display_metrics.height()),
+            ),
         );
         let cursor_visible = snap.cursor.is_some();
         self.focused_at_draw = self.focus.is_focused(window);
@@ -783,12 +850,27 @@ impl Pane {
             painter.paint_text(
                 text,
                 (0xffdfb0, Some(0x482e1f)),
-                point(bounds.left(), bounds.bottom() - px(self.metrics.height())),
+                point(
+                    bounds.left(),
+                    bounds.bottom() - px(self.display_metrics.height()),
+                ),
                 false,
                 window,
                 cx,
             );
         }
+    }
+}
+
+fn take_ctrl_selection(
+    selection: &mut Option<(Position, Position)>,
+    enabled: bool,
+    multi_click: bool,
+) -> Option<(Position, Position)> {
+    if enabled && (multi_click || selection.is_some_and(|(a, b)| a != b)) {
+        selection.take()
+    } else {
+        None
     }
 }
 
@@ -888,6 +970,10 @@ impl Render for Pane {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                if e.keystroke.key == "c" && std::mem::take(&mut this.copied_ctrl_c) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.marked.is_empty() && this.send_key(&e.keystroke, Phase::Release, cx) {
                     cx.stop_propagation();
                 }
@@ -969,8 +1055,8 @@ impl Render for Pane {
                 }
             }))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
-                this.scroll +=
-                    e.delta.pixel_delta(px(this.metrics.height())).y / px(this.metrics.height());
+                this.scroll += e.delta.pixel_delta(px(this.display_metrics.height())).y
+                    / px(this.display_metrics.height());
                 let lines = this.scroll.trunc() as i32;
                 if lines != 0 {
                     this.interaction = this.interaction.wrapping_add(1);
@@ -1501,6 +1587,22 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_c_copies_only_once_and_the_next_press_can_interrupt() {
+        let mut selection = Some(((0, 0), (3, 0)));
+        assert!(take_ctrl_selection(&mut selection, false, false).is_none());
+        assert!(take_ctrl_selection(&mut selection, true, false).is_some());
+        assert!(take_ctrl_selection(&mut selection, true, false).is_none());
+        assert_eq!(
+            encode_key(&Keystroke::parse("ctrl-c").unwrap(), false),
+            Some(vec![3])
+        );
+        let mut single = Some(((1, 0), (1, 0)));
+        assert!(take_ctrl_selection(&mut single, true, false).is_none());
+        assert!(take_ctrl_selection(&mut single, true, true).is_some());
+        assert!(single.is_none());
+    }
+
+    #[test]
     fn broadcast_reports_every_rejection_even_if_the_sender_succeeded() {
         let mut receipt = Delivery::default();
         receipt.record("local", Ok(()));
@@ -1567,6 +1669,23 @@ mod tests {
         assert!(cache.entries.contains_key(&key(0)));
         assert!(!cache.entries.contains_key(&key(1)));
         assert!(cache.order.len() <= 512);
+    }
+
+    #[test]
+    fn guest_grid_fits_without_changing_wrap_or_zoom_preferences() {
+        let preferred = Metrics(15., 9.);
+        let host = TerminalSize {
+            cols: 120,
+            rows: 40,
+        };
+        for (w, h) in [(620., 400.), (1000., 600.), (600., 1000.)] {
+            let fitted = preferred.fit_host(size(px(w), px(h)), host);
+            assert!(fitted.width() * 120. <= w + 0.01);
+            assert!(fitted.height() * 40. <= h + 0.01);
+            assert!(fitted.0 > 0. && fitted.0 < preferred.0);
+        }
+        assert!(preferred.fit_host(size(px(1080.), px(800.)), host) == preferred);
+        assert!(preferred.fit_host(size(px(0.), px(0.)), host).height() > 0.);
     }
 
     #[test]

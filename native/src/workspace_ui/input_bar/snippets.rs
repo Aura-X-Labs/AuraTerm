@@ -118,15 +118,21 @@ impl Button {
         let mut start = 0;
         for cap in VARIABLE.captures_iter(&self.command) {
             let span = cap.get(0).unwrap();
-            text.push_str(&self.command[start..span.start()]);
+            // Escape syntax belongs to the template, not to literal input.
+            // Decode segments independently so a trailing '\' cannot consume
+            // the first character of the next value.
+            text.push_str(&decode(&self.command[start..span.start()]));
             text.push_str(values.get(&cap[1]).ok_or("Missing variable")?);
             if text.len() > 65536 {
                 return Err("Command too long");
             }
             start = span.end();
         }
-        text.push_str(&self.command[start..]);
-        Ok(decode(&text))
+        text.push_str(&decode(&self.command[start..]));
+        if text.len() > 65536 {
+            return Err("Command too long");
+        }
+        Ok(text)
     }
 }
 
@@ -203,6 +209,54 @@ mod tests {
             "echo hi hi ok"
         );
     }
+    #[test]
+    fn template_escapes_do_not_transform_variables_or_span_their_boundaries() {
+        let button = Button {
+            command: r"echo {{path}}\t{{path}}\n^{{key}}\{{code}}\r".into(),
+            ..Button::default()
+        };
+        let path = r"C:\new\test\中文 目录\^C\x41";
+        let expanded = button
+            .expand(&HashMap::from([
+                ("path".into(), path.into()),
+                ("key".into(), "C".into()),
+                ("code".into(), "n".into()),
+            ]))
+            .unwrap();
+        assert_eq!(expanded, format!("echo {path}\t{path}\n^C\\n\r"));
+        assert_eq!(
+            payload(&expanded, false).unwrap(),
+            format!("echo {path}\t{path}\r^C\\n\r")
+        );
+        assert_eq!(payload(&expanded, true).unwrap(), expanded);
+        let multiline = "  设备\r\n\t^C\\r  ";
+        let button = Button {
+            command: "{{value}}".into(),
+            ..Button::default()
+        };
+        let expanded = button
+            .expand(&HashMap::from([("value".into(), multiline.into())]))
+            .unwrap();
+        assert_eq!(
+            payload(&expanded, true).unwrap().as_bytes(),
+            multiline.as_bytes()
+        );
+    }
+
+    #[test]
+    fn expansion_limit_also_applies_to_the_last_template_segment() {
+        let button = Button {
+            command: format!("{{{{x}}}}{}", "a".repeat(65536)),
+            ..Button::default()
+        };
+        assert_eq!(
+            button
+                .expand(&HashMap::from([("x".into(), "b".into())]))
+                .unwrap_err(),
+            "Command too long"
+        );
+    }
+
     #[test]
     fn raw_and_multiline_match_terminal_input() {
         assert_eq!(payload("a\nb\r\n", false).unwrap(), "a\rb\r");

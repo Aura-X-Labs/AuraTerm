@@ -1,11 +1,13 @@
 //! Typed fields for compound commands. Only the final adapter serializes the
 //! existing tool grammar. Paths and pasted values cannot inject confirmations.
+mod remote_write;
 use super::*;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Text,
+    Document,
     Secret,
     File,
     Directory,
@@ -44,7 +46,7 @@ fn schema(cmd: &str) -> &'static [Spec] {
         "write" => &[
             ("Remote path", Text),
             ("Type REPLACE to confirm", Text),
-            ("New text", Text),
+            ("New text", Document),
         ],
         "remove" => &[
             ("Remote path", Text),
@@ -100,7 +102,6 @@ fn serialize(cmd: &str, values: &[&str]) -> Result<Zeroizing<String>, &'static s
                 "login"
                     | "enable"
                     | "signup"
-                    | "write"
                     | "ask"
                     | "ask-context"
                     | "send"
@@ -125,6 +126,8 @@ fn serialize(cmd: &str, values: &[&str]) -> Result<Zeroizing<String>, &'static s
 pub(in crate::workspace_ui) struct Editor {
     tool: Tool,
     owner: String,
+    write: remote_write::WriteForm,
+    pub(super) approval: Option<assist::Approval>,
     fields: Vec<Entity<Field>>,
     error: String,
     scroll: gpui::ScrollHandle,
@@ -153,9 +156,11 @@ impl Desktop {
             return Err("Connect an SSH session first".into());
         }
         self.ui.tools.group = group;
-        if t.1 == "apply" {
+        if matches!(t.1, "apply" | "keep-local") {
             let flow = current().ok_or("No service runtime")?;
-            let summary = flow.staging()?.preview(&self.ui.profile)?;
+            let lang = Language::from_settings(&self.ui.profile.settings);
+            let (summary, token) = flow.staging()?.review(&self.ui.profile, |s| lang.tr(s))?;
+            self.ui.tools.reviewed_copy = Some(token);
             self.ui.tools.visible = true;
             self.ui.tools.append(&format!("\n{summary}\n"));
         }
@@ -170,7 +175,7 @@ impl Desktop {
         }
         Ok(())
     }
-    pub(super) fn edit_tool(
+    pub(in crate::workspace_ui) fn edit_tool(
         &mut self,
         tool: Tool,
         initial: &[&str],
@@ -196,7 +201,13 @@ impl Desktop {
                     _ => "",
                 };
                 cx.new(|cx| {
-                    let mut f = Field::new(initial.get(i).copied().unwrap_or(default).into(), cx);
+                    let value = initial.get(i).copied().unwrap_or(default).into();
+                    let mut f = if *kind == Document {
+                        Field::multiline(value, cx)
+                    } else {
+                        Field::new(value, cx)
+                    };
+                    f.literal = tool.1 == "write";
                     f.secret = *kind == Secret;
                     f.placeholder = Some(lang.tr(label).into());
                     f
@@ -211,6 +222,12 @@ impl Desktop {
         self.ui.tools.editor = Some(Editor {
             tool,
             owner,
+            approval: None,
+            write: if tool.1 == "write" {
+                remote_write::WriteForm::new(&fields, cx)
+            } else {
+                Default::default()
+            },
             fields,
             error: String::new(),
             scroll: Default::default(),
@@ -218,6 +235,21 @@ impl Desktop {
         cx.notify();
     }
     fn submit_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self
+            .ui
+            .tools
+            .editor
+            .as_mut()
+            .filter(|e| e.tool.1 == "write")
+        {
+            if editor.owner != self.tabs.focused().read(cx).session.id {
+                editor.error = "Session changed".into();
+            } else if let Err(error) = editor.submit_write(w, cx) {
+                editor.error = error;
+            }
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.ui.tools.editor.take() else {
             return;
         };
@@ -225,6 +257,9 @@ impl Desktop {
         let result = (|| {
             if editor.owner != self.tabs.focused().read(cx).session.id {
                 return Err("Session changed".to_string());
+            }
+            if let Some(approval) = &editor.approval {
+                approval.validate(&editor.owner, &editor.fields[0].read(cx).text)?;
             }
             let input = serialize(
                 tool.1,
@@ -279,6 +314,9 @@ impl Desktop {
         let Some(editor) = &self.ui.tools.editor else {
             return false;
         };
+        if editor.write.saving && e.keystroke.key == "escape" {
+            return true;
+        }
         let Some(index) = editor
             .fields
             .iter()
@@ -326,6 +364,12 @@ impl Desktop {
                 editor.fields[next].read(cx).focus.focus(w);
                 editor.scroll.scroll_to_item(next);
             }
+            "enter"
+                if schema(editor.tool.1)[index].1 == Document
+                    && !(e.keystroke.modifiers.control || e.keystroke.modifiers.platform) =>
+            {
+                return false;
+            }
             "enter" if !e.is_held => self.submit_editor(w, cx),
             _ => return e.keystroke.modifiers.control || e.keystroke.modifiers.platform,
         }
@@ -355,6 +399,14 @@ impl Desktop {
             .max_h((w.viewport_size().height - titlebar::inset(w) - px(210.)).max(px(72.)))
             .overflow_y_scroll()
             .track_scroll(&e.scroll);
+        if let Some(approval) = &e.approval {
+            body = body.child(
+                div()
+                    .pb_2()
+                    .text_color(rgb(accent))
+                    .child(approval.identity()),
+            );
+        }
         for (i, (label, kind)) in schema(e.tool.1).iter().enumerate() {
             let f = e.fields[i].clone();
             let focused = f.read(cx).focus.is_focused(w);
@@ -409,6 +461,7 @@ impl Desktop {
                     div()
                         .min_w_0()
                         .flex_1()
+                        .when(*kind == Document, |s| s.h(px(170.)))
                         .px_2()
                         .py_2()
                         .bg(rgb(input))
@@ -446,7 +499,12 @@ impl Desktop {
                     .child(value),
             );
         }
+        if let Some(summary) = e.summary(lang, cx) {
+            body = body.child(div().text_xs().pb_2().child(summary));
+        }
+        let error = e.input_error(cx).unwrap_or(&e.error);
         let hint = match e.tool.1 {
+            "write" => "Leave text empty to load. Enter inserts a line. Review before saving.",
             "put" => "Overwrite may replace a remote file. Resume requires SFTP.",
             "get" => "Resume requires SFTP",
             "ask" | "ask-context" => e.tool.2,
@@ -489,30 +547,32 @@ impl Desktop {
             .when(!hint.is_empty(), |r| {
                 r.child(div().text_xs().text_color(rgb(muted)).child(lang.tr(hint)))
             })
-            .when(!e.error.is_empty(), |r| {
+            .when(!error.is_empty(), |r| {
                 r.child(
                     div()
                         .text_xs()
                         .text_color(rgb(0xe17954))
-                        .child(lang.tr(&e.error).to_owned()),
+                        .child(lang.tr(error).to_owned()),
                 )
             })
             .child(
                 row()
                     .mt_3()
                     .justify_end()
-                    .child(
-                        div()
-                            .id("cancel-editor")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .child(lang.tr("Cancel"))
-                            .on_click(cx.listener(|d, _, w, cx| {
-                                d.reset_input(w, cx);
-                                cx.notify()
-                            })),
-                    )
+                    .when(!e.write.saving, |r| {
+                        r.child(
+                            div()
+                                .id("cancel-editor")
+                                .cursor_pointer()
+                                .px_3()
+                                .py_2()
+                                .child(lang.tr("Cancel"))
+                                .on_click(cx.listener(|d, _, w, cx| {
+                                    d.reset_input(w, cx);
+                                    cx.notify()
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id("submit-editor")
@@ -522,7 +582,7 @@ impl Desktop {
                             .rounded_md()
                             .bg(rgb(tint))
                             .text_color(rgb(accent))
-                            .child(lang.tr("Confirm"))
+                            .child(lang.tr(e.submit_label(cx)))
                             .on_click(cx.listener(|d, _, w, cx| d.submit_editor(w, cx))),
                     ),
             );

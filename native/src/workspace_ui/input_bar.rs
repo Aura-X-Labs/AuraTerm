@@ -1,9 +1,11 @@
 //! Command drafts never go through the single-line connection or login prompt.
 mod editor;
+mod review;
 mod snippets;
 use super::*;
 use editor::Dialog;
 use gpui::{ScrollHandle, svg};
+use review::Plan;
 use snippets::{Button, History, payload};
 
 const TOOL_GAP: f32 = 3.;
@@ -222,7 +224,11 @@ impl InputBar {
             .flatten()
             .filter_map(|v| serde_json::from_value(v.clone()).ok())
             .collect();
-        self.field = Some(cx.new(|cx| Field::multiline(String::new(), cx)));
+        self.field = Some(cx.new(|cx| {
+            let mut f = Field::multiline(String::new(), cx);
+            f.literal = true;
+            f
+        }));
     }
 }
 
@@ -231,7 +237,8 @@ impl Desktop {
         self.ui.input.init(&self.ui.profile.settings, cx);
     }
     pub(super) fn persist_bar(&mut self) {
-        if let Some(path) = &self.ui.path
+        if !self.ui.imported
+            && let Some(path) = &self.ui.path
             && let Err(e) = self.ui.profile.save_input_bar(path)
         {
             self.ui.message = e;
@@ -278,21 +285,56 @@ impl Desktop {
     }
     fn send_input(
         &mut self,
-        text: &str,
-        raw: bool,
+        text: String,
+        button: Option<Button>,
+        preview: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(data) = payload(text, raw) else {
-            return false;
+    ) {
+        let raw = button.as_ref().is_some_and(Button::raw);
+        let Some(data) = payload(&text, raw) else {
+            return;
         };
-        if self.ui.form.is_some() || self.ui.ssh_dialog_open() || self.ui.picker.is_some() {
-            return false;
+        let targets = match self.command_targets(button.as_ref(), cx) {
+            Ok(targets) => targets,
+            Err(e) => {
+                self.ui.message = e.into();
+                cx.notify();
+                return;
+            }
+        };
+        let plan = Plan {
+            text,
+            data,
+            button,
+            targets,
+        };
+        if preview || plan.needs_review() {
+            self.ui.input.dialog = Some(Dialog::review(plan, w, cx));
+            cx.notify();
+            return;
         }
-        let delivery = self
-            .tabs
-            .focused()
-            .update(cx, |pane, cx| pane.send_command(data.as_bytes(), cx));
+        self.deliver_command(&plan, w, cx);
+    }
+
+    fn deliver_command(&mut self, plan: &Plan, w: &mut Window, cx: &mut Context<Self>) {
+        let Ok(targets) = self.command_targets(plan.button.as_ref(), cx) else {
+            self.ui.message = review::CHANGED.into();
+            cx.notify();
+            return;
+        };
+        let Some(ids) = plan.authorize(&targets) else {
+            self.ui.message = review::CHANGED.into();
+            cx.notify();
+            return;
+        };
+        let delivery = self.tabs.focused().update(cx, |pane, cx| {
+            if plan.targets.len() == 1 {
+                pane.send_command(plan.data.as_bytes(), cx)
+            } else {
+                pane.send_scoped(plan.data.as_bytes(), Some(&ids), cx)
+            }
+        });
         let lang = Language::from_settings(&self.ui.profile.settings);
         if self.ui.live {
             self.ui.message = delivery.summary(lang);
@@ -303,10 +345,16 @@ impl Desktop {
         }
         if !delivery.failures.is_empty() {
             cx.notify();
-            return false;
+            return;
         }
-        if !raw {
-            self.ui.input.history.push(text)
+        if !plan.button.as_ref().is_some_and(Button::raw) {
+            self.ui.input.history.push(&plan.text)
+        }
+        if plan.button.is_none()
+            && let Some(field) = &self.ui.input.field
+            && field.read(cx).text == plan.text
+        {
+            field.update(cx, |f, cx| f.replace(String::new(), cx));
         }
         if InputBar::height(&self.ui.profile.settings) > 0.
             && self.ui.profile.settings["showInputBar"] != false
@@ -316,7 +364,6 @@ impl Desktop {
             self.tabs.focused().read(cx).focus.focus(w);
         }
         cx.notify();
-        true
     }
 
     fn submit_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -326,15 +373,18 @@ impl Desktop {
         if field.read(cx).composing() {
             return;
         }
+        if let Some(error) = field.read(cx).input_error {
+            self.ui.message = error.into();
+            cx.notify();
+            return;
+        }
         let text = field.read(cx).text.clone();
         #[cfg(feature = "workflows")]
         if self.ui.input.ai {
             self.generate_command(text, cx);
             return;
         }
-        if self.send_input(&text, false, w, cx) {
-            field.update(cx, |f, cx| f.replace(String::new(), cx));
-        }
+        self.send_input(text, None, false, w, cx);
     }
 
     pub(super) fn input_key(

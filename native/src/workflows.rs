@@ -55,25 +55,37 @@ struct Router {
     guests: Mutex<HashMap<String, mpsc::SyncSender<TerminalEvent>>>,
 }
 impl Router {
+    fn guest_event(&self, id: &str, event: TerminalEvent) {
+        let mut guests = self.guests.lock_recover();
+        // A lagging guest cannot skip grid or data events and stay in sync.
+        // Closing the queue lets the broker retire it without blocking Tokio.
+        if guests.get(id).is_some_and(|tx| tx.try_send(event).is_err()) {
+            guests.remove(id);
+        }
+    }
     fn notify(&self, name: &str, value: Value) {
-        if name.starts_with("pty-output:") || name.starts_with("pty-exit:") {
-            if let Some(id) = value["id"].as_str() {
-                let sender = self.guests.lock_recover().get(id).cloned();
-                if let Some(tx) = sender {
-                    let event = if let Some(text) = value["data"].as_str() {
-                        TerminalEvent::Output(text.as_bytes().to_owned().into())
-                    } else {
-                        TerminalEvent::Exit(
-                            value["message"].as_str().unwrap_or("Ended").to_string(),
-                        )
-                    };
-                    // Do not block the relay runtime on a hidden or closed tab.
-                    if tx.try_send(event).is_err() {
-                        self.guests.lock_recover().remove(id);
-                    }
-                }
+        if let Some(id) = name
+            .strip_prefix("pty-output:")
+            .or_else(|| name.strip_prefix("pty-exit:"))
+        {
+            if value["id"] == id {
+                let event = if let Some(text) = value["data"].as_str() {
+                    TerminalEvent::Output(text.as_bytes().to_owned().into())
+                } else {
+                    TerminalEvent::Exit(value["message"].as_str().unwrap_or("Ended").to_string())
+                };
+                self.guest_event(id, event);
             }
             return;
+        }
+        if let Some(id) = name
+            .strip_prefix("assist-client-state:")
+            .or_else(|| name.strip_prefix("relay-client-state:"))
+            && value["id"] == id
+            && value["state"] == "active"
+            && let Some((cols, rows)) = services::remote_tab::shared_grid(&value)
+        {
+            self.guest_event(id, TerminalEvent::HostGrid(TerminalSize { cols, rows }));
         }
         self.notices.lock_recover().push(name, value);
         self.notice_ready.notify_one();
@@ -151,6 +163,7 @@ impl Workflows {
             router: Arc::downgrade(&self.router),
             app: self.app.clone(),
             protocol: Mutex::new(None),
+            grid: OnceLock::new(),
             control: Mutex::new(None),
             armed: AtomicBool::new(false),
             retired: AtomicBool::new(false),
@@ -345,6 +358,7 @@ pub struct Stream {
     router: Weak<Router>,
     app: ServiceContext,
     protocol: Mutex<Option<SessionProtocol>>,
+    grid: OnceLock<tokio::sync::watch::Sender<TerminalSize>>,
     control: Mutex<Option<Instant>>,
     output: Mutex<Output>,
     armed: AtomicBool,
@@ -362,17 +376,27 @@ impl Stream {
         if self.protocol.lock_recover().is_none() {
             return;
         }
-        let app = self.app.clone();
-        let id = self.id.clone();
-        services::runtime().spawn(async move {
-            let _ = services::cloud_bridge::cloud_bridge_report_size(
-                app.state(),
-                id,
-                size.cols,
-                size.rows,
-            )
-            .await;
+        // Keep a single ordered sender per host. A burst of local split
+        // drags may skip intermediate frames, never the latest dimensions.
+        let sender = self.grid.get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::watch::channel(size);
+            let app = self.app.clone();
+            let id = self.id.clone();
+            services::runtime().spawn(async move {
+                while rx.changed().await.is_ok() {
+                    let next = *rx.borrow_and_update();
+                    let _ = services::cloud_bridge::cloud_bridge_report_size(
+                        app.state(),
+                        id.clone(),
+                        next.cols,
+                        next.rows,
+                    )
+                    .await;
+                }
+            });
+            tx
         });
+        sender.send_replace(size);
     }
     pub fn grant(&self, seconds: Option<u64>) {
         *self.control.lock_recover() =
@@ -687,4 +711,44 @@ async fn notices_wake_without_losing_results_sent_before_wait() {
             .await
             .is_none()
     );
+}
+
+#[test]
+fn guest_grid_precedes_output_for_assist_and_relay_and_rejects_invalid_dimensions() {
+    let router = Router::default();
+    let (tx, rx) = mpsc::sync_channel(8);
+    router.guests.lock_recover().insert("tab".into(), tx);
+    for (cols, rows) in [(0, 24), (65538, 20), (80, 65537), (4000, 4000)] {
+        router.notify(
+            "assist-client-state:tab",
+            json!({"id":"tab","state":"active","cols":cols,"rows":rows}),
+        );
+    }
+    router.notify(
+        "assist-client-state:other",
+        json!({"id":"tab","state":"active","cols":11,"rows":11}),
+    );
+    router.notify(
+        "assist-client-state:tab",
+        json!({"id":"tab","state":"pending_approval","cols":80,"rows":24}),
+    );
+    assert!(rx.try_recv().is_err());
+    for source in ["assist", "relay"] {
+        router.notify(
+            &format!("{source}-client-state:tab"),
+            json!({"id":"tab","state":"active","cols":120,"rows":40}),
+        );
+        router.notify("pty-output:tab", json!({"id":"tab","data":"X"}));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            TerminalEvent::HostGrid(TerminalSize {
+                cols: 120,
+                rows: 40
+            })
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            TerminalEvent::Output(Bytes::from_static(b"X"))
+        );
+    }
 }

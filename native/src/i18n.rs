@@ -68,6 +68,33 @@ impl Language {
         }
         match text {
             "Terminal" => "终端",
+            "Event expired" => "记录已被淘汰，请重新定位",
+            "No profile" => "未指定工作区文件",
+            "No reusable sessions" => "没有可复用的会话",
+            "Layout changed · Refresh" => "布局已变更，请刷新列表",
+            "Workspace name must be 1–96 bytes" => "工作区名称长度应为 1 到 96 字节",
+            "Session still running" => "会话仍在运行",
+            "Select the reconnected SSH pane first" => "请先选中已重连的 SSH 窗格",
+            "Device not ready" => "设备尚未就绪",
+            "Preview expired" => "预览已过期",
+            "Named workspaces" => "命名工作区",
+            "Recovery checklist" => "恢复清单",
+            "Migration summary" => "迁移摘要",
+            "Serial controls & HEX" => "串口控制与 HEX",
+            "Pane events" => "跨屏事件",
+            "Workspace name" => "工作区名称",
+            "Workspace already exists" => "工作区名称已存在",
+            "HEX bytes · 00 0D 0A FF · Enter to preview" => {
+                "十六进制字节 · 00 0D 0A FF · 回车预览"
+            }
+            "Baud data stop parity flow · 115200 8 1 none none" => {
+                "波特率 数据位 停止位 校验 流控 · 115200 8 1 none none"
+            }
+            "Filter received text across panes" => "跨屏筛选已接收文本",
+            "Line control queued" => "控制请求已排队",
+            "Device changed or offline · Review again" => "设备已变更或已离线，请重新确认",
+            "Use pairs of hex digits" => "请输入成对的十六进制数字",
+            "HEX preview limited to 1024 bytes" => "HEX 预览上限为 1024 字节",
             "Keyboard" => "键盘",
             "Theme" => "主题",
             "Automation" => "自动化",
@@ -117,14 +144,38 @@ impl Language {
             }
             "inputs queued" => "个目标已接受输入",
             "Broadcast paused · Check targets" => "广播已暂停，请重新核对目标",
-            "Apply the pending copy before staging another operation" => {
-                "请先应用待处理副本，再进行下一次同步、导入或分享"
+            "Apply the pending copy or keep local before staging another operation" => {
+                "请先应用待处理副本或保留本地，再进行下一次同步、导入或分享"
             }
             "Workspace changed since staging · Review before typing APPLY REPLACE" => {
                 "暂存后工作区已修改。请先核对，确认覆盖时输入 APPLY REPLACE"
             }
             "No pending copy" => "没有待应用的副本",
-            "Review the staged result, then Apply copy" => "请检查暂存结果，然后选择「应用副本」",
+            "Review the changes, then Apply copy or Keep local" => {
+                "请核对差异，选择「应用副本」或「保留本地」"
+            }
+            "Workspace changed on disk · Reopen before saving" => {
+                "磁盘上的工作区已更改，请重新打开后再保存"
+            }
+            "Workspace is being saved · Try again" => "工作区正在保存，请稍后重试",
+            "Keep local" => "保留本地",
+            "Review changes" => "核对差异",
+            "Type KEEP LOCAL to archive the copy and reset the merge base. Cloud changes stay in effect." => {
+                "输入 KEEP LOCAL 归档副本并重置合并基线，云端已有变更不会撤销。"
+            }
+            "Local workspace kept · Copy archived as last-skipped-copy.json · Next merge pulls the cloud copy again" => {
+                "已保留本地工作区，副本已归档为 last-skipped-copy.json。下次合并将重新拉取云端副本。"
+            }
+            "Sync copy changed · Review again" => "同步副本已变化，请重新核对",
+            "Host address" => "主机地址",
+            "Protocol" => "协议",
+            "Jump hosts" => "跳板机",
+            "Bookmark order" => "书签顺序",
+            "Other metadata" => "其他信息",
+            "Verify SSH fingerprints" => "需确认 SSH 指纹",
+            "Verify SSH fingerprints again" => "需重新确认 SSH 指纹",
+            "No changes" => "没有变化",
+            "Partial preview" => "仅显示部分差异，总条数",
             "Copy applied and saved" => "副本已应用并保存",
             "Bookmarks changed on disk · Reopen the workspace" => {
                 "磁盘上的书签已更改，请重新打开工作区"
@@ -321,6 +372,14 @@ impl Language {
             "Cloud" => "云端",
             "Toggle input bar" => "显示或隐藏输入栏",
             "Quick commands" => "快捷命令",
+            "recipients" => "个接收目标",
+            "Send to" => "发送到",
+            "Excluded by command scope" => "快捷命令范围外，已排除",
+            "UTF-8 bytes" => "字节（UTF-8）",
+            "Control characters are escaped · Ctrl/Cmd + Enter to send" => {
+                "控制字符以转义形式显示 · Ctrl/Cmd + Enter 发送"
+            }
+            "Targets changed or unavailable · Review again" => "目标已变化或不可用，请重新核对",
             "Larger text" => "增大字号",
             "Smaller text" => "减小字号",
             "Switch theme" => "切换主题",
@@ -378,6 +437,25 @@ impl Language {
             "Bookmark sharing and subscriptions" => "书签分享与订阅",
             "Sync bookmarks and settings" => "书签与设置同步",
             "Remote assistance" => "远程协助",
+            "Assistance actions" => "协助操作",
+            "Guest waiting · open Remote assistance" => "访客正在等候，请打开远程协助",
+            "Guest changed · review the request again" => "访客或申请已变更，请重新核对",
+            "Invite one viewer · approval required" => "邀请一位访客，需经批准才能查看",
+            "Copied" => "已复制",
+            "Invitation" => "邀请有效期",
+            "Invitation closed" => "邀请已关闭",
+            "Invitation locked" => "邀请已锁定",
+            "Copy code" => "复制邀请码",
+            "Copy link" => "复制链接",
+            "No guests" => "暂无访客",
+            "Verify each guest fingerprint before approval" => "批准前请逐一核对访客指纹",
+            "Waiting for approval" => "等待批准",
+            "Control requested" => "已请求控制",
+            "Control expired" => "控制已到期",
+            "Deny control" => "拒绝控制",
+            "Control" => "控制中",
+            "Viewer" => "只读访客",
+            "Guest" => "访客",
             "Device relay" => "设备中继",
             "Signed in" => "已登录",
             "Signed out" => "未登录",
@@ -411,6 +489,33 @@ impl Language {
             "Parent directory" => "上级目录",
             "Folder name" => "文件夹名称",
             "Remote path" => "远程路径",
+            "Over 64 KiB. Edit locally and upload under another name." => {
+                "超过 64 KiB，请在本地编辑后换名上传。"
+            }
+            "Input exceeds 4096 bytes" => "输入超过 4096 字节",
+            "Unsupported control character. Input was rejected." => {
+                "含不支持的控制字符，已拒绝此次输入。"
+            }
+            "First change" => "首处差异",
+            "Please wait…" => "请稍候…",
+            "Load file" => "读取文件",
+            "Remote file saved" => "已保存远程文件",
+            "Leave text empty to load. Enter inserts a line. Review before saving." => {
+                "内容留空可读取原文件。回车换行，保存前请核对差异。"
+            }
+            "Enter new content to review changes" => "请输入新内容以查看差异",
+            "Review requires a regular file. Use its real path." => {
+                "仅可直接编辑普通文件，请使用实际路径。"
+            }
+            "Remote file changed. Review again or choose another path." => {
+                "远程文件已变动，请重新核对或另选路径。"
+            }
+            "Cannot safely replace this file. Save under another name." => {
+                "无法安全替换该文件，请另存为其他文件名。"
+            }
+            "Saved the reviewed version. New edits remain unsaved." => {
+                "已保存核对过的版本，之后的改动尚未保存。"
+            }
             "New text" => "新内容",
             "Entry type" => "类型",
             "Reply" => "回复内容",
@@ -494,6 +599,9 @@ impl Language {
             "Settings" => "设置",
             "Save" => "保存",
             "Edit" => "编辑",
+            "Preview" => "预览",
+            "Edit before sending" => "发送前编辑",
+            "Expanded command · escape sequences are literal" => "展开后的命令 · 不再解析转义符",
             "Remove" => "移除",
             "Light" => "浅色",
             "Dark" => "深色",

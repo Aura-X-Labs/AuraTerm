@@ -505,3 +505,75 @@ fn dialog_saves_only_its_own_settings_or_public_bookmarks() {
     assert_eq!(saved.bookmarks[0]["name"], "Renamed");
     assert!(!fs::read_to_string(&path).unwrap().contains("secret-marker"));
 }
+
+#[test]
+fn device_controls_and_binary_send_use_the_same_negotiated_session() {
+    use auraterm_native::{
+        rfc2217::{ComPortState, SET_BAUDRATE, subnegotiation},
+        transport::{Control, Device, parse_hex},
+    };
+    use std::time::Instant;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::parse(&format!(
+        "rfc2217 127.0.0.1 {} 9600",
+        listener.local_addr().unwrap().port()
+    ))
+    .unwrap();
+    let (port, dev) = Device::port(endpoint);
+    let mut handle = port.open(&request()).unwrap();
+    let events = handle.take_events().unwrap();
+    let mut peer = listener.accept().unwrap().0;
+    peer.set_read_timeout(Some(LIMIT)).unwrap();
+    peer.write_all(b"\xff\xfb\x00\xff\xfd\x00\xff\xfd\x2c")
+        .unwrap();
+    assert_eq!(
+        events.recv_timeout(LIMIT).unwrap(),
+        TerminalEvent::Reconnected
+    );
+    let deadline = Instant::now() + LIMIT;
+    while dev.status().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut p = dev.status().unwrap().requested;
+    p.baud_rate = 115200;
+    for op in [
+        Control::Params(p),
+        Control::Dtr(false),
+        Control::Rts(false),
+        Control::Break,
+    ] {
+        dev.control(op).unwrap();
+    }
+    let frame = parse_hex("00 80 FF 0D 0A").unwrap();
+    handle.write(&frame).unwrap();
+    let mut wire = vec![];
+    let mut buf = [0; 512];
+    while !wire.ends_with(b"\x00\x80\xff\xff\r\n") {
+        let n = peer.read(&mut buf).unwrap();
+        assert!(n > 0 && Instant::now() < deadline);
+        wire.extend_from_slice(&buf[..n]);
+    }
+    let mut tail = &wire[..];
+    for expected in [
+        subnegotiation(SET_BAUDRATE, &115200u32.to_be_bytes()),
+        ComPortState::dtr_frame(false),
+        ComPortState::rts_frame(false),
+        ComPortState::break_frame(true),
+        ComPortState::break_frame(false),
+    ] {
+        let start = tail
+            .windows(expected.len())
+            .position(|b| b == expected)
+            .expect("missing or reordered control");
+        tail = &tail[start + expected.len()..];
+    }
+    assert_eq!(tail, b"\x00\x80\xff\xff\r\n");
+    peer.write_all(tail).unwrap();
+    assert_eq!(
+        events.recv_timeout(LIMIT).unwrap(),
+        TerminalEvent::Output(frame.into())
+    );
+    handle.close(CloseReason::LocalRequest).unwrap();
+    assert!(dev.control(Control::Break).is_err());
+}

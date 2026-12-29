@@ -44,7 +44,10 @@ pub fn drain_workers() {
 pub struct Screen {
     pub model: TerminalModel,
     pub size: TerminalSize,
+    /// The remote host determines wrapping and absolute cursor coordinates.
+    pub host_grid: bool,
     pub status: String,
+    pub connection_epoch: u64,
     input_error: Option<String>,
     pub bytes: u64,
     pub peak: usize,
@@ -72,7 +75,9 @@ pub fn log_record(line: u64) -> String {
     )
 }
 
+pub mod trace;
 pub struct Session {
+    pub trace: Arc<trace::Trace>,
     broker: Arc<PtyBroker>,
     pub id: String,
     lease: Arc<PtyLease>,
@@ -107,7 +112,9 @@ impl Session {
         let screen = Arc::new(Mutex::new(Screen {
             model: TerminalModel::new(request.size.cols, request.size.rows),
             size: request.size,
+            host_grid: false,
             status: "Starting".into(),
+            connection_epoch: 0,
             input_error: None,
             bytes: 0,
             peak: 0,
@@ -119,7 +126,9 @@ impl Session {
             crate::workflows::current().map(|flow| flow.register(&id, &broker, lease.clone()));
         let (activity, first_activity) = async_channel::bounded(1);
         let closing = Arc::new(OnceLock::<Instant>::new());
+        let trace = Arc::new(trace::Trace::default());
         let worker = {
+            let trace = trace.clone();
             let closing = closing.clone();
             let lease_id = id.clone();
             let broker = broker.clone();
@@ -213,6 +222,7 @@ impl Session {
                                 if let Some(port) = &stream {
                                     port.observe_shared(&text);
                                 }
+                                trace.receive(at, &text);
                                 let mut state = lock_screen();
                                 state.bytes += size;
                                 state.model.feed(&text);
@@ -242,9 +252,18 @@ impl Session {
                                     );
                                 }
                             }
+                            TerminalEvent::HostGrid(size) => {
+                                let mut state = lock_screen();
+                                state.host_grid = true;
+                                if state.size != size {
+                                    state.size = size;
+                                    state.model.resize(size.cols, size.rows);
+                                }
+                            }
                             TerminalEvent::Disconnected(msg) => lock_screen().status = msg,
                             TerminalEvent::Reconnected => {
                                 let mut state = lock_screen();
+                                state.connection_epoch = state.connection_epoch.wrapping_add(1);
                                 state.status.clear();
                                 state.input_error = None;
                             }
@@ -293,6 +312,7 @@ impl Session {
             id,
             lease,
             screen,
+            trace,
             queue,
             first_activity,
             closing,
@@ -304,6 +324,10 @@ impl Session {
     /// without polling the screen or retaining the session itself.
     pub fn first_activity(&self) -> Receiver<()> {
         self.first_activity.clone()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.queue.is_closed()
     }
 
     pub fn disconnect(&self) {
@@ -348,7 +372,7 @@ impl Session {
     }
 
     fn resize_locked(&self, screen: &mut Screen, size: TerminalSize) {
-        if screen.size == size {
+        if screen.host_grid || screen.size == size {
             return;
         }
         // Preserve the final disconnect/error message while reflowing offline

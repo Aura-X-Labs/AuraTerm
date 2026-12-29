@@ -519,11 +519,11 @@ impl Desktop {
     }
 
     fn commit_preferences(&mut self, d: &mut Dialog, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.ui.imported {
+            return Err("Save and reopen the imported workspace first".into());
+        }
         d.validate()?;
-        let mut next = Profile {
-            settings: self.ui.profile.settings.clone(),
-            bookmarks: self.ui.profile.bookmarks.clone(),
-        };
+        let mut next = self.ui.profile.clone();
         if d.initial != next.bookmarks {
             return Err("Bookmarks changed · Reopen the dialog".into());
         }

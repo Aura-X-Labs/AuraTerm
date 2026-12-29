@@ -26,6 +26,9 @@ pub use bytes::Bytes;
 pub enum TerminalEvent {
     /// Raw bytes read from the transport (pre-Zmodem, pre-UTF-8-decode).
     Output(Bytes),
+    /// Host-owned guest grid. Ordered with output so snapshots and VT
+    /// cursor moves are interpreted against the right dimensions.
+    HostGrid(crate::pty_broker::TerminalSize),
     /// A recoverable transport interruption (currently SSH auto-reconnect).
     Disconnected(String),
     /// The same logical session resumed after a transport interruption.

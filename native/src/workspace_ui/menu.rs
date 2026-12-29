@@ -146,6 +146,23 @@ impl Page {
                 item("Broadcast", "Ctrl ⇧ B", Cmd::Broadcast),
                 item("Add bookmark", "", Cmd::Bookmark).separated(),
                 item("Save", "Ctrl ⇧ S", Cmd::Save),
+                #[cfg(feature = "workflows")]
+                item(
+                    "Named workspaces",
+                    "",
+                    Cmd::Studio(studio::Op::Open(studio::Page::Layouts)),
+                ),
+                item(
+                    "Recovery checklist",
+                    "",
+                    Cmd::Studio(studio::Op::Open(studio::Page::Recovery)),
+                ),
+                #[cfg(feature = "workflows")]
+                item(
+                    "Migration summary",
+                    "",
+                    Cmd::Studio(studio::Op::Open(studio::Page::Migration)),
+                ),
                 item("Settings", "", Cmd::Settings),
                 item("Close", "Ctrl ⇧ W", Cmd::Act(Action::Close)).separated(),
             ],
@@ -163,6 +180,16 @@ impl Page {
                 item("Manage bookmarks", "", Cmd::ManageBookmarks),
                 item("Toggle input bar", "", Cmd::ToggleInput),
                 item("Quick commands", "", Cmd::QuickCommands),
+                item(
+                    "Serial controls & HEX",
+                    "",
+                    Cmd::Studio(studio::Op::Open(studio::Page::Device)),
+                ),
+                item(
+                    "Pane events",
+                    "",
+                    Cmd::Studio(studio::Op::Open(studio::Page::Events)),
+                ),
                 item("Find", "Ctrl ⇧ F", Cmd::Find).separated(),
                 item("Previous match", "⇧ F3", Cmd::Repeat(true)),
                 item("Next match", "F3", Cmd::Repeat(false)),
@@ -187,7 +214,11 @@ impl Page {
                 items
             }
             #[cfg(feature = "workflows")]
-            Self::Shares => Self::Group(5).items(local).into_iter().skip(6).collect(),
+            Self::Shares => Self::Group(5)
+                .items(local)
+                .into_iter()
+                .skip(tools::SYNC_ACTIONS)
+                .collect(),
             #[cfg(feature = "workflows")]
             Self::Zmodem => Self::Group(0).items(local).into_iter().skip(8).collect(),
             #[cfg(feature = "workflows")]

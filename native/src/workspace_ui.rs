@@ -7,6 +7,7 @@ pub(crate) use menu::Quit;
 mod new_session;
 #[cfg(feature = "ssh")]
 mod ssh_dialog;
+mod studio;
 mod titlebar;
 use new_session::{Picker, Protocol};
 #[cfg(feature = "workflows")]
@@ -36,6 +37,7 @@ struct LoginPlan {
 }
 
 enum Form {
+    Studio(studio::Input),
     #[cfg(feature = "workflows")]
     Tool(tools::Tool),
     Target(Protocol, Vec<String>),
@@ -52,6 +54,7 @@ impl Form {
         match self {
             #[cfg(feature = "workflows")]
             Self::Tool(t) => t.2,
+            Self::Studio(i) => i.hint(),
             Self::Target(protocol, _) => protocol.hint(),
             Self::Find => "Search history  ·  F3 next  ·  Shift F3 previous",
             Self::Bookmark => "Bookmark name",
@@ -86,6 +89,7 @@ impl Form {
 }
 #[derive(Clone, Copy)]
 enum Cmd {
+    Studio(studio::Op),
     Menu(menu::Page),
     #[cfg(feature = "workflows")]
     Panel(tools::Panel),
@@ -156,6 +160,7 @@ enum Drag {
 
 #[derive(Default)]
 pub(super) struct Ui {
+    studio: studio::Studio,
     pub path: Option<PathBuf>,
     #[cfg(feature = "workflows")]
     tools: tools::Tools,
@@ -398,6 +403,9 @@ impl Ui {
                     "Imported a copy · Review before saving · Reconnect external sessions manually"
                         .into();
                 ui.path = profile::default_path();
+                if let Some(path) = &ui.path {
+                    ui.profile.observe_import_target(path)?;
+                }
                 let tabs = ui.profile.restore()?;
                 return Ok((ui, tabs));
             }
@@ -415,6 +423,7 @@ impl Ui {
             ));
             match auraterm_native::migration::migrate_default(file) {
                 Ok(true) => {
+                    ui.studio.page = Some(studio::Page::Migration);
                     ui.message =
                         "Previous settings and bookmarks imported · Open a bookmark to sign in"
                             .into()
@@ -551,6 +560,9 @@ impl Desktop {
     fn prompt(&mut self, form: Form, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.reset_input(w, cx);
         let f = cx.new(|cx| Field::new(value, cx));
+        if matches!(form, Form::Studio(_)) {
+            f.update(cx, |field, _| field.literal = true);
+        }
         #[cfg(feature = "workflows")]
         if matches!(&form,Form::Tool(t) if matches!(t.1,"apikey"|"login"|"enable"|"signup"|"join"|"redeem"|"subscribe"|"verify"|"delete-password"))
         {
@@ -657,6 +669,7 @@ impl Desktop {
         }
         #[cfg(feature = "ssh")]
         let mut prompts = None;
+        let mut device = None;
         let broker = if let Endpoint::Ssh(route) = &target {
             if route.hosts().any(|h| h.host_fingerprint.is_empty()) {
                 self.prompt(
@@ -685,6 +698,13 @@ impl Desktop {
             }
             #[cfg(not(feature = "ssh"))]
             return Err("Build with --features ssh".into());
+        } else if matches!(
+            target,
+            Endpoint::Serial(..) | Endpoint::Rfc(..) | Endpoint::Tcp(..)
+        ) {
+            let (port, ctrl) = auraterm_native::transport::Device::port(target.clone());
+            device = Some(ctrl);
+            make_broker(port)
         } else if target == Endpoint::Local && self.label == "Local" {
             // Local bookmarks and reconnects must use the same adapter as new
             // tabs. In smoke windows this keeps personal login scripts out.
@@ -701,6 +721,15 @@ impl Desktop {
             let c = &mut record["session"]["sshConfig"];
             if let Some(id) = &plan.bookmark {
                 c["savedConnectionId"] = json!(id);
+                if let Some(book) = self
+                    .ui
+                    .profile
+                    .bookmarks
+                    .iter()
+                    .find(|b| b["id"] == id.as_str())
+                {
+                    c["savedConnectionGroup"] = book["group"].clone();
+                }
             }
             c["hostFingerprint"] = json!(route.target.host_fingerprint);
             c["jumpHosts"] = json!(route.jump_hosts);
@@ -724,7 +753,10 @@ impl Desktop {
         if let Some(rx) = prompts {
             Self::watch_login(p.downgrade(), rx, w, cx);
         }
-        p.update(cx, |pane, _| pane.record = record);
+        p.update(cx, |pane, _| {
+            pane.record = record;
+            pane.device = device;
+        });
         self.ui.configure(&p, cx);
         self.track_recent(&p, target, plan.bookmark, cx);
         if replace
@@ -742,6 +774,11 @@ impl Desktop {
     }
 
     fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some((Form::Studio(_), field)) = &self.ui.form
+            && let Some(error) = field.read(cx).input_error
+        {
+            return Err(error.into());
+        }
         let Some((form, field)) = self.ui.form.take() else {
             return Ok(());
         };
@@ -806,6 +843,12 @@ impl Desktop {
             }
             #[cfg(feature = "ssh")]
             Form::Login(_) => unreachable!(),
+            Form::Studio(op) => {
+                if let Err(e) = self.submit_studio(op, text, w, cx) {
+                    self.prompt(Form::Studio(op), input, w, cx);
+                    return Err(e);
+                }
+            }
             Form::Find => {
                 self.ui.query = input;
                 self.search(false, false, cx)
@@ -871,7 +914,11 @@ impl Desktop {
             Menu(_) => unreachable!("menu navigation is handled before executing a command"),
             QuickFilter(filter) => self.ui.input.select_filter(filter),
             #[cfg(feature = "workflows")]
-            Panel(panel) => self.open_tool_panel(panel, w, cx)?,
+            Panel(panel) => {
+                self.close_studio(cx);
+                self.open_tool_panel(panel, w, cx)?
+            }
+            Studio(op) => self.run_studio(op, w, cx)?,
             #[cfg(feature = "workflows")]
             RevealShare => self.reveal_share(w, cx)?,
             #[cfg(feature = "workflows")]
@@ -992,18 +1039,11 @@ impl Desktop {
                     b["protocol"] = json!("ssh")
                 }
                 let endpoint = Endpoint::from_session(&b)?;
-                let ssh = matches!(endpoint, Endpoint::Ssh(_));
                 let plan = LoginPlan {
                     bookmark: b["id"].as_str().map(str::to_owned),
                     ..LoginPlan::default()
                 };
                 self.connect_with_input(endpoint, false, plan, w, cx)?;
-                if ssh && self.ui.form.is_none() && b["group"].is_string() {
-                    self.tabs.focused().update(cx, |p, _| {
-                        p.record["session"]["sshConfig"]["savedConnectionGroup"] =
-                            b["group"].clone()
-                    });
-                }
             }
             Rename(i) => self.prompt(
                 Form::Rename(i),
@@ -1837,8 +1877,13 @@ impl Render for Desktop {
             ));
         }
         workspace = workspace.child(content);
+        if let Some(side) = self.studio_panel(window, lang, cx) {
+            workspace = workspace.child(side);
+        }
         #[cfg(feature = "workflows")]
-        if let Some(side) = self.tool_panel(window, lang, cx) {
+        if self.ui.studio.page.is_none()
+            && let Some(side) = self.tool_panel(window, lang, cx)
+        {
             workspace = workspace.child(side);
         }
         root = root.child(workspace);
@@ -1877,7 +1922,11 @@ impl Desktop {
     ) {
         self.act(Action::Four, w, cx);
         cx.spawn_in(w,async move|view,cx|{
-            let until=Instant::now()+Duration::from_secs(20);
+            let until=Instant::now()+Duration::from_secs(28);
+            #[cfg(feature="workflows")]
+            let layouts=tempfile::tempdir().expect("isolated layout fixture");
+            #[cfg(all(unix,feature="workflows"))]
+            let mut loopback=studio::smoke::Loopback::default();
             let mut step=0;
             let mut original_area=gpui::Bounds::default();
             #[cfg(feature="ssh")]
@@ -1895,6 +1944,8 @@ impl Desktop {
                         w.remove_window();
                         return true
                     }
+                    #[cfg(feature="ssh")]
+                    if step==22 && d.confirm_review_smoke(w,cx){ return false }
                     let tab=d.tabs.current();
                     let contains=|p:&Entity<Pane>,text:&str|p.read(cx).session.screen.lock_recover().model.snapshot().lines.iter().any(|row|row.iter().map(|cell|cell.text.as_str()).collect::<String>().contains(text));
                     match step{
@@ -1908,6 +1959,15 @@ impl Desktop {
                         1=>{
                             for (i,p) in tab.panes.iter().enumerate(){
                                 if contains(p,"AURA_BCAST")!=matches!(i,0|2){return false}
+                            }
+                            #[cfg(feature="ssh")]
+                            {
+                                if !d.scoped_review_smoke(w,cx) {
+                                    eprintln!("P2 command review did not match scoped delivery");
+                                    w.remove_window();
+                                    return true
+                                }
+                                println!("AURATERM_SCOPED_SEND_SMOKE selected=4 included=2 excluded=2 stale=zero edited=ok");
                             }
                             input=Some("ctrl-shift-f");
                         }
@@ -2025,7 +2085,7 @@ impl Desktop {
                         }
                         #[cfg(feature="ssh")]
                         22=>{
-                            if !contains(&tab.panes[3],"AURA_SECOND") || !d.ui.input.draft(cx).is_empty(){return false}
+                            if !contains(&d.tabs.current().panes[3],"AURA_SECOND") || !d.ui.input.draft(cx).is_empty(){return false}
                             input=Some("up");
                         }
                         #[cfg(feature="ssh")]
@@ -2096,6 +2156,60 @@ impl Desktop {
                             if !d.broker.contains(&session.id) || session.screen.lock_recover().bytes==0{return false}
                             d.act(Action::Close,w,cx);
                             println!("AURATERM_NEW_SESSION_SMOKE shortcut=ok prefill=ok isolated=ok local=ok");
+                        }
+                        #[cfg(feature="workflows")]
+                        49=>{
+                            d.ui.path=Some(layouts.path().join("smoke.json"));
+                            d.command(Cmd::Studio(studio::Op::Open(studio::Page::Layouts)),w,cx);
+                        }
+                        #[cfg(feature="workflows")]
+                        50=>{
+                            if d.ui.area.right()>=original_area.right(){return false}
+                            d.command(Cmd::Studio(studio::Op::Edit(studio::Input::Name)),w,cx);
+                            input=Some("four panes");
+                        }
+                        #[cfg(feature="workflows")]
+                        51=>{
+                            if d.ui.form.is_some(){return false}
+                            d.command(Cmd::Studio(studio::Op::Load(0)),w,cx);
+                        }
+                        #[cfg(feature="workflows")]
+                        52=>{
+                            if d.ui.studio.page!=Some(studio::Page::Recovery) || d.tabs.tabs.len()!=2 || tab.panes.len()!=4 ||
+                               tab.focus!=3 || (tab.tree.geometry().1[0].ratio-0.4).abs()>0.01 ||
+                               tab.panes.iter().any(|p|!p.read(cx).session.is_closed()){return false}
+                            let id=d.tabs.focused().entity_id();
+                            d.command(Cmd::Studio(studio::Op::Reconnect(id)),w,cx);
+                        }
+                        #[cfg(feature="workflows")]
+                        53=>{
+                            let live=&d.tabs.focused().read(cx).session;
+                            if !d.broker.contains(&live.id) || live.screen.lock_recover().bytes==0 ||
+                                tab.panes[..3].iter().any(|p|!p.read(cx).session.is_closed()){return false}
+                            for _ in 0..4{d.act(Action::Close,w,cx);}
+                            d.command(Cmd::Studio(studio::Op::Open(studio::Page::Events)),w,cx);
+                            d.command(Cmd::Studio(studio::Op::Capture(true)),w,cx);
+                            input=Some("echo PANE_PROBE");
+                        }
+                        #[cfg(feature="workflows")]
+                        54=>{
+                            let Some(event)=tab.panes[3].read(cx).session.trace.recent("PANE_PROBE",1).pop() else{return false};
+                            if tab.panes[..3].iter().any(|p|!p.read(cx).session.trace.recent("PANE_PROBE",1).is_empty()){return false}
+                            let id=tab.panes[3].entity_id();
+                            d.act(Action::Focus(0),w,cx);
+                            d.command(Cmd::Studio(studio::Op::Jump(id,event.sequence)),w,cx);
+                        }
+                        #[cfg(feature="workflows")]
+                        55=>{
+                            if tab.focus!=3{return false}
+                            d.command(Cmd::Studio(studio::Op::Close),w,cx);
+                            d.ui.path=None;
+                            if d.tabs.current().panes.iter().any(|p|p.read(cx).session.trace.enabled()){return false}
+                            println!("AURATERM_LAYOUT_SMOKE quad=ok offline=4 reconnect=1 capture=isolated focus=ok");
+                        }
+                        #[cfg(all(unix,feature="workflows"))]
+                        56..=61=>{
+                            if !loopback.step(step,d,w,cx,&mut input){return false}
                         }
                         _=>{
                             #[cfg(feature="ssh")]
@@ -2282,6 +2396,7 @@ mod login_tests {
             json!({"nativePreview":1,"settings":{},"connections":ui.profile.bookmarks}).to_string(),
         )
         .unwrap();
+        ui.profile = Profile::load(&path).unwrap();
         ui.change_bookmark(0, None).unwrap();
         assert!(!file.exists());
         assert!(Profile::load(&path).unwrap().bookmarks.is_empty());

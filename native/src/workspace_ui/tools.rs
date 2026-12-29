@@ -1,6 +1,7 @@
 //! Explicit desktop actions. Neither terminal output nor network replies can
 //! dispatch commands. Only the focused session supplies a local session id.
 use super::*;
+mod assist;
 mod editor;
 mod panels;
 use auraterm_native::workflows::{GuestPort, current};
@@ -57,6 +58,7 @@ fn transfer_prompt(path: &str, folder: &str) -> Result<String, String> {
     })
 }
 
+pub(super) const SYNC_ACTIONS: usize = 7;
 pub(super) const GROUPS: &[(&str, &[Tool])] = &[
     (
         "Files",
@@ -197,6 +199,11 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
                 "Type APPLY to save staged bookmarks and display settings",
             ),
             Tool(
+                "Keep local",
+                "keep-local",
+                "Type KEEP LOCAL to archive the copy and reset the merge base. Cloud changes stay in effect.",
+            ),
+            Tool(
                 "Share folder",
                 "publish",
                 "Group | label | SHARE · 24 hours, one redemption",
@@ -293,6 +300,7 @@ pub(super) struct Tools {
     pub(super) listing: Option<(String, Value)>,
     pub(super) page: usize,
     delete_email: Option<String>,
+    reviewed_copy: Option<String>,
     answer: String,
     request: String,
     pub(super) excerpt: Option<(String, String)>,
@@ -340,7 +348,7 @@ impl Desktop {
             {
                 Ok(true) => {
                     self.ui.hub.pending_copy = true;
-                    self.ui.message = "Review the staged result, then Apply copy".into();
+                    self.ui.message = "Review the changes, then Apply copy or Keep local".into();
                 }
                 Ok(false) => {}
                 Err(error) => self.ui.message = error,
@@ -367,9 +375,15 @@ impl Desktop {
                             if name=="pending-copy" {
                                 d.ui.hub.pending_copy = flow.root.join("pending-copy").is_file();
                                 if !d.ui.hub.pending_copy { continue; }
-                                d.ui.message = "Review the staged result, then Apply copy".into();
+                                d.ui.message = "Review the changes, then Apply copy or Keep local".into();
                             }
                             let tools = &mut d.ui.tools;
+                            if name == "assist-changed" { continue; }
+                            if name == "assist-guest-knock" {
+                                d.ui.message = lang.tr("Guest waiting · open Remote assistance").into();
+                                continue;
+                            }
+                            if name=="recovery-forward"{d.ui.studio.remember_forward(v);continue}
                             if name=="panel-result"{tools.receive_panel(v);continue}
                             if name=="remote-directory"{
                                 // An automatic SFTP listing must not steal another pane or supersede a manual request.
@@ -555,6 +569,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let flow = current().ok_or("No service runtime")?;
+        if matches!(tool.1, "assist_status" | "host" | "switch") {
+            self.close_studio(cx);
+        }
+        if tool.1 == "assist_status" {
+            return self.open_tool_panel(Panel::Assist, w, cx);
+        }
         let syncing = matches!(
             tool.1,
             "sync" | "pull" | "sync-delete" | "cloud_sync_test_connection"
@@ -571,13 +591,16 @@ impl Desktop {
         if self.ui.imported
             && matches!(
                 cmd,
-                "sync" | "sync-delete" | "pull" | "publish" | "import" | "apply"
+                "sync" | "sync-delete" | "pull" | "publish" | "import" | "apply" | "keep-local"
             )
         {
             return Err("Save and reopen the imported workspace first".into());
         }
-        if cmd == "apply" {
-            if !matches!(text, "APPLY" | "APPLY REPLACE") {
+        if matches!(cmd, "apply" | "keep-local") {
+            if cmd == "keep-local" && text != "KEEP LOCAL" {
+                return Err("Expected KEEP LOCAL".into());
+            }
+            if cmd == "apply" && !matches!(text, "APPLY" | "APPLY REPLACE") {
                 return Err("Expected APPLY".into());
             }
             let _guard = flow
@@ -590,6 +613,17 @@ impl Desktop {
                 .path
                 .as_deref()
                 .ok_or("No preview profile in this mode")?;
+            let (_, current) = staging.review(&self.ui.profile, |s| lang.tr(s))?;
+            if self.ui.tools.reviewed_copy.as_ref() != Some(&current) {
+                return Err("Sync copy changed · Review again".into());
+            }
+            if cmd == "keep-local" {
+                staging.keep_local(&self.ui.profile, path)?;
+                self.ui.hub.pending_copy = false;
+                self.ui.tools.append(lang.tr("Local workspace kept · Copy archived as last-skipped-copy.json · Next merge pulls the cloud copy again"));
+                self.ui.tools.append("\n");
+                return Ok(());
+            }
             let next = staging.apply(&self.ui.profile, path, text == "APPLY REPLACE")?;
             self.ui.install_profile(next);
             for tab in &self.tabs.tabs {
@@ -747,13 +781,8 @@ impl Desktop {
                 "ssh_create_remote_dir",
                 json!({"parent_path":arg(0)?,"name":arg(1)?}),
             ),
-            "write" => {
-                confirm(1, "REPLACE")?;
-                (
-                    "ssh_write_remote_text_file",
-                    json!({"path":arg(0)?,"content":text.splitn(3,'|').nth(2).ok_or("Missing text")?}),
-                )
-            }
+            // The remote editor owns both the preview and the guarded write.
+            "write" => return Err("Review changes".into()),
             "remove" => {
                 confirm(2, "DELETE")?;
                 if !matches!(arg(1)?, "file" | "dir") {
@@ -975,6 +1004,10 @@ impl Desktop {
                 "assist_respond_join",
                 json!({"connection_id":text,"decision":if cmd=="view"{"allow_view"}else{"deny"}}),
             ),
+            "deny-control" => (
+                "assist_set_role",
+                json!({"connection_id":text,"role":"viewer"}),
+            ),
             "relay-view" | "relay-deny" => (
                 "relay_respond_knock",
                 json!({"connection_id":text,"allow":cmd=="relay-view","with_control":false}),
@@ -1023,15 +1056,30 @@ impl Desktop {
         if syncing {
             self.ui.hub.syncing = true
         }
+        let forward=matches!(cmd,"local"|"remote"|"dynamic"|"stop").then(||json!({
+            "record":pane.record["id"],"epoch":pane.session.screen.lock_recover().connection_epoch,
+            "session":id,"kind":cmd,"text":text
+        }));
         let transfer = data["transfer_id"].clone();
         let deletion = (cmd == "delete-password").then(|| text.to_owned());
         let side = match cmd {
             "ls" => Some(Panel::Files),
             "tunnels" | "local" | "remote" | "dynamic" | "stop" => Some(Panel::Tunnels),
+            "host" | "switch" => Some(Panel::Assist),
+            "view" | "deny" | "grant" | "deny-control" | "revoke" | "kick" | "end"
+            | "assist_extend"
+                if t.panel == Some(Panel::Assist) && t.owner == id =>
+            {
+                Some(Panel::Assist)
+            }
             _ => None,
         };
         if let Some(panel) = side {
-            t.begin_panel(&id, panel)
+            t.begin_panel(&id, panel);
+            if panel == Panel::Assist {
+                t.pending = true;
+                t.watch_assist(cx);
+            }
         } else if matches!(cmd, "ask" | "ask-context" | "ai-cancel") {
             t.visible = false;
         } else {
@@ -1103,7 +1151,7 @@ impl Desktop {
                 }
                 let response = app.invoke(api, data).await;
                 if let Some((profile, staging)) = pending && staging.finish(profile)? {
-                    flow.report("pending-copy", json!(lang.tr("Review the staged result, then Apply copy")));
+                    flow.report("pending-copy", json!(lang.tr("Review the changes, then Apply copy or Keep local")));
                 }
                 let mut value = response?;
                 if matches!(cmd, "host" | "switch" | "share" | "temporary") && flow.stream(&id).is_err() {
@@ -1126,6 +1174,7 @@ impl Desktop {
                     return Err("SSH closed during tunnel creation".into());
                 }
                 if matches!(cmd,"local"|"remote"|"dynamic"|"stop") {
+                    if let Some(info)=forward { flow.report("recovery-forward",info); }
                     value=app.invoke("ssh_list_tunnels",json!({"session_id":id})).await?;
                 }
                 Ok::<_, String>(value)
@@ -1133,6 +1182,9 @@ impl Desktop {
             if syncing {flow.report("hub-sync",json!(result.is_ok()))}
             if matches!(cmd,"login"|"enable"|"delete-password"|"auraxlab_account_logout"|"auraxlab_account_refresh") {flow.report("hub-account",Value::Null)}
             match result{
+                // Host responses contain the full invitation. Never put those values
+                // in tool output, notifications or the shared results clipboard.
+                Ok(_) if side == Some(Panel::Assist) => flow.report("panel-result",json!({"id":id,"revision":revision,"kind":"assist"})),
                 Ok(v) if side.is_some()=>flow.report("panel-result",json!({"id":id,"revision":revision,"kind":if cmd=="ls"{"ls"}else{"tunnels"},"data":v})),
                 Ok(v) if api!="ai_chat_start"=>flow.report_result(label,v),
                 Ok(_)=>{}

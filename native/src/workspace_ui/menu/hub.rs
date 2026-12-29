@@ -37,7 +37,7 @@ impl Hub {
         } else if self.syncing {
             "Syncing"
         } else if self.pending_copy {
-            "Apply copy"
+            "Review changes"
         } else if self.failed {
             "Sync failed"
         } else if self.unavailable {
@@ -55,7 +55,7 @@ impl Hub {
             return "Syncing".into();
         }
         if self.pending_copy {
-            return "Apply copy".into();
+            return "Review changes".into();
         }
         if self.failed {
             return "Sync failed".into();
@@ -317,9 +317,10 @@ impl Desktop {
                         } else {
                             "Not shared"
                         },
-                        group(6),
+                        Cmd::Panel(tools::Panel::Assist),
                     )
                     .separated(),
+                    entry("screen", "Assistance actions", "›", group(6)),
                     entry(
                         "antenna",
                         "Device relay",
@@ -352,7 +353,11 @@ impl Desktop {
                 .skip(2)
                 .filter(|i| !guest || !matches!(i.cmd, Cmd::Run(_, tools::Tool(_, "reply", _))))
                 .collect(),
-            Page::Group(5) => page.items(true).into_iter().take(6).collect(),
+            Page::Group(5) => page
+                .items(true)
+                .into_iter()
+                .take(tools::SYNC_ACTIONS)
+                .collect(),
             _ => page.items(self.label == "Local"),
         }
     }
