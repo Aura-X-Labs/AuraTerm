@@ -89,3 +89,21 @@ fn chunked_scan_never_scrolls_before_commit_or_reveals_a_stale_hit() {
     model.resize(50, 3);
     assert_eq!(model.scan(&mut query), Poll::Ready(None));
 }
+
+#[test]
+fn long_ids_are_found_across_soft_wraps_only() {
+    for cols in [4, 5, 12, 20] {
+        let mut m = TerminalModel::new(cols, 6);
+        m.feed("123456789TIMEOUT中a\u{301}\r\nTIMEOUT中a\u{301}".as_bytes());
+        let first = m.find("TIMEOUT中a\u{301}", None, false).unwrap();
+        let text = m.selection(
+            (first.start, first.row),
+            (first.end, first.row + first.wrapped_rows),
+        );
+        assert_eq!(text, "TIMEOUT中a\u{301}");
+        let last = m.find("TIMEOUT中a\u{301}", Some(first), false).unwrap();
+        assert_ne!(first.line, last.line);
+        assert_eq!(m.find("TIMEOUT中a\u{301}", Some(last), true), Some(first));
+        assert!(m.find("中a\u{301}TIMEOUT", None, false).is_none());
+    }
+}

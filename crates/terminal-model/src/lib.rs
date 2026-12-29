@@ -58,6 +58,8 @@ pub struct Match {
     pub start: usize,
     pub end: usize,
     pub row: usize,
+    /// Last row of the match, relative to its first physical row.
+    pub wrapped_rows: usize,
 }
 
 // Fold the query and grid cells identically. str::to_lowercase treats a final
@@ -125,7 +127,7 @@ pub struct HistorySearch {
     reverse: bool,
     next: i32,
     row: String,
-    columns: Vec<usize>,
+    columns: Vec<(usize, usize)>,
 }
 
 pub struct TerminalModel {
@@ -340,51 +342,73 @@ impl TerminalModel {
             .unwrap_or(if reverse { newest } else { oldest });
         let span = newest - oldest + 1;
         let limit = span + i32::from(previous.is_some());
-        let budget = (8192 / self.term.columns()).clamp(1, 128) as i32;
+        let budget = (8192 / (self.term.columns() + needle.len())).clamp(1, 128) as i32;
         let stop = limit.min(search.next + budget);
         for step in search.next..stop {
             let line =
                 oldest + (first - oldest + if reverse { -step } else { step }).rem_euclid(span);
-            let cells = &self.term.grid()[Line(line)];
             row.clear();
             columns.clear();
-            for (col, cell) in cells[..cells.line_length()].iter().enumerate() {
-                if cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    continue;
-                }
-                if cell.flags.contains(Flags::HIDDEN) {
-                    row.push(' ')
-                } else {
-                    push_search_char(row, cell.c);
-                    if let Some(marks) = cell.zerowidth() {
-                        for &c in marks {
-                            push_search_char(row, c);
+            // Each physical row owns hits starting there. Peek only as far
+            // into its soft continuation as needed, in either search direction.
+            let mut first_bytes = 0;
+            for physical in line..=newest {
+                let cells = &self.term.grid()[Line(physical)];
+                let delta = (physical - line) as usize;
+                for (col, cell) in cells[..cells.line_length()].iter().enumerate() {
+                    if delta > 0 && row.len() >= first_bytes + needle.len() {
+                        break;
+                    }
+                    if cell
+                        .flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    if cell.flags.contains(Flags::HIDDEN) {
+                        row.push(' ')
+                    } else {
+                        push_search_char(row, cell.c);
+                        if let Some(marks) = cell.zerowidth() {
+                            for &c in marks {
+                                push_search_char(row, c);
+                            }
                         }
                     }
+                    columns.resize(row.len(), (delta, col));
                 }
-                columns.resize(row.len(), col);
+                if delta == 0 {
+                    first_bytes = row.len();
+                }
+                if !cells[self.term.last_column()]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+                    || first_bytes == 0
+                    || row.len() >= first_bytes + needle.len()
+                {
+                    break;
+                }
             }
             let mut hits = row
                 .trim_end()
                 .match_indices(needle.as_str())
+                .take_while(|(offset, _)| *offset < first_bytes)
                 .filter(|(offset, _)| {
                     step != 0
                         || previous.is_none_or(|m| {
                             if reverse {
-                                columns[*offset] < m.start
+                                columns[*offset].1 < m.start
                             } else {
-                                columns[*offset] > m.start
+                                columns[*offset].1 > m.start
                             }
                         })
                 });
             let Some((offset, _)) = (if reverse { hits.last() } else { hits.next() }) else {
                 continue;
             };
-            let start = columns[offset];
-            let mut end = columns[offset + needle.len() - 1];
+            let start = columns[offset].1;
+            let (wrapped_rows, mut end) = columns[offset + needle.len() - 1];
+            let cells = &self.term.grid()[Line(line + wrapped_rows as i32)];
             if cells[Column(end)].flags.contains(Flags::WIDE_CHAR) {
                 end += 1
             }
@@ -393,6 +417,7 @@ impl TerminalModel {
                 start,
                 end,
                 row: 0,
+                wrapped_rows,
             }));
         }
         search.next = stop;
@@ -410,7 +435,8 @@ impl TerminalModel {
         let mut hit = hit?;
         let newest = self.term.screen_lines() as i32 - 1;
         let old = self.term.grid().display_offset() as i32;
-        let desired = (newest / 2 - hit.line).clamp(0, self.term.history_size() as i32);
+        let margin = (newest - hit.wrapped_rows as i32).max(0) / 2;
+        let desired = (margin - hit.line).clamp(0, self.term.history_size() as i32);
         self.term.scroll_display(Scroll::Delta(desired - old));
         self.changed = true;
         hit.row = (hit.line + desired) as usize;
