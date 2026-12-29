@@ -25,7 +25,7 @@ use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use std::path::{Path, PathBuf};
 use tokio::fs;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, SeekFrom};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use super::types::{
     RemoteDirectoryListing, RemoteFileEntry, SshTransferDirection, SshTransferMode,
@@ -752,12 +752,35 @@ pub async fn ssh_read_remote_text_file(
     state: State<'_, SshState>,
     id: String,
     path: String,
-) -> Result<String, String> {
+    review: Option<bool>,
+) -> Result<Option<String>, String> {
     let sftp = open_sftp_session(state.inner(), &id).await?;
-    let metadata = sftp
-        .metadata(path.clone())
-        .await
-        .map_err(|error| format!("Failed to inspect remote file: {error}"))?;
+    let result = read_remote_text(&sftp, &path, review.unwrap_or(false)).await;
+    let _ = sftp.close().await;
+    result
+}
+
+async fn read_remote_text(
+    sftp: &SftpSession,
+    path: &str,
+    review: bool,
+) -> Result<Option<String>, String> {
+    let metadata = if review {
+        match sftp.symlink_metadata(path).await {
+            Ok(meta) if meta.is_regular() => meta,
+            Ok(_) => return Err("Review requires a regular file. Use its real path.".into()),
+            Err(russh_sftp::client::error::Error::Status(status))
+                if status.status_code == StatusCode::NoSuchFile =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(format!("Failed to inspect remote file: {e}")),
+        }
+    } else {
+        sftp.metadata(path)
+            .await
+            .map_err(|e| format!("Failed to inspect remote file: {e}"))?
+    };
     if metadata.len() > REMOTE_TEXT_FILE_MAX_BYTES as u64 {
         return Err(format!(
             "Remote quick edit supports files up to {} MiB",
@@ -775,7 +798,6 @@ pub async fn ssh_read_remote_text_file(
         .read_to_end(&mut bytes)
         .await
         .map_err(|error| format!("Failed to read remote file: {error}"))?;
-    let _ = sftp.close().await;
 
     if bytes.len() > REMOTE_TEXT_FILE_MAX_BYTES {
         return Err("Remote file grew beyond the quick-edit size limit while reading".to_string());
@@ -783,7 +805,9 @@ pub async fn ssh_read_remote_text_file(
     if bytes.contains(&0) {
         return Err("Binary files cannot be opened in remote quick edit".to_string());
     }
-    String::from_utf8(bytes).map_err(|_| "Remote quick edit only supports UTF-8 text".to_string())
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "Remote quick edit only supports UTF-8 text".to_string())
 }
 
 #[crate::command]
@@ -792,6 +816,8 @@ pub async fn ssh_write_remote_text_file(
     id: String,
     path: String,
     content: String,
+    expected: Option<String>,
+    expect_missing: Option<bool>,
 ) -> Result<(), String> {
     if content.len() > REMOTE_TEXT_FILE_MAX_BYTES {
         return Err(format!(
@@ -807,6 +833,11 @@ pub async fn ssh_write_remote_text_file(
         || async move { open_raw_sftp_session(&state, &id).await },
         &path,
         content.as_bytes(),
+        if expect_missing.unwrap_or(false) {
+            Some(ReviewedFile::Missing)
+        } else {
+            expected.as_deref().map(ReviewedFile::Existing)
+        },
     )
     .await;
     let _ = sftp.close().await;
@@ -828,6 +859,15 @@ async fn open_raw_sftp_session(state: &SshState, id: &str) -> Result<RawSftpSess
     Ok(RawSftpSession::new(channel.into_stream()))
 }
 
+#[derive(Clone, Copy)]
+enum ReviewedFile<'a> {
+    Missing,
+    Existing(&'a str),
+}
+
+const FILE_CHANGED: &str = "Remote file changed. Review again or choose another path.";
+const ATOMIC_REQUIRED: &str = "Cannot safely replace this file. Save under another name.";
+
 /// Replace `path` with `content` so that the file is never seen truncated or
 /// half-written: write a temp file beside it, give it the original's mode
 /// (and owner, where allowed), then rename it over the original.
@@ -835,22 +875,40 @@ async fn open_raw_sftp_session(state: &SshState, id: &str) -> Result<RawSftpSess
 /// Symlinks are followed first, so the link stays a link. Where the atomic
 /// route would change the file — the directory is not writable, the owner
 /// cannot be kept, or the server cannot rename over a file — it falls back
-/// to writing in place, as before.
+/// to writing in place for legacy requests only. Reviewed saves must never
+/// silently fall back to truncating the original.
 async fn write_remote_file_atomically<F, Fut>(
     sftp: &SftpSession,
     open_raw: F,
     path: &str,
     content: &[u8],
+    reviewed: Option<ReviewedFile<'_>>,
 ) -> Result<(), String>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<RawSftpSession, String>>,
 {
-    let target = sftp
-        .canonicalize(path.to_string())
-        .await
-        .unwrap_or_else(|_| path.to_string());
-    let existing = sftp.metadata(target.clone()).await.ok();
+    let (target, existing) = match reviewed {
+        Some(ReviewedFile::Missing) => (path.to_string(), None),
+        Some(ReviewedFile::Existing(_)) => {
+            let meta = sftp
+                .symlink_metadata(path)
+                .await
+                .map_err(|_| FILE_CHANGED)?;
+            if !meta.is_regular() {
+                return Err(FILE_CHANGED.into());
+            }
+            (path.to_string(), Some(meta))
+        }
+        None => {
+            let target = sftp
+                .canonicalize(path.to_string())
+                .await
+                .unwrap_or_else(|_| path.to_string());
+            let existing = sftp.metadata(target.clone()).await.ok();
+            (target, existing)
+        }
+    };
     let directory = remote_parent_path(&target).unwrap_or_else(|| ".".to_string());
     let name = target.rsplit('/').next().unwrap_or("file");
     let suffix = uuid::Uuid::new_v4().simple().to_string();
@@ -859,25 +917,41 @@ where
         &format!(".{name}.auraterm-{}.tmp", &suffix[..12]),
     );
 
-    match write_temp_copy(sftp, &temp, existing.as_ref(), content).await {
-        Ok(true) => {}
-        // Could not create a faithful copy beside the file: keep the old,
-        // non-atomic behaviour rather than failing the save.
-        Ok(false) | Err(_) => {
-            let _ = sftp.remove_file(temp.clone()).await;
-            return write_remote_file_in_place(sftp, &target, content).await;
+    let staged = write_temp_copy(sftp, &temp, existing.as_ref(), content).await;
+    if !matches!(staged, Ok(true)) {
+        let _ = sftp.remove_file(temp).await;
+        if reviewed.is_some() {
+            return Err(staged.err().unwrap_or_else(|| ATOMIC_REQUIRED.into()));
         }
+        return write_remote_file_in_place(sftp, &target, content).await;
     }
 
-    let renamed = match posix_rename(open_raw().await, &temp, &target).await {
-        Ok(true) => Ok(()),
-        // No atomic replace on this server.
-        Ok(false) => {
-            let _ = sftp.remove_file(temp.clone()).await;
-            return write_remote_file_in_place(sftp, &target, content).await;
+    let renamed = async {
+        if matches!(reviewed, Some(ReviewedFile::Missing)) {
+            // SFTP v3 RENAME refuses to clobber a newly created destination.
+            return sftp
+                .rename(temp.clone(), target.clone())
+                .await
+                .map_err(|_| FILE_CHANGED.to_string());
         }
-        Err(error) => Err(error),
-    };
+        let raw = open_raw().await;
+        // SFTP does not offer compare-and-swap. Recheck the whole original
+        // immediately before replacement, after all potentially slow staging.
+        if let Some(ReviewedFile::Existing(expected)) = reviewed {
+            if read_remote_text(sftp, path, true).await?.as_deref() != Some(expected) {
+                return Err(FILE_CHANGED.into());
+            }
+        }
+        match posix_rename(raw, &temp, &target).await? {
+            true => Ok(()),
+            false if reviewed.is_some() => Err(ATOMIC_REQUIRED.into()),
+            false => {
+                let _ = sftp.remove_file(temp.clone()).await;
+                write_remote_file_in_place(sftp, &target, content).await
+            }
+        }
+    }
+    .await;
     if renamed.is_err() {
         let _ = sftp.remove_file(temp).await;
     }
@@ -1086,65 +1160,10 @@ async fn upload_local_file(
     match mode {
         SshTransferMode::Sftp => {
             let sftp = open_sftp_session(state, id).await?;
-            let resume_offset = if resume {
-                sftp.metadata(remote_path.to_string())
-                    .await
-                    .map(|metadata| metadata.len())
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            if resume_offset > total_bytes {
-                return Err(
-                    "Remote file is larger than the local upload; disable resume to overwrite it"
-                        .to_string(),
-                );
-            }
-            let mut remote_file = if resume_offset > 0 {
-                let mut file = sftp
-                    .open_with_flags(
-                        remote_path.to_string(),
-                        OpenFlags::CREATE | OpenFlags::WRITE,
-                    )
-                    .await
-                    .map_err(|error| format!("Failed to resume remote file: {error}"))?;
-                file.seek(SeekFrom::Start(resume_offset))
-                    .await
-                    .map_err(|error| format!("Failed to seek remote file: {error}"))?;
-                local_file
-                    .seek(SeekFrom::Start(resume_offset))
-                    .await
-                    .map_err(|error| format!("Failed to seek local file: {error}"))?;
-                file
-            } else {
-                sftp.create(remote_path.to_string())
-                    .await
-                    .map_err(|error| format!("Failed to create remote file: {error}"))?
-            };
-
-            let mut transferred_bytes = resume_offset;
-            let mut buffer = vec![0_u8; TRANSFER_CHUNK_SIZE];
-            loop {
-                let read = local_file
-                    .read(&mut buffer)
-                    .await
-                    .map_err(|error| format!("Failed to read local file: {error}"))?;
-                if read == 0 {
-                    break;
-                }
-                remote_file
-                    .write_all(&buffer[..read])
-                    .await
-                    .map_err(|error| format!("Failed to upload file over SFTP: {error}"))?;
-                transferred_bytes += read as u64;
-                reporter.progress(transferred_bytes);
-            }
-            remote_file
-                .shutdown()
-                .await
-                .map_err(|error| format!("Failed to finalize SFTP upload: {error}"))?;
+            let result =
+                sftp_upload(&sftp, local_file, local_path, remote_path, resume, reporter).await;
             let _ = sftp.close().await;
-            Ok(transferred_bytes)
+            result
         }
         SshTransferMode::Scp => {
             scp_upload(
@@ -1160,6 +1179,222 @@ async fn upload_local_file(
             Ok(total_bytes)
         }
     }
+}
+
+// No seek-by-length. Read exactly the same number of bytes from both open
+// handles, leaving both positioned at the first byte that still needs copying.
+async fn compare_prefix(
+    source: &mut (impl AsyncRead + Unpin),
+    destination: &mut (impl AsyncRead + Unpin),
+    mut left: u64,
+) -> Result<(), String> {
+    let mut a = vec![0; TRANSFER_CHUNK_SIZE];
+    let mut b = vec![0; TRANSFER_CHUNK_SIZE];
+    while left > 0 {
+        let n = left.min(TRANSFER_CHUNK_SIZE as u64) as usize;
+        source
+            .read_exact(&mut a[..n])
+            .await
+            .map_err(|e| format!("Cannot verify source: {e}"))?;
+        destination
+            .read_exact(&mut b[..n])
+            .await
+            .map_err(|e| format!("Cannot verify destination: {e}"))?;
+        if a[..n] != b[..n] {
+            return Err(
+                "File contents differ. Use a new file or explicitly overwrite instead of resuming."
+                    .into(),
+            );
+        }
+        left -= n as u64;
+    }
+    Ok(())
+}
+
+async fn stream_sftp(
+    source: &mut (impl AsyncRead + Unpin),
+    destination: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    mut offset: u64,
+    total: Option<u64>,
+    reporter: &mut TransferReporter,
+) -> Result<u64, String> {
+    if total.is_some_and(|size| offset > size) {
+        return Err("Destination is larger than the source. Cannot resume.".into());
+    }
+    if offset > 0 {
+        compare_prefix(source, destination, offset).await?;
+        reporter.progress(offset);
+    }
+    let mut buf = vec![0; TRANSFER_CHUNK_SIZE];
+    loop {
+        let n = source
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("SFTP read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        offset += n as u64;
+        if total.is_some_and(|size| offset > size) {
+            return Err("Source grew during SFTP transfer".into());
+        }
+        destination
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| format!("SFTP write failed: {e}"))?;
+        reporter.progress(offset);
+    }
+    if total.is_some_and(|size| offset != size) {
+        return Err("Source shrank during SFTP transfer".into());
+    }
+    destination
+        .flush()
+        .await
+        .map_err(|e| format!("SFTP flush failed: {e}"))?;
+    Ok(offset)
+}
+
+// Reopen both paths after a resume. This also catches a path replacement
+// while the original handles were open and same-size edits within a server's
+// (often one-second) mtime resolution. Keep verification cancellable.
+async fn verify_resume(
+    sftp: &SftpSession,
+    local: &Path,
+    remote: &str,
+    size: u64,
+) -> Result<(), String> {
+    let mut a = fs::File::open(local).await.map_err(|e| e.to_string())?;
+    let mut b = sftp.open(remote).await.map_err(|e| e.to_string())?;
+    compare_prefix(&mut a, &mut b, size).await?;
+    if a.metadata().await.map_err(|e| e.to_string())?.len() != size
+        || b.metadata().await.map_err(|e| e.to_string())?.size != Some(size)
+    {
+        return Err("File size changed while verifying resume".into());
+    }
+    b.close().await.map_err(|e| e.to_string())
+}
+
+async fn sftp_upload(
+    sftp: &SftpSession,
+    mut local: fs::File,
+    local_path: &Path,
+    remote_path: &str,
+    resume: bool,
+    reporter: &mut TransferReporter,
+) -> Result<u64, String> {
+    let source = local.metadata().await.map_err(|e| e.to_string())?;
+    let size = source.len();
+    let (mut remote, offset) = if resume {
+        // Never convert a failed stat to an overwrite. Missing destinations
+        // are created exclusively so a file appearing during the open wins.
+        let flags = OpenFlags::READ | OpenFlags::WRITE | OpenFlags::APPEND;
+        let flags = match sftp.symlink_metadata(remote_path).await {
+            Ok(meta) if meta.is_regular() => flags,
+            Ok(_) => return Err("Only regular remote files can be resumed".into()),
+            Err(russh_sftp::client::error::Error::Status(s))
+                if s.status_code == StatusCode::NoSuchFile =>
+            {
+                flags | OpenFlags::CREATE | OpenFlags::EXCLUDE
+            }
+            Err(e) => return Err(format!("Cannot inspect remote destination: {e}")),
+        };
+        let file = sftp
+            .open_with_flags(remote_path, flags)
+            .await
+            .map_err(|e| format!("Cannot open remote file for resume: {e}"))?;
+        let n = file
+            .metadata()
+            .await
+            .map_err(|e| e.to_string())?
+            .size
+            .ok_or("Unknown remote file size. Cannot resume.")?;
+        (file, n)
+    } else {
+        (
+            sftp.create(remote_path)
+                .await
+                .map_err(|e| format!("Cannot create remote file: {e}"))?,
+            0,
+        )
+    };
+    stream_sftp(&mut local, &mut remote, offset, Some(size), reporter).await?;
+    remote
+        .close()
+        .await
+        .map_err(|e| format!("Failed to finalize SFTP upload: {e}"))?;
+    if resume {
+        let after = fs::metadata(local_path).await.map_err(|e| e.to_string())?;
+        if after.len() != size || after.modified().ok() != source.modified().ok() {
+            return Err("Local file changed during upload".into());
+        }
+        verify_resume(sftp, local_path, remote_path, size).await?;
+    }
+    Ok(size)
+}
+
+async fn sftp_download(
+    sftp: &SftpSession,
+    remote_path: &str,
+    local_path: &Path,
+    expected: Option<u64>,
+    resume: bool,
+    reporter: &mut TransferReporter,
+) -> Result<u64, String> {
+    let mut remote = sftp
+        .open(remote_path)
+        .await
+        .map_err(|e| format!("Failed to open remote file: {e}"))?;
+    let source = match remote.metadata().await {
+        Ok(meta) => meta,
+        // Ordinary downloads can still stream from a minimal SFTP server
+        // without FSTAT support. A resume must have a verifiable length.
+        Err(_) if !resume => FileAttributes::empty(),
+        Err(e) => return Err(format!("Cannot inspect remote source: {e}")),
+    };
+    if resume && source.size.is_none() {
+        return Err("Unknown remote file size. Cannot resume.".into());
+    }
+    if matches!((expected,source.size), (Some(a),Some(b)) if a != b) {
+        return Err("Remote file size changed since selection".into());
+    }
+    let total = source.size.or(expected);
+    reporter.total_bytes = total;
+    let mut options = fs::OpenOptions::new();
+    if resume {
+        match fs::symlink_metadata(local_path).await {
+            Ok(meta) if meta.is_file() => (),
+            Ok(_) => return Err("Only regular local files can be resumed".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                options.create_new(true);
+            }
+            Err(e) => return Err(format!("Cannot inspect local destination: {e}")),
+        }
+        options.read(true).append(true);
+    } else {
+        options.write(true).create_new(true);
+    }
+    let mut local = options
+        .open(local_path)
+        .await
+        .map_err(|e| format!("Cannot open local destination: {e}"))?;
+    let offset = local.metadata().await.map_err(|e| e.to_string())?.len();
+    let n = stream_sftp(&mut remote, &mut local, offset, total, reporter).await?;
+    remote
+        .close()
+        .await
+        .map_err(|e| format!("Failed to finalize SFTP download: {e}"))?;
+    drop(local);
+    if resume {
+        let after = sftp
+            .metadata(remote_path)
+            .await
+            .map_err(|e| e.to_string())?;
+        if after.size != source.size || after.mtime != source.mtime {
+            return Err("Remote file changed during download".into());
+        }
+        verify_resume(sftp, local_path, remote_path, n).await?;
+    }
+    Ok(n)
 }
 
 /// Download one remote file into `local_dir` (the default download folder when
@@ -1243,59 +1478,17 @@ async fn download_remote_file(
     match mode {
         SshTransferMode::Sftp => {
             let sftp = open_sftp_session(state, id).await?;
-            let mut remote_file = sftp
-                .open(remote_path.to_string())
-                .await
-                .map_err(|error| format!("Failed to open remote file: {error}"))?;
-            let resume_offset = if resume {
-                fs::metadata(destination_path)
-                    .await
-                    .map(|metadata| metadata.len())
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            if total_bytes.is_some_and(|total| resume_offset > total) {
-                return Err("Local file is larger than the remote download; disable resume to create a new copy".to_string());
-            }
-            if resume_offset > 0 {
-                remote_file
-                    .seek(SeekFrom::Start(resume_offset))
-                    .await
-                    .map_err(|error| format!("Failed to seek remote file: {error}"))?;
-            }
-            let mut local_file = fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(resume_offset > 0)
-                .truncate(resume_offset == 0)
-                .open(destination_path)
-                .await
-                .map_err(|error| format!("Failed to create local file: {error}"))?;
-            let mut buffer = vec![0_u8; TRANSFER_CHUNK_SIZE];
-            let mut transferred_bytes = resume_offset;
-
-            loop {
-                let read = remote_file
-                    .read(&mut buffer)
-                    .await
-                    .map_err(|error| format!("Failed to download file over SFTP: {error}"))?;
-                if read == 0 {
-                    break;
-                }
-                local_file
-                    .write_all(&buffer[..read])
-                    .await
-                    .map_err(|error| format!("Failed to write local file: {error}"))?;
-                transferred_bytes += read as u64;
-                reporter.progress(transferred_bytes);
-            }
-            remote_file
-                .shutdown()
-                .await
-                .map_err(|error| format!("Failed to finalize SFTP download: {error}"))?;
+            let result = sftp_download(
+                &sftp,
+                remote_path,
+                destination_path,
+                total_bytes,
+                resume,
+                reporter,
+            )
+            .await;
             let _ = sftp.close().await;
-            Ok(transferred_bytes)
+            result
         }
         SshTransferMode::Scp => {
             if resume {
@@ -1345,6 +1538,197 @@ mod tests {
         tokio::net::UnixStream::from_std(ours).ok()
     }
 
+    #[tokio::test]
+    async fn sftp_prefix_requires_all_bytes_to_match_before_writing() {
+        let mut reporter =
+            TransferReporter::silent(SshTransferDirection::Download, SshTransferMode::Sftp);
+        let source = vec![b'a'; TRANSFER_CHUNK_SIZE * 2];
+        let mut existing = vec![b'a'; TRANSFER_CHUNK_SIZE + 10];
+        existing[TRANSFER_CHUNK_SIZE + 9] = b'b';
+        let mut dest = std::io::Cursor::new(existing.clone());
+        let result = stream_sftp(
+            &mut source.as_slice(),
+            &mut dest,
+            existing.len() as u64,
+            Some(source.len() as u64),
+            &mut reporter,
+        )
+        .await;
+        assert!(result.unwrap_err().contains("differ"));
+        assert_eq!(dest.into_inner(), existing);
+
+        for total in [0, 1, 7] {
+            let mut target = std::io::Cursor::new(vec![]);
+            assert!(stream_sftp(
+                &mut &b"abcdef"[..],
+                &mut target,
+                0,
+                Some(total),
+                &mut reporter
+            )
+            .await
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn sftp_cancelled_copy_resumes_only_from_a_matching_source() {
+        let mut reporter =
+            TransferReporter::silent(SshTransferDirection::Download, SshTransferMode::Sftp);
+        let (mut input, mut source) = tokio::io::duplex(8);
+        input.write_all(b"abc").await.unwrap();
+        let mut dest = std::io::Cursor::new(Vec::new());
+        // Drop the transfer while it is waiting for the second chunk.
+        tokio::select! {
+            biased;
+            result = stream_sftp(&mut source, &mut dest, 0, Some(6), &mut reporter) => panic!("unexpected completion: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(dest.get_ref(), b"abc");
+        dest.set_position(0);
+        assert!(
+            stream_sftp(&mut &b"XYZdef"[..], &mut dest, 3, Some(6), &mut reporter)
+                .await
+                .is_err()
+        );
+        assert_eq!(dest.get_ref(), b"abc");
+        dest.set_position(0);
+        assert_eq!(
+            stream_sftp(&mut &b"abcdef"[..], &mut dest, 3, Some(6), &mut reporter)
+                .await
+                .unwrap(),
+            6
+        );
+        assert_eq!(dest.get_ref(), b"abcdef");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sftp_resume_verifies_both_directions_without_expected_size() {
+        let Some(stream) = local_sftp_stream() else {
+            eprintln!("skipped: no local sftp-server");
+            return;
+        };
+        let sftp = SftpSession::new(stream).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("source");
+        let dst = root.path().join("destination");
+        for direction in [SshTransferDirection::Upload, SshTransferDirection::Download] {
+            for (original, existing, success) in [
+                ("abcdef", Some("abc"), true),
+                ("abcdef", Some("XYZ"), false),
+                ("abcdef", Some("ABCDEF"), false),
+                ("abcdef", Some("abcdefghij"), false),
+                ("abcdef", Some("abcdef"), true),
+                ("abcdef", Some(""), true),
+                ("", Some(""), true),
+                ("", Some("x"), false),
+                ("abcdef", None, true),
+            ] {
+                std::fs::write(&src, original).unwrap();
+                if let Some(existing) = existing {
+                    std::fs::write(&dst, existing).unwrap();
+                } else {
+                    std::fs::remove_file(&dst).unwrap();
+                }
+                let mut reporter = TransferReporter::silent(direction, SshTransferMode::Sftp);
+                let result = match direction {
+                    SshTransferDirection::Upload => {
+                        sftp_upload(
+                            &sftp,
+                            fs::File::open(&src).await.unwrap(),
+                            &src,
+                            dst.to_str().unwrap(),
+                            true,
+                            &mut reporter,
+                        )
+                        .await
+                    }
+                    SshTransferDirection::Download => {
+                        sftp_download(
+                            &sftp,
+                            src.to_str().unwrap(),
+                            &dst,
+                            None,
+                            true,
+                            &mut reporter,
+                        )
+                        .await
+                    }
+                };
+                assert_eq!(result.is_ok(), success, "prefix {existing:?}: {result:?}");
+                if success {
+                    assert_eq!(result.unwrap(), original.len() as u64);
+                }
+                assert_eq!(std::fs::read_to_string(&src).unwrap(), original);
+                assert_eq!(
+                    std::fs::read_to_string(&dst).unwrap(),
+                    if success { original } else { existing.unwrap() }
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quick_edit_review_preserves_bytes_and_rejects_external_changes() {
+        let Some(stream) = local_sftp_stream() else {
+            eprintln!("skipped: no local sftp-server");
+            return;
+        };
+        let sftp = SftpSession::new(stream).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("review.conf");
+        let path = file.to_str().unwrap();
+        let open = || async { Ok(RawSftpSession::new(local_sftp_stream().unwrap())) };
+        assert_eq!(read_remote_text(&sftp, path, true).await.unwrap(), None);
+        let new = "中文\r\n\tA | B  \r\n";
+        write_remote_file_atomically(
+            &sftp,
+            open,
+            path,
+            new.as_bytes(),
+            Some(ReviewedFile::Missing),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_remote_text(&sftp, path, true)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(new)
+        );
+        let reviewed = Some(ReviewedFile::Existing(new));
+        std::fs::write(&file, new.replace('A', "X")).unwrap();
+        for stale in [Some(ReviewedFile::Missing), reviewed] {
+            assert_eq!(
+                write_remote_file_atomically(&sftp, open, path, b"oops", stale)
+                    .await
+                    .unwrap_err(),
+                FILE_CHANGED
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            new.replace('A', "X")
+        );
+        std::fs::write(&file, new).unwrap();
+        let no_atomic = || async { Err("no extension".into()) };
+        assert!(
+            write_remote_file_atomically(&sftp, no_atomic, path, b"oops", reviewed)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        let updated = "\t第一行\r\n第二行\r\n";
+        write_remote_file_atomically(&sftp, open, path, updated.as_bytes(), reviewed)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), updated.as_bytes());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn quick_edit_save_replaces_the_file_atomically() {
@@ -1374,6 +1758,7 @@ mod tests {
             },
             link.to_str().unwrap(),
             b"short\n",
+            None,
         )
         .await
         .unwrap();
