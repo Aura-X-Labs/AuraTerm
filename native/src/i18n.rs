@@ -134,6 +134,17 @@ impl Language {
                 "有选区时 Ctrl+C 复制文字，无选区时中断当前命令。"
             }
             "Paste with Ctrl+V" => "Ctrl+V 粘贴",
+            "Paste" => "粘贴",
+            "Clear screen" => "清屏",
+            "Allow terminal clipboard writes (OSC 52)" => "允许终端写入剪贴板（OSC 52）",
+            "Option as Meta" => "将 Option 用作 Meta",
+            "Left" => "左侧",
+            "Right" => "右侧",
+            "Both" => "两侧",
+            "SSH Agent" => "SSH 代理",
+            "SSH config" => "SSH 配置",
+            "Invalid ProxyJump in SSH config" => "SSH 配置中的 ProxyJump 无效",
+            "Forward agent to trusted destination" => "向受信任的目标主机转发 SSH 代理",
             "Paste with middle click" => "鼠标中键粘贴",
             "Shortcuts" => "快捷键",
             "Appearance" => "外观",

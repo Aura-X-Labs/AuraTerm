@@ -31,6 +31,8 @@ pub(super) type Sender = async_channel::Sender<Prompt>;
 /// One host's optional form input. Never part of a serializable route.
 #[derive(Default)]
 pub struct LoginInput {
+    /// Explicit per-connection opt-in. Never persisted or applied to jump hosts.
+    pub forward_agent: bool,
     pub password: Option<Zeroizing<String>>,
     pub key_file: Option<std::path::PathBuf>,
     pub passphrase: Option<Zeroizing<String>>,
@@ -135,17 +137,30 @@ impl Credentials {
                 Some(path) => path,
                 None => ask(tx, host, Question::KeyFile).await?.into(),
             };
-            Zeroizing::new(std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(path).map(Zeroizing::new))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?
         };
         let passphrase = self.input.passphrase.take();
-        let decoded = match auth::decode_private_key(&pem, None) {
+        // Private-key decryption can take seconds. Keep the shared reactor
+        // responsive for established connections and cancellation.
+        let (pem, decoded) = tokio::task::spawn_blocking(move || {
+            let result = auth::decode_private_key(&pem, None);
+            (pem, result)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let decoded = match decoded {
             Ok(k) => k,
             Err(_) => {
                 let pass = match passphrase {
                     Some(pass) => pass,
                     None => Zeroizing::new(ask(tx, host, Question::Passphrase).await?),
                 };
-                auth::decode_private_key(&pem, Some(&pass))?
+                tokio::task::spawn_blocking(move || auth::decode_private_key(&pem, Some(&pass)))
+                    .await
+                    .map_err(|e| e.to_string())??
             }
         };
         let key = Arc::new(decoded);
@@ -160,7 +175,7 @@ impl Credentials {
     ) -> Result<(), String> {
         use MethodKind::{KeyboardInteractive, Password, PublicKey};
         let mut step = match host.auth_type {
-            Auth::Key | Auth::KeyPassword => PublicKey,
+            Auth::Agent | Auth::Key | Auth::KeyPassword => PublicKey,
             Auth::Password => Password,
             Auth::Mfa => KeyboardInteractive,
         };
@@ -168,6 +183,11 @@ impl Credentials {
         let mut tried_interactive = false;
         for _ in 0..4 {
             let result = match step {
+                PublicKey if host.auth_type == Auth::Agent => {
+                    auraterm_protocols::ssh_agent::try_agent_identities(session, &host.user)
+                        .await
+                        .map_err(|e| e.into_message())?
+                }
                 PublicKey => {
                     auth::authenticate_with_decoded_key(
                         session,
@@ -189,7 +209,11 @@ impl Credentials {
                     session
                         .authenticate_password(
                             host.user.clone(),
-                            self.input.password.as_deref().unwrap().clone(),
+                            self.input
+                                .password
+                                .as_deref()
+                                .ok_or("Missing password")?
+                                .clone(),
                         )
                         .await
                         .map_err(|e| e.to_string())?

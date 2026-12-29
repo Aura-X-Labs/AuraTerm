@@ -102,7 +102,9 @@ impl Notices {
             } else {
                 &mut self.results
             };
-            all.push(queue.pop_front().unwrap().1);
+            if let Some((_, notice)) = queue.pop_front() {
+                all.push(notice);
+            }
         }
         all.extend(
             self.regular

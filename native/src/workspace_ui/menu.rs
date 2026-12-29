@@ -226,15 +226,22 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.act(Action::Focus(index), w, cx);
-        self.open_menu(
-            Origin::Pane(anchor),
-            vec![
-                Item::new("Move to New Tab", "", Cmd::Act(Action::DetachPane)),
+        let mut items = vec![
+            Item::new("Copy", "", Cmd::CopySelection),
+            Item::new("Paste", "", Cmd::PasteClipboard),
+            Item::new("Clear screen", "", Cmd::ClearScreen),
+            Item::new("Find", "Ctrl ⇧ F", Cmd::Find),
+            Item::new("Split →", "", Cmd::Split(Edge::Right)).separated(),
+            Item::new("Split ↓", "", Cmd::Split(Edge::Bottom)),
+            Item::new("Reconnect", "", Cmd::Reconnect),
+        ];
+        if self.tabs.current().panes.len() > 1 {
+            items.extend([
+                Item::new("Move to New Tab", "", Cmd::Act(Action::DetachPane)).separated(),
                 Item::new("Unsplit All Panes", "", Cmd::Act(Action::Unsplit)),
-            ],
-            w,
-            cx,
-        );
+            ]);
+        }
+        self.open_menu(Origin::Pane(anchor), items, w, cx);
     }
 
     pub(super) fn show_quick_menu(

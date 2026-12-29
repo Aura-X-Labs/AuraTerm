@@ -17,6 +17,7 @@ pub use login::{LoginInput, Prompt, Question, probe_fingerprint};
 pub use loopback::numbered_echo;
 #[cfg(test)]
 mod tests;
+use crate::MutexExt as _;
 use crate::transport::route::{Auth, Host, Route};
 use auraterm_protocols::ssh_auth as auth;
 #[cfg(feature = "workflows")]
@@ -35,17 +36,25 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
-    thread,
     time::Duration,
 };
 use tokio::sync::{mpsc as input, oneshot, watch};
 use tokio::time::timeout;
 
 #[cfg(not(feature = "workflows"))]
-struct Pinned(String);
+struct Pinned(String, bool);
 #[cfg(not(feature = "workflows"))]
 impl client::Handler for Pinned {
     type Error = russh::Error;
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        auraterm_protocols::ssh_agent::forward(self.1, channel, reply).await;
+        Ok(())
+    }
     async fn check_server_key(
         &mut self,
         key: &russh::keys::PublicKeyOrCertificate,
@@ -161,21 +170,59 @@ fn network(e: impl std::fmt::Display) -> Failure {
     Failure::Network(e.to_string())
 }
 
+// Never block another session's reactor on the synchronous broker queue.
+async fn publish(tx: &mpsc::SyncSender<TerminalEvent>, event: TerminalEvent) -> Result<(), ()> {
+    match tx.try_send(event) {
+        Ok(()) => Ok(()),
+        Err(mpsc::TrySendError::Disconnected(_)) => Err(()),
+        Err(mpsc::TrySendError::Full(event)) => {
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || tx.send(event))
+                .await
+                .map_err(|_| ())?
+                .map_err(|_| ())
+        }
+    }
+}
+
+#[cfg(feature = "workflows")]
+pub fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    Ok(auraterm_services::runtime())
+}
+#[cfg(not(feature = "workflows"))]
+pub fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RT: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
 impl Worker {
     async fn attempt(&mut self, epoch: usize) -> Result<(), Failure> {
         let mut chain: Vec<Arc<Connection>> = Vec::new();
         #[cfg(feature = "workflows")]
         let link = Link::default();
+        let forward = self
+            .credentials
+            .last()
+            .is_some_and(|c| c.input.forward_agent);
         for (i, host) in self.port.route.hosts().enumerate() {
             let pin = host.host_fingerprint.clone();
             #[cfg(feature = "workflows")]
             let handler = if i == self.port.route.jump_hosts.len() {
-                link.handler(pin)
+                link.handler(pin, forward)
             } else {
-                Link::default().handler(pin)
+                Link::default().handler(pin, false)
             };
             #[cfg(not(feature = "workflows"))]
-            let handler = Pinned(pin);
+            let handler = Pinned(pin, forward && i == self.port.route.jump_hosts.len());
             let mut settings = client::Config::default();
             settings.keepalive_interval = Some(Duration::from_secs(15));
             settings.keepalive_max = 3;
@@ -222,7 +269,9 @@ impl Worker {
         {
             self.notice("Login succeeded but the password could not be saved");
         }
-        let session = chain.last().unwrap();
+        let session = chain
+            .last()
+            .ok_or_else(|| Failure::Stop("Missing SSH destination".into()))?;
         let size = *self.size.borrow_and_update();
         let mut channel = timeout(DEADLINE, async {
             let channel = session.channel_open_session().await?;
@@ -237,10 +286,12 @@ impl Worker {
                     &[],
                 )
                 .await?;
-            // Wait for both acknowledgements before accepting input or announcing reconnection.
+            // Require acknowledgements for the PTY, optional forwarding and shell.
             let mut channel = channel;
-            for request in 0..2 {
-                if request == 1 {
+            for request in 0..(if forward { 3 } else { 2 }) {
+                if request == 1 && forward {
+                    channel.agent_forward(true).await?;
+                } else if request > 0 {
                     channel.request_shell(true).await?;
                 }
                 loop {
@@ -248,7 +299,8 @@ impl Worker {
                         Some(ChannelMsg::Success) => break,
                         Some(ChannelMsg::Failure) => return Err(russh::Error::RequestDenied),
                         Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = self.out.send(TerminalEvent::Output(data.to_vec().into()));
+                            let _ = publish(&self.out, TerminalEvent::Output(data.to_vec().into()))
+                                .await;
                         }
                         None | Some(ChannelMsg::Close | ChannelMsg::Eof) => {
                             return Err(russh::Error::Disconnect);
@@ -263,7 +315,7 @@ impl Worker {
         .map_err(network)?
         .map_err(|e| match e {
             russh::Error::RequestDenied => {
-                Failure::Stop("SSH PTY or shell request rejected".into())
+                Failure::Stop("SSH PTY, agent forwarding or shell request rejected".into())
             }
             _ => network(e),
         })?;
@@ -298,16 +350,16 @@ impl Worker {
         self.connected_at = Some(std::time::Instant::now());
         self.generation.store(epoch, Ordering::Release);
         if epoch > 1 {
-            let _ = self.out.send(TerminalEvent::Reconnected);
+            let _ = publish(&self.out, TerminalEvent::Reconnected).await;
         }
         let mut exited = false;
         loop {
             tokio::select! {
                 message=channel.wait()=>match message{
                     Some(ChannelMsg::Data{data}|ChannelMsg::ExtendedData{data,..})=>{
-                        if self.out.send(TerminalEvent::Output(data.to_vec().into())).is_err(){return Ok(())}
+                        if publish(&self.out,TerminalEvent::Output(data.to_vec().into())).await.is_err(){return Ok(())}
                     }
-                    Some(ChannelMsg::Failure)=>return Err(Failure::Stop("SSH PTY or shell request rejected".into())),
+                    Some(ChannelMsg::Failure)=>return Err(Failure::Stop("SSH PTY, agent forwarding or shell request rejected".into())),
                     Some(ChannelMsg::ExitStatus{..}|ChannelMsg::ExitSignal{..})=>exited=true,
                     Some(ChannelMsg::Eof|ChannelMsg::Close)=>return Ok(()),
                     None if exited=>return Ok(()),
@@ -372,12 +424,14 @@ impl Worker {
                     }
                     let seconds = (1u64 << retries).min(30);
                     retries += 1;
-                    if self
-                        .out
-                        .send(TerminalEvent::Disconnected(format!(
+                    if publish(
+                        &self.out,
+                        TerminalEvent::Disconnected(format!(
                             "SSH reconnect {retries}/6 · {seconds}s · {e}"
-                        )))
-                        .is_err()
+                        )),
+                    )
+                    .await
+                    .is_err()
                     {
                         return Ok(());
                     }
@@ -399,7 +453,7 @@ impl LocalTerminalPort for SshPort {
         let (stop, cancel) = oneshot::channel();
         let (out, events) = mpsc::sync_channel(32);
         let generation = Arc::new(AtomicUsize::new(0));
-        let mut inputs = std::mem::take(&mut *self.initial.lock().unwrap());
+        let mut inputs = std::mem::take(&mut *self.initial.lock_recover());
         if !inputs.is_empty() && inputs.len() != self.route.hosts().count() {
             return Err("Invalid SSH login count".into());
         }
@@ -411,7 +465,7 @@ impl LocalTerminalPort for SshPort {
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        credentials.last_mut().unwrap().key = self.key.clone();
+        credentials.last_mut().ok_or("Missing SSH login")?.key = self.key.clone();
         let mut worker = Worker {
             port: self.clone(),
             #[cfg(feature = "workflows")]
@@ -423,24 +477,19 @@ impl LocalTerminalPort for SshPort {
             generation: generation.clone(),
             out,
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
-        thread::spawn(move || {
-            let result = runtime.block_on(async {
-                tokio::select! {biased; _=cancel=>Ok(()),result=worker.run()=>result}
-            });
+        let runtime = runtime()?;
+        runtime.spawn(async move {
+            let result = tokio::select! {biased; _=cancel=>Ok(()),result=worker.run()=>result};
             worker.generation.store(0, Ordering::Release);
             #[cfg(feature = "workflows")]
             if let Some(flow) = crate::workflows::current() {
-                runtime.block_on(auraterm_services::ssh::native_link::detach(
-                    &flow.app, &worker.id,
-                ));
+                auraterm_services::ssh::native_link::detach(&flow.app, &worker.id).await;
             }
-            let _ = worker.out.send(TerminalEvent::Exit(
-                result.err().unwrap_or_else(|| "SSH closed".into()),
-            ));
+            let _ = publish(
+                &worker.out,
+                TerminalEvent::Exit(result.err().unwrap_or_else(|| "SSH closed".into())),
+            )
+            .await;
         });
         Ok(Box::new(Handle {
             budget: InputBudget::default(),

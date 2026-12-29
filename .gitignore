@@ -37,6 +37,7 @@ docs
 *.docx
 
 AGENTS.md
+!/AGENTS.md
 .codefactory/*
 
 settings.json

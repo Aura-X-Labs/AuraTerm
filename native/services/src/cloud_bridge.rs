@@ -173,6 +173,7 @@ enum AgentTransport {
 
 #[derive(Default)]
 pub(crate) struct BridgeInner {
+    pub(crate) sharing_changed: tokio::sync::watch::Sender<()>,
     pub(crate) device: Option<DeviceConfig>,
     pending: Option<PendingEnrollment>,
     pub(crate) shares: HashMap<String, SharedSession>,
@@ -858,6 +859,7 @@ pub(crate) async fn unbind(app: &ServiceContext, state: &CloudBridgeState) -> Re
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
         inner.device = None;
         inner.transport = None;
+        inner.sharing_changed.send_replace(());
         inner.shares.drain().map(|(_, share)| share).collect()
     };
     for share in removed {
@@ -879,6 +881,7 @@ pub(crate) async fn pause(state: &CloudBridgeState) -> Result<(), String> {
             .drain()
             .map(|(_, share)| share)
             .collect::<Vec<_>>();
+        inner.sharing_changed.send_replace(());
         (device, shares)
     };
     for share in &shares {
@@ -1530,7 +1533,10 @@ async fn process_inbound_frame(
         let local_id = guard.shares.iter().find_map(|(local_id, share)| {
             (share.cloud_session_id == cloud_id).then(|| local_id.clone())
         });
-        local_id.and_then(|local_id| guard.shares.remove(&local_id))
+        local_id.and_then(|local_id| {
+            guard.sharing_changed.send_replace(());
+            guard.shares.remove(&local_id)
+        })
     } else {
         None
     };
@@ -1823,12 +1829,10 @@ pub async fn cloud_bridge_share_session(
         console_viewer_count: 0,
         console_controller_count: 0,
     };
-    state
-        .inner
-        .lock()
-        .map_err(|e| e.to_string())?
-        .shares
-        .insert(
+    {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.sharing_changed.send_replace(());
+        inner.shares.insert(
             local_session_id.clone(),
             SharedSession {
                 cloud_session_id: shared.session_id,
@@ -1844,6 +1848,7 @@ pub async fn cloud_bridge_share_session(
                 last_input_seq: 0,
             },
         );
+    }
     spawn_output_pump(
         state.client.clone(),
         Arc::clone(&state.inner),
@@ -2072,6 +2077,7 @@ pub async fn cloud_bridge_stop_share(
             .shares
             .remove(&local_session_id)
             .ok_or_else(|| "Serial session is not shared.".to_string())?;
+        inner.sharing_changed.send_replace(());
         (device, share)
     };
     state.port.unsubscribe_rx(&share.subscription);
@@ -2313,6 +2319,16 @@ fn share_status_view(local: &str, share: &SharedSession, allow_remote_send: bool
         console_viewer_count,
         console_controller_count,
     }
+}
+
+/// Subscribe before reading the initial snapshot to avoid missing a change.
+pub fn sharing_changes(state: State<'_, CloudBridgeState>) -> tokio::sync::watch::Receiver<()> {
+    state
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .sharing_changed
+        .subscribe()
 }
 
 /// Session IDs only. The title bar never needs invite codes, tokens or peer details.

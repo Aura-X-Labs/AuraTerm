@@ -60,7 +60,7 @@ pub enum CloseReason {
 pub struct OpenTerminalRequest {
     pub session_id: String,
     pub size: TerminalSize,
-    /// Resolved shell path (see `resolve_local_shell_path` in `main.rs`).
+    /// Explicit executable. Empty selects the default login shell on Unix.
     pub shell_path: String,
     /// Optional working directory; ignored unless it is an existing directory.
     pub cwd: Option<String>,
@@ -147,7 +147,9 @@ impl PtyLease {
             if !sessions.get(&self.id).is_some_and(|e| self.owns(e)) {
                 return Ok(());
             }
-            let entry = sessions.remove(&self.id).unwrap();
+            let Some(entry) = sessions.remove(&self.id) else {
+                return Ok(());
+            };
             broker.hub.retire_pty(&self.id, &entry.audience);
             entry
         };
@@ -561,15 +563,30 @@ impl LocalTerminalPort for PortablePtyAdapter {
         &self,
         request: &OpenTerminalRequest,
     ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
-        #[cfg(unix)]
-        let mut command = {
-            let mut command = CommandBuilder::new_default_prog();
-            command.env("SHELL", &request.shell_path);
-            command
-        };
+        Self::open_shell(request, None)
+    }
+}
 
+impl PortablePtyAdapter {
+    pub fn open_shell(
+        request: &OpenTerminalRequest,
+        version: Option<&str>,
+    ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
+        // Only the implicit default is a login shell. An explicit path must
+        // resolve to that program or report an error, never silently fall back.
+        #[cfg(unix)]
+        let mut command = if request.shell_path.is_empty() {
+            CommandBuilder::new_default_prog()
+        } else {
+            let mut cmd = CommandBuilder::new(&request.shell_path);
+            cmd.env("SHELL", &request.shell_path);
+            cmd
+        };
         #[cfg(windows)]
         let mut command = CommandBuilder::new(&request.shell_path);
+        if let Some(version) = version {
+            command.env("TERM_PROGRAM_VERSION", version);
+        }
 
         if let Some(dir) = &request.cwd {
             if std::path::Path::new(dir).is_dir() {
@@ -656,6 +673,8 @@ impl PortablePtyAdapter {
         mut command: CommandBuilder,
     ) -> Result<Box<dyn TerminalHandle>, TerminalError> {
         command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        command.env("TERM_PROGRAM", "AuraTerm");
         let pty_pair = native_pty_system()
             .openpty(PtySize {
                 rows: size.rows,
@@ -1361,6 +1380,33 @@ mod tests {
         let ticket = broker.begin_open("s1");
         broker.open_started(&ticket, open_request("s1")).unwrap();
         assert!(broker.contains("s1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_shell_receives_terminal_environment() {
+        let mut request = open_request("env");
+        request.shell_path = "/usr/bin/env".into();
+        let mut handle = PortablePtyAdapter::open_shell(&request, Some("test-version")).unwrap();
+        let events = handle.take_events().unwrap();
+        let mut bytes = Vec::new();
+        while let Ok(TerminalEvent::Output(chunk)) = events.recv_timeout(Duration::from_secs(3)) {
+            bytes.extend_from_slice(&chunk);
+        }
+        let env = String::from_utf8_lossy(&bytes);
+        for expected in [
+            "SHELL=/usr/bin/env",
+            "COLORTERM=truecolor",
+            "TERM_PROGRAM=AuraTerm",
+            "TERM_PROGRAM_VERSION=test-version",
+        ] {
+            assert!(
+                env.lines().any(|line| line == expected),
+                "missing {expected}"
+            );
+        }
+        request.shell_path = "/nonexistent/auraterm-shell".into();
+        assert!(PortablePtyAdapter.open(&request).is_err());
     }
 
     /// A paste larger than the PTY input buffer, sent while the foreground

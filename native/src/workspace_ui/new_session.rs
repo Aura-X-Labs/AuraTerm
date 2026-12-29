@@ -80,7 +80,7 @@ fn choices(sandbox: bool) -> &'static [Choice] {
 }
 
 mod history;
-mod quick;
+pub(super) mod quick;
 pub(super) use history::History;
 use history::Recent;
 pub(super) use quick::SshDraft;

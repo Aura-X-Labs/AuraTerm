@@ -348,6 +348,8 @@ impl Profile {
                 "ctrlCCopy",
                 "copyOnSelect",
                 "ctrlVPaste",
+                "optionAsMeta",
+                "osc52Copy",
                 "middleClickPaste",
                 "showInputBar",
                 "restoreTabsOnStartup",
@@ -436,10 +438,10 @@ impl Profile {
             .find_map(|k| session.get(*k))
             .cloned()
             .unwrap_or(json!({}));
-        if v.get("netPort").is_some() {
-            v["port"] = v["netPort"].take()
+        let config = v.as_object_mut().ok_or("Invalid connection")?;
+        if let Some(port) = config.remove("netPort") {
+            config.insert("port".into(), port);
         }
-        v.as_object_mut().unwrap().remove("netPort");
         for (key, default) in [
             ("host", json!("")),
             ("port", json!(0)),

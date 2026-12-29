@@ -4,6 +4,7 @@ mod pane;
 mod probe;
 mod title_icons;
 mod workspace_ui;
+use auraterm_native::MutexExt as _;
 use auraterm_native::workspace::Workspace;
 use auraterm_session_core::{
     pty_broker::{
@@ -52,7 +53,7 @@ fn start_pane(
         #[cfg(windows)]
         shell_path: std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
         #[cfg(unix)]
-        shell_path: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
+        shell_path: String::new(),
         cwd,
     };
     if let Some(path) = shell.filter(|p| !p.is_empty()) {
@@ -156,10 +157,10 @@ impl Desktop {
                         let pane = &panes[current];
                         let ready = pane.read(cx).focused_at_draw
                             && pane.read(cx).focus.is_focused(window)
-                            && pane.read(cx).session.screen.lock().unwrap().bytes > 0;
+                            && pane.read(cx).session.screen.lock_recover().bytes > 0;
                         if start.elapsed() > Duration::from_secs(20) {
                             let view = pane.read(cx);
-                            let screen = view.session.screen.lock().unwrap();
+                            let screen = view.session.screen.lock_recover();
                             let marker = format!("AURA_OK_{current} 中文");
                             let grid = screen.model.snapshot().lines.iter().any(|row| {
                                 row.iter()

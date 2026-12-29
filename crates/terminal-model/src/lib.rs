@@ -10,7 +10,8 @@ use alacritty_terminal::index::{Column, Line, Point};
 pub use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::cell::{Cell as GridCell, LineLength};
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{point_to_viewport, viewport_to_point, Config, Osc52, TermMode};
+pub use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::{point_to_viewport, viewport_to_point, Config, Osc52};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 pub use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use alacritty_terminal::Term;
@@ -73,6 +74,10 @@ fn push_search_char(text: &mut String, c: char) {
 pub enum MouseAction {
     Press,
     Release,
+    MiddlePress,
+    MiddleRelease,
+    RightPress,
+    RightRelease,
     Drag,
     Motion,
     WheelUp,
@@ -86,9 +91,15 @@ impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         if matches!(
             event,
-            Event::PtyWrite(_) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_)
+            Event::ClipboardStore(..)
+                | Event::PtyWrite(_)
+                | Event::ColorRequest(..)
+                | Event::TextAreaSizeRequest(_)
         ) {
-            self.0.lock().unwrap().push(event);
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
         }
     }
 }
@@ -125,6 +136,8 @@ pub struct TerminalModel {
     parser: Processor,
     replies: Replies,
     palette: Colors,
+    clipboard: Option<String>,
+    osc52_copy: bool,
 }
 
 impl TerminalModel {
@@ -132,6 +145,7 @@ impl TerminalModel {
         let replies = Replies::default();
         let config = Config {
             scrolling_history: 10_000,
+            kitty_keyboard: true,
             osc52: Osc52::Disabled,
             ..Config::default()
         };
@@ -141,6 +155,8 @@ impl TerminalModel {
             viewport: None,
             changed: true,
             palette: Colors::default(),
+            clipboard: None,
+            osc52_copy: false,
             parser: Processor::new(),
             replies,
         }
@@ -170,7 +186,12 @@ impl TerminalModel {
         self.term.set_options(Config {
             default_cursor_style: cursor,
             scrolling_history: history.min(100_000),
-            osc52: Osc52::Disabled,
+            kitty_keyboard: true,
+            osc52: if self.osc52_copy {
+                Osc52::OnlyCopy
+            } else {
+                Osc52::Disabled
+            },
             ..Config::default()
         });
         let rgb = |v: u32| Rgb {
@@ -184,6 +205,30 @@ impl TerminalModel {
         self.palette[NamedColor::Foreground] = fg.map(rgb);
         self.palette[NamedColor::Background] = bg.map(rgb);
         self.palette[NamedColor::Cursor] = cursor_color.map(rgb);
+    }
+
+    /// Applied on the next configure_display. Clipboard reads stay disabled.
+    pub fn allow_clipboard_copy(&mut self, enabled: bool) {
+        self.osc52_copy = enabled;
+        if !enabled {
+            self.clipboard = None;
+        }
+    }
+
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
+    }
+
+    pub fn keyboard_mode(&self) -> TermMode {
+        *self.term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL
+    }
+
+    pub fn clear_screen(&mut self) {
+        use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+        self.term.clear_screen(ClearMode::All);
+        self.term.goto(0, 0);
+        self.scroll_to_bottom();
+        self.invalidate();
     }
 
     fn invalidate(&mut self) {
@@ -407,7 +452,9 @@ impl TerminalModel {
         }
         let sgr = mode.contains(TermMode::SGR_MOUSE);
         let button = match action {
-            Release if !sgr => 3,
+            Release | MiddleRelease | RightRelease if !sgr => 3,
+            MiddlePress | MiddleRelease => 1,
+            RightPress | RightRelease => 2,
             Press | Release => 0,
             Drag if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => 32,
             Motion if mode.contains(TermMode::MOUSE_MOTION) => 35,
@@ -417,7 +464,11 @@ impl TerminalModel {
         } + 16 * ctrl as u8
             + 8 * alt as u8;
         if sgr {
-            let suffix = if action == Release { 'm' } else { 'M' };
+            let suffix = if matches!(action, Release | MiddleRelease | RightRelease) {
+                'm'
+            } else {
+                'M'
+            };
             return Some(format!("\x1b[<{button};{};{}{suffix}", x + 1, y + 1).into_bytes());
         }
         let utf8 = mode.contains(TermMode::UTF8_MOUSE);
@@ -427,7 +478,7 @@ impl TerminalModel {
         let mut bytes = vec![27, b'[', b'M', button + 32];
         for coordinate in [x, y] {
             if utf8 {
-                let ch = char::from_u32(coordinate as u32 + 33).unwrap();
+                let ch = char::from_u32(coordinate as u32 + 33)?;
                 bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
             } else {
                 bytes.push(coordinate as u8 + 33);
@@ -450,8 +501,18 @@ impl TerminalModel {
     /// Drain exactly once, in parser order. Pixel dimensions are unknown here.
     pub fn take_replies(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        for event in self.replies.0.lock().unwrap().drain(..) {
+        for event in self
+            .replies
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+        {
             let reply = match event {
+                Event::ClipboardStore(_, text) if self.osc52_copy => {
+                    self.clipboard = Some(text);
+                    continue;
+                }
                 Event::PtyWrite(text) => text,
                 Event::ColorRequest(index, format) => {
                     let [_, r, g, b] = self.term.colors()[index]
@@ -472,6 +533,89 @@ impl TerminalModel {
             bytes.extend_from_slice(reply.as_bytes());
         }
         bytes
+    }
+
+    fn viewport_point(&self, (col, row): (usize, usize)) -> Point {
+        let mut p = viewport_to_point(
+            self.term.grid().display_offset(),
+            Point::new(
+                row.min(self.term.screen_lines() - 1),
+                Column(col.min(self.term.columns() - 1)),
+            ),
+        );
+        if p.column.0 > 0 && self.term.grid()[p].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            p.column -= 1;
+        }
+        p
+    }
+
+    pub fn click_range(&self, at: (usize, usize), line: bool) -> ((usize, usize), (usize, usize)) {
+        let point = self.viewport_point(at);
+        let left = if line {
+            self.term.line_search_left(point)
+        } else {
+            self.term.semantic_search_left(point)
+        };
+        let right = if line {
+            self.term.line_search_right(point)
+        } else {
+            self.term.semantic_search_right(point)
+        };
+        let offset = self.term.grid().display_offset();
+        let last = (self.term.columns() - 1, self.term.screen_lines() - 1);
+        let pos = |p| point_to_viewport(offset, p).map(|v| (v.column.0, v.line));
+        let start = pos(left).unwrap_or((0, 0));
+        let end = pos(right).filter(|p| p.1 <= last.1).unwrap_or(last);
+        (start, end)
+    }
+
+    /// OSC 8 takes precedence. For plain text collect only the wrapped
+    /// logical line near the pointer, retaining the clicked byte offset.
+    pub fn link_text(&self, at: (usize, usize)) -> (String, Option<usize>) {
+        let p = self.viewport_point(at);
+        let grid = self.term.grid();
+        if let Some(link) = grid[p].hyperlink() {
+            return (link.uri().to_string(), None);
+        }
+        let mut first = p.line;
+        let last = self.term.last_column();
+        let limit = 8192 / self.term.columns() + 1;
+        for _ in 0..limit {
+            if first <= self.term.topmost_line()
+                || !grid[first - 1usize][last].flags.contains(Flags::WRAPLINE)
+            {
+                break;
+            }
+            first -= 1;
+        }
+        let mut text = String::new();
+        let mut offset = 0;
+        for line in first.0..=self.term.bottommost_line().0.min(p.line.0 + limit as i32) {
+            let row = &grid[Line(line)];
+            for col in 0..self.term.columns() {
+                if line == p.line.0 && col == p.column.0 {
+                    offset = text.len();
+                }
+                let cell = &row[Column(col)];
+                if !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    text.push(if cell.flags.contains(Flags::HIDDEN) {
+                        ' '
+                    } else {
+                        cell.c
+                    });
+                    if let Some(extra) = cell.zerowidth() {
+                        text.extend(extra);
+                    }
+                }
+            }
+            if !row[last].flags.contains(Flags::WRAPLINE) {
+                break;
+            }
+        }
+        (text, Some(offset))
     }
 
     /// Both endpoints are inclusive (column, row) in the current viewport.

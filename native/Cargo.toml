@@ -31,6 +31,8 @@ tempfile = { version = "3", optional = true }
 auraterm-services = { path = "services", optional = true }
 regex = { version = "1", optional = true }
 async-channel = "2"
+unicode-segmentation = "1"
+url = "2"
 async-io = "2"
 futures-lite = "2"
 auraterm-session-core = { path = "../crates/session-core" }
@@ -41,7 +43,7 @@ serialport.workspace = true
 socket2 = "0.6"
 gpui = { workspace = true, optional = true }
 russh = { workspace = true, optional = true }
-tokio = { version = "1.53", features = ["rt", "time", "sync", "macros", "net"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "time", "sync", "macros", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Build on Macs without the separate Xcode Metal Toolchain.

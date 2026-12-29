@@ -7,11 +7,7 @@
 //! - [`KnownHostsStore`] on-disk JSON structure
 //! - [`ClientHandler`] russh handler used during the TCP/SSH handshake
 //! - fingerprint scope helpers ([`known_host_scope`], [`parse_known_host_scope`])
-//! - audit log for host-key overrides
 //! - native commands that manage the trusted hosts list from the frontend
-//! - [`prompt_for_host_key_override`] which asks the user whether to trust a
-//!   newly-observed fingerprint when a mismatch is detected.
-
 use crate::ServiceContext;
 use russh::{client, ChannelOpenFailure};
 use serde::{Deserialize, Serialize};
@@ -20,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 
-use super::types::{SshHostKeyMismatchPromptPayload, TrustedSshHostKeyEntry};
-use super::{SshState, SECURITY_AUDIT_LOG_FILE, SSH_KNOWN_HOSTS_FILE};
+#[cfg(test)]
+use tokio::net::TcpStream;
+
+use super::types::TrustedSshHostKeyEntry;
+use super::SSH_KNOWN_HOSTS_FILE;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,21 +125,7 @@ impl client::Handler for ClientHandler {
     ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
         let enabled = self.agent_forwarding;
         async move {
-            if enabled {
-                tokio::spawn(async move {
-                    let Ok(mut agent) = super::connect_local_agent_stream().await else {
-                        reply.reject(ChannelOpenFailure::ConnectFailed).await;
-                        return;
-                    };
-                    reply.accept().await;
-                    let mut stream = channel.into_stream();
-                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut agent).await;
-                });
-            } else {
-                reply
-                    .reject(ChannelOpenFailure::AdministrativelyProhibited)
-                    .await;
-            }
+            auraterm_protocols::ssh_agent::forward(enabled, channel, reply).await;
             Ok(())
         }
     }
@@ -172,75 +154,6 @@ pub(super) fn summarize_fingerprint(fingerprint: &str) -> String {
         &fingerprint[..PREFIX_LEN],
         &fingerprint[fingerprint.len() - SUFFIX_LEN..]
     )
-}
-
-pub(super) async fn append_host_key_override_audit_log(
-    app: &ServiceContext,
-    host: &str,
-    port: u16,
-    old_fingerprint: &str,
-    new_fingerprint: &str,
-) -> Result<(), String> {
-    append_security_audit_log(
-        app,
-        &format!(
-            "event=ssh_host_key_override host={host} port={port} old_summary=\"{}\" new_summary=\"{}\" old=\"{}\" new=\"{}\"",
-            summarize_fingerprint(old_fingerprint),
-            summarize_fingerprint(new_fingerprint),
-            old_fingerprint,
-            new_fingerprint,
-        ),
-    )
-    .await
-}
-
-/// Record a host key trusted on first use, so a key that was accepted without
-/// a prompt can still be traced back to when it was first seen.
-pub(super) async fn append_host_key_first_trust_audit_log(
-    app: &ServiceContext,
-    host: &str,
-    port: u16,
-    fingerprint: &str,
-) -> Result<(), String> {
-    append_security_audit_log(
-        app,
-        &format!(
-            "event=ssh_host_key_first_trust host={host} port={port} summary=\"{}\" fingerprint=\"{fingerprint}\"",
-            summarize_fingerprint(fingerprint),
-        ),
-    )
-    .await
-}
-
-async fn append_security_audit_log(app: &ServiceContext, event: &str) -> Result<(), String> {
-    let config_dir = app.config_dir();
-    fs::create_dir_all(&config_dir)
-        .await
-        .map_err(|error| format!("Failed to create config directory: {error}"))?;
-
-    let path = config_dir.join(SECURITY_AUDIT_LOG_FILE);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let timestamp_secs = now.as_secs();
-    let timestamp_millis = now.subsec_millis();
-
-    let line = format!("ts_unix={timestamp_secs}.{timestamp_millis:03} {event}\n");
-
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await
-        .map_err(|error| format!("Failed to open security audit log: {error}"))?;
-    file.write_all(line.as_bytes())
-        .await
-        .map_err(|error| format!("Failed to append security audit log: {error}"))?;
-    file.flush()
-        .await
-        .map_err(|error| format!("Failed to flush security audit log: {error}"))?;
-
-    Ok(())
 }
 
 pub(super) fn known_hosts_path(app: &ServiceContext) -> Result<PathBuf, String> {
@@ -380,33 +293,10 @@ pub(super) fn observed_fingerprint_value(
 pub(super) const SSH_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a real connection may spend on version exchange, key exchange and
 /// the host key once the transport is up. Without it a server that accepts the
-/// TCP connection but never sends a banner hangs `start_ssh_pty` forever.
+/// TCP connection but never sends a banner would hang the handshake.
 pub(super) const SSH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Perform the TCP + SSH-handshake step against `host:port`, pinning the
-/// server-key fingerprint to `expected_fingerprint` when supplied.
-///
-/// On error the observed fingerprint (if any) is returned alongside the error
-/// string so that the caller can emit a host-key-mismatch prompt.
-pub(super) async fn connect_with_expected_fingerprint(
-    host: String,
-    port: u16,
-    expected_fingerprint: Option<String>,
-    remote_forwards: super::forwarding::RemoteForwardRegistry,
-    agent_forwarding: bool,
-) -> Result<(client::Handle<ClientHandler>, Option<String>), (String, Option<String>)> {
-    connect_within(
-        &host,
-        port,
-        expected_fingerprint,
-        remote_forwards,
-        agent_forwarding,
-        SSH_TCP_CONNECT_TIMEOUT,
-        SSH_HANDSHAKE_TIMEOUT,
-    )
-    .await
-}
-
+#[cfg(test)]
 async fn connect_within(
     host: &str,
     port: u16,
@@ -431,7 +321,8 @@ async fn connect_within(
 
 /// Resolve and connect to `host:port` within `limit` — the same address form
 /// `russh::client::connect` resolves, and the helper the connection test uses.
-pub(super) async fn open_tcp(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
+#[cfg(test)]
+async fn open_tcp(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
     let addr = format!("{host}:{port}");
     let stream = crate::connection_test::tcp_connect(addr.clone(), &addr, limit)
         .await
@@ -503,55 +394,6 @@ where
             observed_fingerprint_value(&observed_fingerprint),
         )),
     }
-}
-
-pub(super) async fn prompt_for_host_key_override(
-    app: &ServiceContext,
-    state: SshState,
-    id: &str,
-    host: &str,
-    port: u16,
-    expected_fingerprint: &str,
-    observed_fingerprint: &str,
-) -> Result<bool, String> {
-    let (tx, mut rx) = mpsc::channel::<bool>(1);
-    // `with_session_mut`, not upsert: a record closed meanwhile stays closed.
-    if state
-        .with_session_mut(id, |s| s.host_key_prompt_tx = Some(tx))
-        .await
-        .is_none()
-    {
-        return Ok(false);
-    }
-
-    let emitted = app.emit(
-        &crate::util::session_event("ssh-host-key-mismatch-prompt", id),
-        SshHostKeyMismatchPromptPayload {
-            id: id.to_string(),
-            host: host.to_string(),
-            port,
-            expected_fingerprint: expected_fingerprint.to_string(),
-            observed_fingerprint: observed_fingerprint.to_string(),
-        },
-    );
-
-    if emitted.is_err() {
-        state
-            .with_session_mut(id, |s| s.host_key_prompt_tx = None)
-            .await;
-        return Err("Failed to emit SSH host key mismatch prompt".to_string());
-    }
-
-    let decision = tokio::time::timeout(tokio::time::Duration::from_secs(180), rx.recv())
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-
-    state
-        .with_session_mut(id, |s| s.host_key_prompt_tx = None)
-        .await;
-    Ok(decision)
 }
 
 #[cfg(test)]

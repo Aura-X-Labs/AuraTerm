@@ -107,7 +107,7 @@ fn strval(v: &Value) -> String {
 fn defaults(settings: &Value) -> Value {
     let mut data = json!({"language":"system","fontSize":15,"nativeRenderer":"auto","fontFamily":crate::pane::FONT,"scrollback":10000,
       "shellPath":"","logSavePath":"","logFileNameTemplate":"{session}_{timestamp}","zmodemDownloadPath":"",
-      "copyOnSelect":settings["ctrlCCopy"] != false,"ctrlCCopy":true,"ctrlVPaste":true,"middleClickPaste":true,"showInputBar":true,"restoreTabsOnStartup":true,
+      "copyOnSelect":settings["ctrlCCopy"] != false,"ctrlCCopy":true,"ctrlVPaste":true,"optionAsMeta":"none","osc52Copy":false,"middleClickPaste":true,"showInputBar":true,"restoreTabsOnStartup":true,
       "uiThemeMode":"follow-terminal","theme":THEMES["Aura Dark"],"autoOpenSftp":false,
       "outputRules":[],"autoShareToCloud":false,"allowRemoteSend":false,"liveRelay":{},
       "aiConfig":{"enabled":false,"provider":"anthropic","model":"claude-opus-4-8"}});
@@ -434,7 +434,11 @@ impl Desktop {
                 }
             }
             Edit::RemoveRule(i) => {
-                d.data["outputRules"].as_array_mut().unwrap().remove(i);
+                if let Some(rules) = d.data["outputRules"].as_array_mut()
+                    && i < rules.len()
+                {
+                    rules.remove(i);
+                }
             }
             #[cfg(feature = "workflows")]
             Edit::ResetPin(scope) => {
@@ -671,7 +675,11 @@ mod tests {
     fn copy_settings_default_to_legacy_behavior_and_round_trip_independently() {
         let legacy = defaults(&json!({"ctrlCCopy":false}));
         assert_eq!(legacy["copyOnSelect"], false);
-        let independent = defaults(&json!({"copyOnSelect":false,"ctrlCCopy":true}));
+        assert_eq!(legacy["osc52Copy"], false);
+        assert_eq!(legacy["optionAsMeta"], "none");
+        let independent = defaults(
+            &json!({"copyOnSelect":false,"ctrlCCopy":true,"optionAsMeta":"left","osc52Copy":true}),
+        );
         assert_eq!(independent["copyOnSelect"], false);
         assert_eq!(independent["ctrlCCopy"], true);
         #[cfg(feature = "workflows")]
@@ -683,6 +691,8 @@ mod tests {
             let saved = Profile::load(&file).unwrap();
             assert_eq!(saved.settings["copyOnSelect"], false);
             assert_eq!(saved.settings["ctrlCCopy"], true);
+            assert_eq!(saved.settings["osc52Copy"], true);
+            assert_eq!(saved.settings["optionAsMeta"], "left");
         }
     }
     #[test]

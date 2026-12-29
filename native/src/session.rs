@@ -1,5 +1,6 @@
 //! A synchronous hub subscriber only queues bytes. Each parser keeps running
 //! while its tab is hidden, even if GPUI never drains the repaint notification.
+use crate::MutexExt as _;
 use async_channel::{Receiver, Sender};
 use auraterm_session_core::{
     pty_broker::{OpenTerminalRequest, PtyBroker, PtyLease, TerminalSize},
@@ -20,7 +21,7 @@ type Packet = (Instant, TerminalEvent);
 static RETIRED: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 pub(crate) fn retire(worker: JoinHandle<()>) {
-    let mut threads = RETIRED.lock().unwrap();
+    let mut threads = RETIRED.lock_recover();
     threads.retain(|t| !t.is_finished());
     threads.push(worker);
 }
@@ -28,7 +29,7 @@ pub(crate) fn retire(worker: JoinHandle<()>) {
 /// Called after GPUI drops its windows. A parser may itself retire a log writer.
 pub fn drain_workers() {
     loop {
-        let batch = std::mem::take(&mut *RETIRED.lock().unwrap());
+        let batch = std::mem::take(&mut *RETIRED.lock_recover());
         if batch.is_empty() {
             break;
         }
@@ -136,7 +137,7 @@ impl Session {
                     })?);
                     drop(ticket);
                     {
-                        let mut state = screen.lock().unwrap();
+                        let mut state = screen.lock_recover();
                         lease.resize(&broker, state.size)?;
                         state.status.clear();
                         state.input_error = None;
@@ -151,7 +152,7 @@ impl Session {
                         if !bytes.is_empty()
                             && let Err(error) = lease.write(&broker, &bytes)
                         {
-                            screen.lock().unwrap().input_error = Some(error);
+                            screen.lock_recover().input_error = Some(error);
                         }
                     };
                     loop {
@@ -168,7 +169,7 @@ impl Session {
                             )),
                         };
                         let Some(packet) = packet else {
-                            let mut state = screen.lock().unwrap();
+                            let mut state = screen.lock_recover();
                             state.model.flush_expired();
                             deadline = state.model.sync_deadline();
                             let replies = state.model.take_replies();
@@ -188,7 +189,7 @@ impl Session {
                         let queued = (rx.len() + 1).min(CAPACITY);
                         let lag = at.elapsed().as_micros();
                         let lock_screen = || {
-                            let mut state = screen.lock().unwrap();
+                            let mut state = screen.lock_recover();
                             state.peak = state.peak.max(queued);
                             state.lag_us = state.lag_us.max(lag);
                             state
@@ -275,7 +276,7 @@ impl Session {
                     broker.hub().unsubscribe(&token)
                 }
                 let _ = lease.close(&broker);
-                let mut state = screen.lock().unwrap();
+                let mut state = screen.lock_recover();
                 state.model.finish_stream();
                 state.status = status;
                 let (bytes, peak, lag) = (state.bytes, state.peak, state.lag_us);
@@ -326,7 +327,7 @@ impl Session {
             return Err("Session closed".into());
         }
         let result = self.lease.write(&self.broker, data);
-        self.screen.lock().unwrap().input_error = result.as_ref().err().cloned();
+        self.screen.lock_recover().input_error = result.as_ref().err().cloned();
         result
     }
 
@@ -341,7 +342,7 @@ impl Session {
         size: TerminalSize,
         read: impl FnOnce(&mut Screen) -> R,
     ) -> R {
-        let mut screen = self.screen.lock().unwrap();
+        let mut screen = self.screen.lock_recover();
         self.resize_locked(&mut screen, size);
         read(&mut screen)
     }

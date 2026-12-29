@@ -144,15 +144,10 @@ pub(super) async fn create(
 
 /// In-memory test keys. One loopback connection, no executable shell or filesystem.
 pub fn numbered_echo() -> Result<SshPort, String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let rt = runtime()?;
     let (port, server) = rt.block_on(create(true, true, 1))?;
-    thread::spawn(move || {
-        rt.block_on(async {
-            let _ = tokio::time::timeout(Duration::from_secs(190), server).await;
-        })
+    rt.spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(190), server).await;
     });
     Ok(port)
 }

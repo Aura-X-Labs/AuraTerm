@@ -350,7 +350,7 @@ impl Desktop {
         self.watch_sharing(cx);
         cx.spawn(async move |view, cx| {
             loop {
-                Timer::after(Duration::from_millis(90)).await;
+                flow.wait_for_notices().await;
                 let events = flow.drain();
                 if events.is_empty() {
                     if view.upgrade().is_none() {
@@ -675,7 +675,7 @@ impl Desktop {
         }
         if matches!(cmd, "host" | "switch" | "share" | "temporary") {
             flow.stream(&id)?
-                .report_size(pane.session.screen.lock().unwrap().size);
+                .report_size(pane.session.screen.lock_recover().size);
         }
         let protocol = match protocol {
             "rfc2217" | "raw-tcp" => "serial",
@@ -1181,7 +1181,7 @@ impl Desktop {
                     let output = &d.ui.tools.output;
                     match step {
                         0 => {
-                            if !p.focused_at_draw || p.session.screen.lock().unwrap().bytes == 0 {
+                            if !p.focused_at_draw || p.session.screen.lock_recover().bytes == 0 {
                                 return false;
                             }
                             initial_area=d.ui.area;

@@ -1690,53 +1690,7 @@ fn imported_connection(
     }
 }
 
-/// One `Host` section (or the options before the first one, which apply to
-/// every host) of an OpenSSH client config, in file order.
-struct OpenSshConfigBlock {
-    /// `None` for the leading global section.
-    patterns: Option<Vec<String>>,
-    options: Vec<(String, String)>,
-}
-
-impl OpenSshConfigBlock {
-    fn applies_to(&self, alias: &str) -> bool {
-        let Some(patterns) = &self.patterns else {
-            return true;
-        };
-        let mut matched = false;
-        for pattern in patterns {
-            if let Some(negated) = pattern.strip_prefix('!') {
-                if openssh_pattern_matches(negated, alias) {
-                    return false;
-                }
-            } else if openssh_pattern_matches(pattern, alias) {
-                matched = true;
-            }
-        }
-        matched
-    }
-}
-
-/// OpenSSH `Host` pattern: `*` and `?` wildcards, case-insensitive.
-fn openssh_pattern_matches(pattern: &str, value: &str) -> bool {
-    fn matches(pattern: &[char], value: &[char]) -> bool {
-        match pattern.split_first() {
-            None => value.is_empty(),
-            Some(('*', rest)) => (0..=value.len()).any(|skip| matches(rest, &value[skip..])),
-            Some(('?', rest)) => !value.is_empty() && matches(rest, &value[1..]),
-            Some((expected, rest)) => value
-                .split_first()
-                .is_some_and(|(actual, tail)| actual == expected && matches(rest, tail)),
-        }
-    }
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let value: Vec<char> = value.to_lowercase().chars().collect();
-    matches(&pattern, &value)
-}
-
-fn is_openssh_pattern(alias: &str) -> bool {
-    alias.contains('*') || alias.contains('?') || alias.starts_with('!')
-}
+use auraterm_protocols::openssh::{identity_path, OpenSshConfig};
 
 /// How the import reads an `IdentityFile`: its contents, or `None` when it
 /// cannot (or should not) be read.
@@ -1760,89 +1714,6 @@ fn user_home_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(std::path::PathBuf::from)
-}
-
-struct OpenSshConfig {
-    blocks: Vec<OpenSshConfigBlock>,
-}
-
-impl OpenSshConfig {
-    fn parse(content: &str, warnings: &mut Vec<String>) -> Self {
-        let mut blocks = vec![OpenSshConfigBlock {
-            patterns: None,
-            options: Vec::new(),
-        }];
-        // Options under `Match` cannot be evaluated here; drop them rather
-        // than apply them to every host.
-        let mut skipping_match = false;
-        for raw_line in content.lines() {
-            let line = raw_line.split('#').next().unwrap_or_default().trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = split_config_line(line) else {
-                continue;
-            };
-            let key = key.to_ascii_lowercase();
-            match key.as_str() {
-                "host" => {
-                    skipping_match = false;
-                    blocks.push(OpenSshConfigBlock {
-                        patterns: Some(value.split_whitespace().map(str::to_string).collect()),
-                        options: Vec::new(),
-                    });
-                }
-                "match" => {
-                    skipping_match = true;
-                    warnings.push(format!("Skipped Match block: Match {value}"));
-                }
-                "include" => warnings.push(format!("Include files were not imported: {value}")),
-                _ if skipping_match => {}
-                _ => blocks
-                    .last_mut()
-                    .expect("global block")
-                    .options
-                    .push((key, value.to_string())),
-            }
-        }
-        Self { blocks }
-    }
-
-    /// Concrete aliases from `Host` lines, first appearance first.
-    fn aliases(&self, warnings: &mut Vec<String>) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut aliases = Vec::new();
-        for patterns in self
-            .blocks
-            .iter()
-            .filter_map(|block| block.patterns.as_ref())
-        {
-            for alias in patterns {
-                if is_openssh_pattern(alias) {
-                    // `Host *` & co. still apply to the concrete hosts below.
-                    if alias != "*" {
-                        warnings.push(format!("Skipped wildcard Host entry: {alias}"));
-                    }
-                } else if seen.insert(alias.to_lowercase()) {
-                    aliases.push(alias.clone());
-                }
-            }
-        }
-        aliases
-    }
-
-    /// The options in effect for `alias`, as ssh computes them: every
-    /// matching section in file order, the first value of each key winning
-    /// (so `Host *` at the end supplies defaults).
-    fn options_for(&self, alias: &str) -> HashMap<String, String> {
-        let mut options = HashMap::new();
-        for block in self.blocks.iter().filter(|block| block.applies_to(alias)) {
-            for (key, value) in &block.options {
-                options.entry(key.clone()).or_insert_with(|| value.clone());
-            }
-        }
-        options
-    }
 }
 
 fn parse_openssh_config(content: &str, base_group: &str) -> (Vec<SavedConnection>, Vec<String>) {
@@ -1997,26 +1868,6 @@ fn resolve_proxy_jump(
     Some(hops)
 }
 
-/// Resolve `~` and `%d` (home) in an IdentityFile; other tokens are not
-/// supported. Relative paths are taken from the home directory.
-fn identity_path(value: &str, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    let value = value.trim().trim_matches('"');
-    let home = home?;
-    let expanded = if value == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = value
-        .strip_prefix("~/")
-        .or_else(|| value.strip_prefix("%d/"))
-    {
-        home.join(rest)
-    } else if value.contains('%') || value.starts_with('~') {
-        return None;
-    } else {
-        home.join(value)
-    };
-    Some(expanded)
-}
-
 /// Read the first IdentityFile for `alias`. Only a key that opens without a
 /// passphrase is imported: for an encrypted one the bookmark keeps agent
 /// authentication, which is what worked for it before.
@@ -2047,14 +1898,6 @@ fn identity_warning(alias: &str, options: &HashMap<String, String>) -> Option<St
             "IdentityFile {value} for {alias} was not imported (unreadable, passphrase-protected or unsupported path); it uses the SSH agent instead"
         )
     })
-}
-
-fn split_config_line(line: &str) -> Option<(&str, &str)> {
-    if let Some((key, value)) = line.split_once('=') {
-        return Some((key.trim(), value.trim().trim_matches('"')));
-    }
-    let index = line.find(char::is_whitespace)?;
-    Some((line[..index].trim(), line[index..].trim().trim_matches('"')))
 }
 
 fn parse_putty_registry(content: &str, base_group: &str) -> (Vec<SavedConnection>, Vec<String>) {

@@ -140,6 +140,7 @@ impl Desktop {
     pub(crate) fn watch_sharing(&self, cx: &mut Context<Self>) {
         let Some(flow) = current() else { return };
         cx.spawn(async move |view, cx| {
+            let mut changes = svc::cloud_bridge::sharing_changes(flow.app.state());
             loop {
                 // Read only the local session IDs. No network, invite data or credentials.
                 let state = svc::cloud_bridge::sharing_sessions(flow.app.state());
@@ -159,7 +160,9 @@ impl Desktop {
                 {
                     break;
                 }
-                Timer::after(Duration::from_secs(1)).await;
+                if changes.changed().await.is_err() {
+                    break;
+                }
             }
         })
         .detach();
@@ -218,7 +221,7 @@ impl Desktop {
             .as_str()
             .unwrap_or("local");
         let guest = matches!(protocol, "assist" | "relay");
-        let ready = pane.session.screen.lock().unwrap().status.is_empty();
+        let ready = pane.session.screen.lock_recover().status.is_empty();
         let recording = current()
             .and_then(|f| f.stream(id).ok())
             .is_some_and(|s| s.recording());
