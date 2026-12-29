@@ -23,6 +23,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod device;
+pub use device::{Control, Device, parse_hex};
 mod endpoint;
 pub mod route;
 pub use endpoint::Endpoint;
@@ -30,6 +32,7 @@ pub use endpoint::Endpoint;
 enum Command {
     Write(InputChunk),
     Resize(TerminalSize),
+    Control(Control),
 }
 struct Handle {
     budget: InputBudget,
@@ -76,6 +79,15 @@ pub const SHELL_DISABLED: &str =
 
 impl LocalTerminalPort for Endpoint {
     fn open(&self, r: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {
+        self.open_device(r, None)
+    }
+}
+impl Endpoint {
+    fn open_device(
+        &self,
+        r: &OpenTerminalRequest,
+        device: Option<Device>,
+    ) -> Result<Box<dyn TerminalHandle>, String> {
         match self {
             Self::Local if MAC_SANDBOX => return Err(SHELL_DISABLED.into()),
             Self::Local => {
@@ -93,9 +105,12 @@ impl LocalTerminalPort for Endpoint {
         let stop = cancel.clone();
         let target = self.clone();
         let size = r.size;
+        if let Some(ref control) = device {
+            device::attach(control, tx.clone())?;
+        }
         let shutdown = tx.clone();
         thread::spawn(move || {
-            let result = pump(target, size, &stop, commands, &out);
+            let result = pump(target, size, &stop, commands, &out, device);
             stop.store(true, Ordering::Release);
             shutdown.close();
             let _ = out.send(TerminalEvent::Exit(
@@ -145,6 +160,7 @@ fn pump(
     stop: &Arc<AtomicBool>,
     commands: async_channel::Receiver<Command>,
     out: &mpsc::SyncSender<TerminalEvent>,
+    device: Option<Device>,
 ) -> Result<(), String> {
     if stop.load(Ordering::Acquire) {
         return Ok(());
@@ -227,6 +243,10 @@ fn pump(
     let _ = out.send(TerminalEvent::Reconnected);
     if let Link::Bytes((_, sink)) = &link {
         // Serial reads can block for a full timeout. Keep writes independent.
+        if let Some(ref control) = device {
+            control.update(sink.status(""));
+        }
+        let controls = device.clone();
         let sink = sink.clone();
         let errors = out.clone();
         let cancelled = stop.clone();
@@ -238,6 +258,15 @@ fn pump(
                 if cancelled.load(Ordering::Acquire) {
                     break;
                 }
+                if let Command::Control(op) = cmd {
+                    if let Some(ref control) = controls
+                        && !control.read_only
+                    {
+                        control.complete(op.apply(sink.as_ref()));
+                        control.update(sink.status(""));
+                    }
+                    continue;
+                }
                 if let Command::Write(b) = cmd
                     && let Err(e) = sink.write_data(b.bytes())
                 {
@@ -247,12 +276,18 @@ fn pump(
                 }
             }
         });
-        let Link::Bytes((reader, _)) = &mut link else {
+        let Link::Bytes((reader, sink)) = &mut link else {
             unreachable!()
         };
         let mut buf = [0; 4096];
         while !stop.load(Ordering::Acquire) {
-            match reader.read(&mut buf) {
+            let result = reader.read(&mut buf);
+            if let Some(ref control) = device
+                && let Some(status) = sink.status_if_changed("")
+            {
+                control.update(status);
+            }
+            match result {
                 Ok(0) => continue,
                 Ok(n) => {
                     if out
@@ -293,6 +328,7 @@ fn pump(
                     Command::Write(data) => {
                         telnet_escape_outbound(data.bytes(), codec.binary_out())
                     }
+                    Command::Control(_) => continue,
                     Command::Resize(s) => codec.update_window_size(s.cols, s.rows),
                 };
                 if let Err(e) = socket.write_all(&bytes) {
