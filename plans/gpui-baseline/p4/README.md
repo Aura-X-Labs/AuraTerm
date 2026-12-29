@@ -2,6 +2,12 @@
 
 2026-12-26。**三个平台均保留 Tauri 默认入口。** [第 5 节](../../GPUI-MIGRATION.md)要求逐平台验收。当前已完成 Windows、Ubuntu 内部安装演练。两个版本号表示两份实际构建，未对外发布两个预览版。原生版本独立于稳定版 0.4.2，不修改稳定版标签、网站、签名配置或更新源。
 
+## 0.5.2 Windows 便携预览包
+
+[Windows x64 portable preview](../../../.github/workflows/windows-portable.yml) 在推送 `release/v0.5.*` 分支或手动触发时构建默认功能的 Release 程序，校验版本和解压后的可执行文件，生成 ZIP 与 `SHA256SUMS.txt`。工作流只上传构建产物，发布前需核对构建源码与标签内容一致。保留便携版文件名 `auraterm-native.exe`。
+
+便携包未做 Authenticode 签名。请对照 GitHub 预发布页的 SHA-256 校验下载文件，备份工作区并解压到新目录。用 `.\auraterm-native.exe --profile .\preview.json` 隔离测试。回退时关闭应用，恢复对应版本的工作区备份并启动旧目录中的程序。下方签名清单和安装器命令仅适用于独立安装包。
+
 ## 结果
 
 | 检查 | Windows x64 | Ubuntu 24.04 x64 | macOS arm64 |
@@ -37,7 +43,7 @@ python scripts/native-preview/release.py drill --old ../AuraTerm-previous/native
 
 Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路径。若自行设置 CARGO_TARGET_DIR，确保两个版本分开存放。演练仅接收本地可信源码构建的程序，最终会运行它们。成功后得到每版安装包、`release.json`、`release.sig`，以及本次测试公钥和 `drill.json`。本次 Windows 工作树下的目录为 `native/target/p4/verified` 和 `native/target/p4/ubuntu`。Ubuntu 原件在独立 P4 目录 `native/target/p4/verified`。
 
-以上命令使用 0.1.0 作为旧版。若要验证 0.5.0 → 0.5.1 → 0.5.0，将旧版源码提交 `c060fee` 换成 `v0.5.0`，并给 `drill` 加上 `--previous-version 0.5.0`。本页原有的安装记录和文件哈希仅适用于 2026-12-26 的 0.1.0 与 0.2.0 演练。
+以上命令使用 0.1.0 作为旧版。若要验证 0.5.1 → 0.5.2 → 0.5.1，将旧版源码提交 `c060fee` 换成 `v0.5.1`，并给 `drill` 加上 `--previous-version 0.5.1`。本页原有的安装记录和文件哈希仅适用于 2026-12-26 的 0.1.0 与 0.2.0 演练。
 
 先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/native-preview/faults.py native/target/release/auraterm`。
 
@@ -52,11 +58,11 @@ Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路
 
 ### 升级和程序回退
 
-先关闭应用、停止同步并做下方数据备份。分别在目标平台核验包，公钥须来自独立可信来源。内部演练额外加 `--internal`，并按平台记录核对测试公钥文件哈希。正式验证默认拒绝内部包。以下示例在 0.5.0 和 0.5.1 之间升级和回退，`--installed` 应填写操作前实际安装的版本。
+先关闭应用、停止同步并做下方数据备份。分别在目标平台核验包，公钥须来自独立可信来源。内部演练额外加 `--internal`，并按平台记录核对测试公钥文件哈希。正式验证默认拒绝内部包。以下示例在 0.5.1 和 0.5.2 之间升级和回退，`--installed` 应填写操作前实际安装的版本。
 
 ```sh
-python scripts/native-preview/release.py verify NEW_DIR --public-key TRUSTED_PEM --installed 0.5.0
-python scripts/native-preview/release.py verify OLD_DIR --public-key TRUSTED_PEM --installed 0.5.1 --rollback
+python scripts/native-preview/release.py verify NEW_DIR --public-key TRUSTED_PEM --installed 0.5.1
+python scripts/native-preview/release.py verify OLD_DIR --public-key TRUSTED_PEM --installed 0.5.2 --rollback
 ```
 
 验证通过后，Windows 使用同一预览安装目录运行 EXE，显式回退才加 `/PREVIEWROLLBACK=1`。MSIX 是独立旁加载路径，不和 EXE 混装。Ubuntu 使用系统包管理器安装选定 DEB。macOS 关闭应用后保留旧 .app，再用 DMG 中同名预览应用替换。三个平台均不覆盖 Tauri 的安装目录。安装后核对版本和开窗再恢复连接。

@@ -10,7 +10,7 @@
 
 **[English](README.md)** · [官网](https://auraxlab.com) · [下载](https://auraxlab.com/download/auraterm/latest) · [用户手册](https://auraxlab.com/docs) · [更新日志](Changelog.md)
 
-AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。当前源码为 **0.5.1 原生预览版**，官网的稳定版下载和更新渠道独立维护。请保留现有安装并备份配置，用独立配置和测试账号体验预览版。
+AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。当前源码为 **0.5.2 原生预览版**，官网的稳定版下载和更新渠道独立维护。请保留现有安装并备份配置，用独立配置和测试账号体验预览版。
 
 ## 快速开始
 
