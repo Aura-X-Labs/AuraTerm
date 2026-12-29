@@ -7,6 +7,7 @@ use serde_json::Value;
 pub enum Auth {
     #[default]
     Password,
+    Agent,
     Key,
     #[serde(rename = "key+password")]
     KeyPassword,
@@ -45,7 +46,7 @@ impl Host {
     pub fn parse(args: &[&str]) -> Result<Self, String> {
         let [host, port, user, tail @ ..] = args else {
             return Err(
-                "Expected HOST PORT USER [SHA256:PIN] [password|key|key+password|mfa]".into(),
+                "Expected HOST PORT USER [SHA256:PIN] [password|key|key+password|mfa|agent]".into(),
             );
         };
         let (pin, tail) = match tail {
@@ -56,6 +57,7 @@ impl Host {
             [] if !pin.is_empty() => Auth::Key, // original pinned-key command
             [] | ["password"] => Auth::Password,
             ["mfa"] => Auth::Mfa,
+            ["agent"] => Auth::Agent,
             ["key"] => Auth::Key,
             ["key+password"] => Auth::KeyPassword,
             _ => {

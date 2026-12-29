@@ -56,7 +56,7 @@ impl LocalTerminalPort for Load {
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(30);
             let start = loop {
-                if let Some(t) = *probe.start.lock().unwrap() {
+                if let Some(t) = *probe.start.lock_recover() {
                     break t;
                 }
                 if Instant::now() > deadline {
@@ -75,7 +75,7 @@ impl LocalTerminalPort for Load {
                     return;
                 }
             }
-            *probe.end.lock().unwrap() = Some(Instant::now());
+            *probe.end.lock_recover() = Some(Instant::now());
             let _ = tx.send(TerminalEvent::Exit("P1 complete".into()));
         });
         Ok(Box::new(Source(Some(rx))))
@@ -182,7 +182,7 @@ impl Probe {
         for (i, pane) in d.tabs.current().panes.iter().enumerate() {
             pane.update(cx, |p, _| {
                 if stream || i > 0 {
-                    p.session.screen.lock().unwrap().checked_lines = Some(0)
+                    p.session.screen.lock_recover().checked_lines = Some(0)
                 }
                 if i == 0 {
                     p.frames = Some(Vec::new());
@@ -237,7 +237,7 @@ impl Probe {
                     }
                     let mut output = Vec::new();
                     for pane in panes {
-                        let state = pane.read(cx).session.screen.lock().unwrap();
+                        let state = pane.read(cx).session.screen.lock_recover();
                         if state.status == "Starting" {
                             return false;
                         }
@@ -258,7 +258,7 @@ impl Probe {
                     }
                     let start = *started.get_or_insert_with(|| {
                         let t = Instant::now();
-                        *self.start.lock().unwrap() = Some(t);
+                        *self.start.lock_recover() = Some(t);
                         t
                     });
                     if !p.painted {
@@ -279,7 +279,7 @@ impl Probe {
                         key = Some(ch);
                         return false;
                     }
-                    let end = *self.end.lock().unwrap();
+                    let end = *self.end.lock_recover();
                     if stream
                         && (end.is_none() || output[0]["lines"] != RECORDS || output[0]["bytes"] != 64 * RECORDS)
                     {
@@ -365,7 +365,7 @@ impl Probe {
                                 n == count
                                     && d.tabs.active == 0
                                     && d.tabs.tabs.iter().flat_map(|t| &t.panes).all(|p| {
-                                        let s = p.read(cx).session.screen.lock().unwrap();
+                                        let s = p.read(cx).session.screen.lock_recover();
                                         s.bytes > 0 && s.status.is_empty()
                                     }),
                             )

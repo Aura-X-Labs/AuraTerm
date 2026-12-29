@@ -33,7 +33,7 @@ enum Command {
 }
 struct Handle {
     budget: InputBudget,
-    tx: mpsc::SyncSender<Command>,
+    tx: async_channel::Sender<Command>,
     cancel: Arc<AtomicBool>,
     rx: Option<mpsc::Receiver<TerminalEvent>>,
 }
@@ -59,12 +59,14 @@ impl TerminalHandle for Handle {
     }
     fn close(&mut self, _: CloseReason) -> Result<(), String> {
         self.cancel.store(true, Ordering::Release);
+        self.tx.close();
         Ok(())
     }
 }
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release)
+        self.cancel.store(true, Ordering::Release);
+        self.tx.close();
     }
 }
 
@@ -76,22 +78,26 @@ impl LocalTerminalPort for Endpoint {
     fn open(&self, r: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {
         match self {
             Self::Local if MAC_SANDBOX => return Err(SHELL_DISABLED.into()),
-            Self::Local => return PortablePtyAdapter.open(r),
+            Self::Local => {
+                return PortablePtyAdapter::open_shell(r, Some(env!("CARGO_PKG_VERSION")));
+            }
             Self::Inactive(reason) => return Err(reason.clone()),
             Self::Ssh(..) => {
                 return Err("Use the SSH connection dialog".into());
             }
             _ => {}
         }
-        let (tx, commands) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
+        let (tx, commands) = async_channel::bounded(INPUT_QUEUE_CAPACITY);
         let (out, rx) = mpsc::sync_channel(32);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let target = self.clone();
         let size = r.size;
+        let shutdown = tx.clone();
         thread::spawn(move || {
             let result = pump(target, size, &stop, commands, &out);
             stop.store(true, Ordering::Release);
+            shutdown.close();
             let _ = out.send(TerminalEvent::Exit(
                 result.err().unwrap_or_else(|| "Disconnected".into()),
             ));
@@ -113,7 +119,7 @@ enum Link {
 #[test]
 fn transport_rejects_whole_pastes_and_refunds_failed_sends() {
     use auraterm_session_core::pty_broker::MAX_INPUT_BYTES;
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = async_channel::bounded(1);
     let handle = Handle {
         tx,
         budget: InputBudget::default(),
@@ -125,9 +131,9 @@ fn transport_rejects_whole_pastes_and_refunds_failed_sends() {
     assert!(rx.try_recv().is_err());
     handle.write(b"x").unwrap();
     assert!(handle.write(b"full").is_err());
-    drop(rx.recv().unwrap());
+    drop(rx.recv_blocking().unwrap());
     handle.write(&bytes[..MAX_INPUT_BYTES]).unwrap();
-    let writing = rx.recv().unwrap();
+    let writing = rx.recv_blocking().unwrap();
     assert!(handle.write(b"x").is_err());
     drop(writing);
     handle.write(b"ok").unwrap();
@@ -137,7 +143,7 @@ fn pump(
     target: Endpoint,
     size: TerminalSize,
     stop: &Arc<AtomicBool>,
-    commands: mpsc::Receiver<Command>,
+    commands: async_channel::Receiver<Command>,
     out: &mpsc::SyncSender<TerminalEvent>,
 ) -> Result<(), String> {
     if stop.load(Ordering::Acquire) {
@@ -152,9 +158,6 @@ fn pump(
                 .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(5)).ok())
                 .ok_or("Telnet connection failed")?;
             stream.set_nodelay(true).map_err(|e| e.to_string())?;
-            stream
-                .set_read_timeout(Some(Duration::from_millis(10)))
-                .map_err(|e| e.to_string())?;
             stream
                 .set_write_timeout(Some(Duration::from_secs(5)))
                 .map_err(|e| e.to_string())?;
@@ -229,10 +232,8 @@ fn pump(
         let cancelled = stop.clone();
         thread::spawn(move || {
             while !cancelled.load(Ordering::Acquire) {
-                let cmd = match commands.recv_timeout(Duration::from_millis(50)) {
-                    Ok(cmd) => cmd,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                let Ok(cmd) = commands.recv_blocking() else {
+                    break;
                 };
                 if cancelled.load(Ordering::Acquire) {
                     break;
@@ -272,45 +273,97 @@ fn pump(
                 Err(e) => return Err(e.to_string()),
             }
         }
-    } else if let Link::Telnet(mut stream, mut codec) = link {
-        let mut buf = [0; 4096];
-        while !stop.load(Ordering::Acquire) {
-            for cmd in commands.try_iter().take(64) {
-                if stop.load(Ordering::Acquire) {
+    } else if let Link::Telnet(mut stream, codec) = link {
+        // Serialize negotiation replies, NAWS and escaped user data, but
+        // never hold this lock during a blocking read. Closing the command
+        // channel wakes the writer which interrupts the reader via shutdown.
+        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        let shared = Arc::new(std::sync::Mutex::new((writer, codec)));
+        let output = shared.clone();
+        let cancelled = stop.clone();
+        let errors = out.clone();
+        thread::spawn(move || {
+            while let Ok(cmd) = commands.recv_blocking() {
+                if cancelled.load(Ordering::Acquire) {
                     break;
                 }
-                let b = match &cmd {
+                let mut pair = output.lock().unwrap_or_else(|e| e.into_inner());
+                let (socket, codec) = &mut *pair;
+                let bytes = match &cmd {
                     Command::Write(data) => {
                         telnet_escape_outbound(data.bytes(), codec.binary_out())
                     }
                     Command::Resize(s) => codec.update_window_size(s.cols, s.rows),
                 };
-                stream.write_all(&b).map_err(|e| e.to_string())?;
+                if let Err(e) = socket.write_all(&bytes) {
+                    cancelled.store(true, Ordering::Release);
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                    drop(pair);
+                    let _ = errors.send(TerminalEvent::Exit(e.to_string()));
+                    return;
+                }
             }
-            match stream.read(&mut buf) {
+            let _ = output
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+                .shutdown(std::net::Shutdown::Both);
+        });
+        let mut buf = [0; 4096];
+        while !stop.load(Ordering::Acquire) {
+            let n = match stream.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => {
-                    let parsed = codec.push(&buf[..n]);
-                    stream
-                        .write_all(&parsed.response)
-                        .map_err(|e| e.to_string())?;
-                    if !parsed.data.is_empty()
-                        && out.send(TerminalEvent::Output(parsed.data.into())).is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e.to_string()),
+            };
+            let parsed = {
+                let mut pair = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let (socket, codec) = &mut *pair;
+                let parsed = codec.push(&buf[..n]);
+                socket
+                    .write_all(&parsed.response)
+                    .map_err(|e| e.to_string())?;
+                parsed
+            };
+            if !parsed.data.is_empty()
+                && out.send(TerminalEvent::Output(parsed.data.into())).is_err()
+            {
+                break;
             }
         }
     }
     Ok(())
+}
+
+#[test]
+fn telnet_writes_and_cancels_while_the_peer_is_silent() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = Endpoint::Telnet("127.0.0.1".into(), listener.local_addr().unwrap().port());
+    let mut h = target
+        .open(&OpenTerminalRequest {
+            session_id: "silent".into(),
+            size: TerminalSize { cols: 80, rows: 24 },
+            shell_path: String::new(),
+            cwd: None,
+        })
+        .unwrap();
+    let events = h.take_events().unwrap();
+    let deadline = Duration::from_secs(3);
+    assert_eq!(
+        events.recv_timeout(deadline).unwrap(),
+        TerminalEvent::Reconnected
+    );
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(deadline)).unwrap();
+    h.write(b"a\xff").unwrap();
+    let mut bytes = [0; 3];
+    peer.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"a\xff\xff");
+    h.close(CloseReason::LocalRequest).unwrap();
+    assert!(matches!(
+        events.recv_timeout(deadline),
+        Ok(TerminalEvent::Exit(_))
+    ));
+    assert!(h.write(b"x").is_err());
 }

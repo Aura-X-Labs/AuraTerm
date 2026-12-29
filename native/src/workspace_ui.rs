@@ -118,6 +118,9 @@ enum Cmd {
     Target(Protocol),
     Split(Edge),
     Ssh,
+    CopySelection,
+    PasteClipboard,
+    ClearScreen,
     Reconnect,
     Disconnect,
     Title,
@@ -586,12 +589,11 @@ impl Desktop {
                     .background_executor()
                     .spawn(async move {
                         let mut search = screen
-                            .lock()
-                            .unwrap()
+                            .lock_recover()
                             .model
                             .search(&query, previous, reverse);
                         loop {
-                            let result = screen.lock().unwrap().model.scan(&mut search);
+                            let result = screen.lock_recover().model.scan(&mut search);
                             if let std::task::Poll::Ready(hit) = result {
                                 return (search, hit);
                             }
@@ -923,6 +925,9 @@ impl Desktop {
                 current.read(cx).session.disconnect();
                 self.ui.message = "Disconnected · Use Reconnect to start a new session".into()
             }
+            CopySelection => current.update(cx, |p, cx| p.copy(cx)),
+            PasteClipboard => current.update(cx, |p, cx| p.paste(cx)),
+            ClearScreen => current.update(cx, |p, cx| p.clear(cx)),
             Reconnect => {
                 if MAC_SANDBOX && current.read(cx).record["session"]["protocol"] == "local" {
                     self.open_picker(w, cx);
@@ -1223,7 +1228,7 @@ impl Desktop {
 #[cfg(feature = "workflows")]
 fn ssh_available(pane: &Pane) -> bool {
     pane.record["session"]["protocol"] == "ssh"
-        && pane.session.screen.lock().unwrap().status.is_empty()
+        && pane.session.screen.lock_recover().status.is_empty()
         && auraterm_native::workflows::current().is_some_and(|flow| {
             auraterm_services::ssh::native_link::connected_now(&flow.app, &pane.session.id)
         })
@@ -1514,7 +1519,7 @@ impl Render for Desktop {
                             route
                                 .hosts()
                                 .find(|h| h.host_fingerprint.is_empty())
-                                .unwrap()
+                                .unwrap_or(&route.target)
                                 .label()
                         ),
                         #[cfg(feature = "ssh")]
@@ -1647,16 +1652,14 @@ impl Render for Desktop {
                         }
                     }),
                 );
+            frame = frame.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |d, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    d.show_pane_menu(i, e.position, w, cx);
+                }),
+            );
             if show_header {
-                if split {
-                    frame = frame.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |d, e: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            d.show_pane_menu(i, e.position, w, cx);
-                        }),
-                    );
-                }
                 frame = frame.child(
                     div()
                         .flex()
@@ -1893,10 +1896,10 @@ impl Desktop {
                         return true
                     }
                     let tab=d.tabs.current();
-                    let contains=|p:&Entity<Pane>,text:&str|p.read(cx).session.screen.lock().unwrap().model.snapshot().lines.iter().any(|row|row.iter().map(|cell|cell.text.as_str()).collect::<String>().contains(text));
+                    let contains=|p:&Entity<Pane>,text:&str|p.read(cx).session.screen.lock_recover().model.snapshot().lines.iter().any(|row|row.iter().map(|cell|cell.text.as_str()).collect::<String>().contains(text));
                     match step{
                         0=>{
-                            if !d.tabs.focused().read(cx).focused_at_draw || tab.panes.iter().any(|p|p.read(cx).session.screen.lock().unwrap().bytes==0){return false}
+                            if !d.tabs.focused().read(cx).focused_at_draw || tab.panes.iter().any(|p|p.read(cx).session.screen.lock_recover().bytes==0){return false}
                             original_area=d.ui.area;
                             for i in [0,2]{d.command(Cmd::Mark(i),w,cx)}
                             d.command(Cmd::Broadcast,w,cx);
@@ -2045,7 +2048,7 @@ impl Desktop {
                             // Check the reopened bookmark before closing it.
                             let session=&d.tabs.focused().read(cx).session;
                             let ready = {
-                                let screen = session.screen.lock().unwrap();
+                                let screen = session.screen.lock_recover();
                                 if screen.status == "Starting" { return false }
                                 screen.bytes > 0
                             };
@@ -2090,7 +2093,7 @@ impl Desktop {
                         48=>{
                             if d.ui.picker.is_some() || d.tabs.tabs.len()!=2{return false}
                             let session=&d.tabs.focused().read(cx).session;
-                            if !d.broker.contains(&session.id) || session.screen.lock().unwrap().bytes==0{return false}
+                            if !d.broker.contains(&session.id) || session.screen.lock_recover().bytes==0{return false}
                             d.act(Action::Close,w,cx);
                             println!("AURATERM_NEW_SESSION_SMOKE shortcut=ok prefill=ok isolated=ok local=ok");
                         }

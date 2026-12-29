@@ -1,5 +1,6 @@
 //! Native services are enabled only for interactive preview windows. A pane
 //! owns a lease, never credentials, and disappears from the router on exit.
+use crate::MutexExt as _;
 use auraterm_services::{
     self as services, ServiceContext,
     shared_session::{SessionProtocol, SharedSessionPort},
@@ -50,13 +51,14 @@ struct Router {
     streams: Mutex<HashMap<String, Arc<Stream>>>,
     events: TerminalEventHub,
     notices: Mutex<notices::Notices>,
+    notice_ready: tokio::sync::Notify,
     guests: Mutex<HashMap<String, mpsc::SyncSender<TerminalEvent>>>,
 }
 impl Router {
     fn notify(&self, name: &str, value: Value) {
         if name.starts_with("pty-output:") || name.starts_with("pty-exit:") {
             if let Some(id) = value["id"].as_str() {
-                let sender = self.guests.lock().unwrap().get(id).cloned();
+                let sender = self.guests.lock_recover().get(id).cloned();
                 if let Some(tx) = sender {
                     let event = if let Some(text) = value["data"].as_str() {
                         TerminalEvent::Output(text.as_bytes().to_owned().into())
@@ -67,18 +69,18 @@ impl Router {
                     };
                     // Do not block the relay runtime on a hidden or closed tab.
                     if tx.try_send(event).is_err() {
-                        self.guests.lock().unwrap().remove(id);
+                        self.guests.lock_recover().remove(id);
                     }
                 }
             }
             return;
         }
-        self.notices.lock().unwrap().push(name, value);
+        self.notices.lock_recover().push(name, value);
+        self.notice_ready.notify_one();
     }
     fn get(&self, id: &str) -> Result<Arc<Stream>, String> {
         self.streams
-            .lock()
-            .unwrap()
+            .lock_recover()
             .get(id)
             .cloned()
             .ok_or_else(|| "Session ended".into())
@@ -106,7 +108,10 @@ impl SharedSessionPort for Router {
         bytes: &[u8],
     ) -> Result<(), String> {
         let stream = self.get(id)?;
-        let until = stream.control.lock().unwrap();
+        let until = stream
+            .control
+            .lock()
+            .map_err(|_| "Remote control unavailable")?;
         if !stream.matches(protocol) || !until.is_some_and(|v| v > Instant::now()) {
             return Err("Remote input is disabled or expired".into());
         }
@@ -151,7 +156,7 @@ impl Workflows {
             retired: AtomicBool::new(false),
             output: Mutex::default(),
         });
-        let mut streams = self.router.streams.lock().unwrap();
+        let mut streams = self.router.streams.lock_recover();
         // A failed duplicate open must not replace a live recording.
         if !streams.contains_key(id) || !broker.contains(id) {
             if let Some(old) = streams.insert(id.into(), stream.clone()) {
@@ -173,7 +178,7 @@ impl Workflows {
     }
     fn end_matching(&self, id: &str, lease: Option<&Arc<PtyLease>>) {
         let s = {
-            let mut streams = self.router.streams.lock().unwrap();
+            let mut streams = self.router.streams.lock_recover();
             if let Some(lease) = lease
                 && !streams
                     .get(id)
@@ -188,7 +193,7 @@ impl Workflows {
         };
         if let Some(s) = s {
             s.grant(None);
-            if s.protocol.lock().unwrap().is_some() {
+            if s.protocol.lock_recover().is_some() {
                 self.stop_sharing(id);
             }
             self.router
@@ -216,10 +221,10 @@ impl Workflows {
         });
     }
     pub fn generation(&self) -> u64 {
-        *self.epoch.lock().unwrap()
+        *self.epoch.lock_recover()
     }
     pub fn approve(&self, id: &str, expected: u64, seconds: u64) -> Result<(), String> {
-        let generation = self.epoch.lock().unwrap();
+        let generation = self.epoch.lock_recover();
         if *generation != expected {
             return Err("Grant was revoked before approval".into());
         }
@@ -238,7 +243,7 @@ impl Workflows {
         Ok(())
     }
     pub fn enable_bridge(&self, expected: u64) -> Result<(), String> {
-        let generation = self.epoch.lock().unwrap();
+        let generation = self.epoch.lock_recover();
         if *generation != expected {
             return Err("Sharing request was revoked".into());
         }
@@ -247,7 +252,7 @@ impl Workflows {
         let epoch = self.epoch.clone();
         services::runtime().spawn(async move {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            let generation = epoch.lock().unwrap();
+            let generation = epoch.lock_recover();
             if *generation == expected {
                 let _ =
                     services::cloud_bridge::cloud_bridge_set_allow_remote_send(app.state(), false);
@@ -256,25 +261,29 @@ impl Workflows {
         Ok(())
     }
     pub fn cancel_bridge(&self, expected: u64) {
-        let generation = self.epoch.lock().unwrap();
+        let generation = self.epoch.lock_recover();
         if *generation == expected {
             let _ =
                 services::cloud_bridge::cloud_bridge_set_allow_remote_send(self.app.state(), false);
         }
     }
     pub fn revoke(&self) {
-        let mut epoch = self.epoch.lock().unwrap();
+        let mut epoch = self.epoch.lock_recover();
         *epoch = epoch.wrapping_add(1);
         let _ = services::cloud_bridge::cloud_bridge_set_allow_remote_send(self.app.state(), false);
-        for stream in self.router.streams.lock().unwrap().values() {
+        for stream in self.router.streams.lock_recover().values() {
             stream.grant(None)
         }
     }
+    pub async fn wait_for_notices(&self) {
+        self.router.notice_ready.notified().await;
+    }
     pub fn drain(&self) -> Vec<(String, Value)> {
-        self.router.notices.lock().unwrap().drain()
+        self.router.notices.lock_recover().drain()
     }
     pub fn report_result(&self, name: &str, value: Value) {
-        self.router.notices.lock().unwrap().result(name, value)
+        self.router.notices.lock_recover().result(name, value);
+        self.router.notice_ready.notify_one();
     }
     pub fn report(&self, name: &str, value: Value) {
         self.router.notify(name, value)
@@ -285,7 +294,7 @@ impl Workflows {
     pub fn log(&self, id: &str, on: bool) -> Result<String, String> {
         let stream = self.stream(id)?;
         if !on {
-            let writer = stream.output.lock().unwrap().file.take();
+            let writer = stream.output.lock_recover().file.take();
             if let Some(writer) = writer {
                 writer.finish()?;
             }
@@ -296,7 +305,7 @@ impl Workflows {
             services::util::configured_directory(&settings.log_save_path, &self.root.join("logs"));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut path = dir.join(preferences::filename(
-            &stream.output.lock().unwrap(),
+            &stream.output.lock_recover(),
             &settings.log_file_name_template,
         ));
         if path.exists() {
@@ -317,14 +326,14 @@ impl Workflows {
                 router.notify("log-error", json!({"id":name,"message":message}));
             }
         })?;
-        stream.output.lock().unwrap().file = Some(writer);
+        stream.output.lock_recover().file = Some(writer);
         Ok(path.display().to_string())
     }
 
     /// Closing the sender lets the writer drain asynchronously. Its error
     /// callback remains live until flush completes, even after the tab closes.
     pub fn stop_recording(&self, id: &str) -> Result<(), String> {
-        self.stream(id)?.output.lock().unwrap().file = None;
+        self.stream(id)?.output.lock_recover().file = None;
         Ok(())
     }
 }
@@ -343,14 +352,14 @@ pub struct Stream {
 }
 impl Stream {
     fn matches(&self, protocol: SessionProtocol) -> bool {
-        *self.protocol.lock().unwrap() == Some(protocol)
+        *self.protocol.lock_recover() == Some(protocol)
             && self.broker.upgrade().is_some_and(|b| b.contains(&self.id))
     }
     pub fn identify(&self, protocol: SessionProtocol) {
-        *self.protocol.lock().unwrap() = Some(protocol)
+        *self.protocol.lock_recover() = Some(protocol)
     }
     pub fn report_size(&self, size: TerminalSize) {
-        if self.protocol.lock().unwrap().is_none() {
+        if self.protocol.lock_recover().is_none() {
             return;
         }
         let app = self.app.clone();
@@ -366,13 +375,12 @@ impl Stream {
         });
     }
     pub fn grant(&self, seconds: Option<u64>) {
-        *self.control.lock().unwrap() =
+        *self.control.lock_recover() =
             seconds.map(|n| Instant::now() + Duration::from_secs(n.min(600)))
     }
     pub fn recording(&self) -> bool {
         self.output
-            .lock()
-            .unwrap()
+            .lock_recover()
             .file
             .as_ref()
             .is_some_and(recording::Writer::active)
@@ -385,7 +393,7 @@ impl Stream {
         if self.armed.load(Ordering::Acquire) {
             badges.push_str(" ZMODEM")
         }
-        let out = self.output.lock().unwrap();
+        let out = self.output.lock_recover();
         if out.file.as_ref().is_some_and(recording::Writer::active) {
             badges.push_str(" REC")
         }
@@ -396,8 +404,7 @@ impl Stream {
     }
     pub fn can_control(&self) -> bool {
         self.control
-            .lock()
-            .unwrap()
+            .lock_recover()
             .is_some_and(|v| v > Instant::now())
     }
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
@@ -420,7 +427,7 @@ impl Stream {
                     .map_err(|e| e.to_string())?,
             )
         };
-        let mut out = self.output.lock().unwrap();
+        let mut out = self.output.lock_recover();
         out.decoder = Default::default();
         out.rule = regex;
         out.reply = reply;
@@ -483,12 +490,12 @@ impl Stream {
         let Some(router) = self.router.upgrade() else {
             return;
         };
-        if !self.retired.load(Ordering::Acquire) && self.protocol.lock().unwrap().is_some() {
+        if !self.retired.load(Ordering::Acquire) && self.protocol.lock_recover().is_some() {
             router
                 .events
                 .publish(&self.id, &TerminalEvent::Output(bytes.clone()));
         }
-        let mut output = self.output.lock().unwrap();
+        let mut output = self.output.lock_recover();
         if let Some(file) = &output.file
             && let Err(message) = file.enqueue(bytes)
         {
@@ -563,11 +570,11 @@ struct GuestHandle {
 impl LocalTerminalPort for GuestPort {
     fn open(&self, r: &OpenTerminalRequest) -> Result<Box<dyn TerminalHandle>, String> {
         let flow = current().ok_or("No interactive service runtime")?;
-        let (relay, mut args) = self.0.lock().unwrap().take().ok_or("Invite already used")?;
+        let (relay, mut args) = self.0.lock_recover().take().ok_or("Invite already used")?;
         let id = r.session_id.clone();
         args["id"] = json!(id);
         let (out, events) = mpsc::sync_channel(128);
-        flow.router.guests.lock().unwrap().insert(id.clone(), out);
+        flow.router.guests.lock_recover().insert(id.clone(), out);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<InputChunk>(64);
         let name = id.clone();
         services::runtime().spawn(async move {
@@ -583,7 +590,7 @@ impl LocalTerminalPort for GuestPort {
                 "write_assist_input"
             };
             match flow.app.invoke(join, args).await {
-                Ok(_) if !flow.router.guests.lock().unwrap().contains_key(&id) => {
+                Ok(_) if !flow.router.guests.lock_recover().contains_key(&id) => {
                     // The tab closed before the asynchronous admission completed.
                     let close = if relay {
                         "close_relay_session"
@@ -640,7 +647,7 @@ impl TerminalHandle for GuestHandle {
             && let Some(flow) = current()
         {
             self.closed = true;
-            flow.router.guests.lock().unwrap().remove(&self.id);
+            flow.router.guests.lock_recover().remove(&self.id);
             let id = self.id.clone();
             let name = if self.relay {
                 "close_relay_session"
@@ -658,4 +665,26 @@ impl Drop for GuestHandle {
     fn drop(&mut self) {
         let _ = self.close(CloseReason::LocalRequest);
     }
+}
+
+#[tokio::test]
+async fn notices_wake_without_losing_results_sent_before_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let flow = Workflows::new(root.path().to_owned());
+    flow.report_result("result", json!(true));
+    tokio::time::timeout(Duration::from_secs(1), flow.wait_for_notices())
+        .await
+        .unwrap();
+    assert_eq!(flow.drain(), [("result".into(), json!(true))]);
+    flow.report("rule-match", json!(1));
+    flow.report("rule-match", json!(2));
+    tokio::time::timeout(Duration::from_secs(1), flow.wait_for_notices())
+        .await
+        .unwrap();
+    assert_eq!(flow.drain().len(), 2);
+    assert!(
+        futures_lite::future::poll_once(flow.wait_for_notices())
+            .await
+            .is_none()
+    );
 }

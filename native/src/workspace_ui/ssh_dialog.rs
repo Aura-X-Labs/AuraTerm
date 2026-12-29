@@ -8,6 +8,8 @@ use auraterm_native::{
 use gpui::{FontWeight, ScrollHandle, rgba, svg};
 use zeroize::Zeroizing;
 
+mod config;
+
 struct Node {
     host: Entity<Field>,
     port: Entity<Field>,
@@ -115,6 +117,9 @@ struct Probe {
 pub(super) struct SshDialog {
     // Index zero is the destination. Other entries are hops in travel order.
     nodes: Vec<Node>,
+    config: config::Config,
+    forward_agent: bool,
+    _observe_host: gpui::Subscription,
     active: usize,
     automatic: bool,
     bookmark: bool,
@@ -138,6 +143,8 @@ enum Edit {
     Verify,
     Browse,
     Method(Auth),
+    Config(usize),
+    ForwardAgent,
     Auto,
     Bookmark,
     #[cfg(feature = "workflows")]
@@ -174,7 +181,26 @@ impl Desktop {
             &target.host
         };
         focus.read(cx).focus.focus(w);
+        let request = target.host.downgrade();
+        cx.spawn(async move |view, cx| {
+            let config = cx
+                .background_executor()
+                .spawn(async { config::Config::load() })
+                .await;
+            let _ = view.update(cx, |d, cx| {
+                if let Some(dialog) = &mut d.ui.ssh_dialog
+                    && dialog.nodes[0].host.downgrade() == request
+                {
+                    dialog.config = config;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         self.ui.ssh_dialog = Some(SshDialog {
+            config: config::Config::default(),
+            forward_agent: false,
+            _observe_host: cx.observe(&target.host, |_, _, cx| cx.notify()),
             nodes: vec![target],
             active: 0,
             automatic: false,
@@ -244,6 +270,48 @@ impl Desktop {
         match edit {
             Edit::Cancel => self.reset_input(w, cx),
             Edit::Auto => dialog.automatic = !dialog.automatic,
+            Edit::ForwardAgent => dialog.forward_agent = !dialog.forward_agent,
+            Edit::Config(i) => {
+                let Some(alias) = dialog.config.aliases.get(i) else {
+                    return;
+                };
+                let targets = match dialog.config.route(alias) {
+                    Ok(targets) => targets,
+                    Err(e) => {
+                        dialog.error = Some(e);
+                        return;
+                    }
+                };
+                let mut nodes = Vec::new();
+                for target in targets {
+                    let mut node = Node::new(lang, cx);
+                    node.host.update(cx, |f, cx| f.replace(target.host, cx));
+                    node.user.update(cx, |f, cx| f.replace(target.user, cx));
+                    node.port
+                        .update(cx, |f, cx| f.replace(target.port.to_string(), cx));
+                    node.key = target.key;
+                    node.method = if node.key.is_some() {
+                        Auth::Key
+                    } else {
+                        Auth::Agent
+                    };
+                    nodes.push(node);
+                }
+                dialog.nodes = nodes;
+                dialog._observe_host = cx.observe(&dialog.nodes[0].host, |_, _, cx| cx.notify());
+                dialog.active = 0;
+                dialog.probe = None;
+                dialog.forward_agent = false;
+                let target = &dialog.nodes[0];
+                (if target.user.read(cx).text.is_empty() {
+                    &target.user
+                } else {
+                    &target.pin
+                })
+                .read(cx)
+                .focus
+                .focus(w);
+            }
             #[cfg(feature = "workflows")]
             Edit::Log => dialog.log = !dialog.log,
             #[cfg(feature = "workflows")]
@@ -343,16 +411,13 @@ impl Desktop {
                 });
                 cx.spawn(async move |view, cx| {
                     let (host, port) = address.clone();
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            tokio::runtime::Builder::new_current_thread()
-                                .enable_all()
-                                .build()
-                                .map_err(|e| e.to_string())?
-                                .block_on(probe_fingerprint(&host, port))
-                        })
-                        .await;
+                    let result = match auraterm_native::ssh::runtime() {
+                        Ok(rt) => rt
+                            .spawn(async move { probe_fingerprint(&host, port).await })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string())),
+                        Err(e) => Err(e),
+                    };
                     let _ = view.update(cx, |d, cx| {
                         if let Some(dialog) = &mut d.ui.ssh_dialog
                             && dialog.nodes[dialog.active].host.downgrade() == request
@@ -430,6 +495,7 @@ impl Desktop {
             .iter_mut()
             .map(|n| n.take_login(cx))
             .collect::<Vec<_>>();
+        inputs[0].forward_agent = dialog.forward_agent;
         inputs.rotate_left(1);
         let mut plan = LoginPlan {
             inputs,
@@ -661,8 +727,37 @@ impl SshDialog {
             }
             body = body.child(hops);
         }
+        body = body.child(entry("Hostname or IP address", &node.host));
+        if self.active == 0 && self.nodes.len() == 1 && !self.config.aliases.is_empty() {
+            let query = node.host.read(cx).text.trim().to_lowercase();
+            let mut choices = row().flex_wrap().child(label("SSH config"));
+            let mut show = false;
+            for (i, name) in self
+                .config
+                .aliases
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.to_lowercase().starts_with(&query))
+                .take(5)
+            {
+                show = true;
+                choices = choices.child(
+                    div()
+                        .id(("ssh-config", i))
+                        .cursor_pointer()
+                        .text_color(rgb(accent))
+                        .text_xs()
+                        .child(name.clone())
+                        .on_click(
+                            cx.listener(move |d, _, w, cx| d.edit_ssh(Edit::Config(i), w, cx)),
+                        ),
+                );
+            }
+            if show {
+                body = body.child(choices);
+            }
+        }
         body = body
-            .child(entry("Hostname or IP address", &node.host))
             .child(
                 row()
                     .child(entry("Port", &node.port).w(px(110.)))
@@ -682,6 +777,7 @@ impl SshDialog {
                                 (Auth::Key, "Private key"),
                                 (Auth::KeyPassword, "Key + password"),
                                 (Auth::Mfa, "Interactive"),
+                                (Auth::Agent, "SSH Agent"),
                             ]
                             .into_iter()
                             .map(|(method, name)| {
@@ -718,6 +814,14 @@ impl SshDialog {
         }
         if node.method == Auth::Mfa {
             body = body.child(label("Answer authentication prompts after connecting."));
+        }
+        if self.active == 0 {
+            body = body.child(toggle(
+                "agent-forward",
+                "Forward agent to trusted destination",
+                Edit::ForwardAgent,
+                self.forward_agent,
+            ));
         }
         body = body.child(entry("Host fingerprint", &node.pin));
         if let Some(probe) = &self.probe

@@ -1,10 +1,4 @@
-//! Plain data types shared across the `ssh` submodules.
-//!
-//! These types are split out from [`super`] (mod.rs) to reduce the size of the
-//! main module file. They intentionally carry no behaviour — only
-//! serde-serializable payloads and small enums used by both the PTY lifecycle
-//! and the file-transfer code paths.
-
+//! SSH probe, transfer and trusted-host payloads.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,28 +19,12 @@ pub struct JumpHostConfig {
     pub passphrase: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoLoginRule {
-    pub expect: String,
-    #[serde(default)]
-    pub response: Option<String>,
-    #[serde(default)]
-    pub case_sensitive: bool,
-    #[serde(default = "default_expect_timeout")]
-    pub timeout_secs: u64,
-}
-
 fn default_ssh_port() -> u16 {
     22
 }
 fn default_password_auth() -> String {
     "password".to_string()
 }
-fn default_expect_timeout() -> u64 {
-    30
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedSshKeyPair {
@@ -116,59 +94,6 @@ pub struct RemoteDirectoryListing {
     pub path: String,
     pub parent: Option<String>,
     pub entries: Vec<RemoteFileEntry>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SshMfaPrompt {
-    pub text: String,
-    pub echo: bool,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct KeyboardInteractivePromptPayload {
-    pub id: String,
-    pub name: String,
-    pub instruction: String,
-    pub prompts: Vec<SshMfaPrompt>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct TerminalDataPayload {
-    pub id: String,
-    pub data: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct PtyExitPayload {
-    pub id: String,
-    pub message: String,
-}
-
-/// Result of writing interactive-auth input to the SSH channel.
-///
-/// Crate-visible so the PTY/auth submodules can share it without leaking
-/// internal auth details outside the `ssh` module tree.
-pub(super) enum InteractiveWriteOutcome {
-    Sent,
-    Dropped(String),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReconnectSessionPromptPayload {
-    pub id: String,
-    pub tool: String,
-    pub sessions: Vec<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshHostKeyMismatchPromptPayload {
-    pub id: String,
-    pub host: String,
-    pub port: u16,
-    pub expected_fingerprint: String,
-    pub observed_fingerprint: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

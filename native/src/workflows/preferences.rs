@@ -91,7 +91,7 @@ impl Stream {
                 }
             }
         }
-        let mut out = self.output.lock().unwrap();
+        let mut out = self.output.lock_recover();
         out.triggers = triggers;
         out.label = record["title"].as_str().unwrap_or(&self.id).to_owned();
         out.host = host(session).to_owned();

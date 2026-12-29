@@ -79,7 +79,6 @@ struct TunnelStatusPayload {
 /// used to (re-)issue the server-side `tcpip-forward` request after a reconnect.
 #[derive(Clone)]
 pub(super) struct RemoteForwardTarget {
-    pub bind_address: String,
     pub host: String,
     pub port: u16,
 }
@@ -314,7 +313,6 @@ pub async fn ssh_start_tunnel(
                 map.insert(
                     spec.bind_port as u32,
                     RemoteForwardTarget {
-                        bind_address: bind_address.clone(),
                         host: dest_host,
                         port: dest_port,
                     },

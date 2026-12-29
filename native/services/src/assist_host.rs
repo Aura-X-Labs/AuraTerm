@@ -523,7 +523,11 @@ pub async fn assist_start(
         ),
         join_expires_at: system_time_seconds(Some(join_expires_at)).unwrap_or(0),
     };
-    state.inner.lock().map_err(|e| e.to_string())?.assist = Some(host);
+    {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.assist = Some(host);
+        inner.sharing_changed.send_replace(());
+    }
     spawn_output_pump(
         state.client.clone(),
         Arc::clone(&state.inner),
@@ -600,6 +604,7 @@ async fn stop_assist(
             .assist
             .take()
             .ok_or_else(|| "No remote assist session is running.".to_string())?;
+        guard.sharing_changed.send_replace(());
         (device, assist)
     };
     port.unsubscribe_rx(&assist.subscription);
@@ -857,6 +862,7 @@ pub async fn assist_switch_session(
     let (assist_id, old_subscription, targets, size, ring) = {
         let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
         let size = guard.terminal_size(&local_session_id);
+        let changed = guard.sharing_changed.clone();
         let assist = guard
             .assist
             .as_mut()
@@ -869,6 +875,7 @@ pub async fn assist_switch_session(
         let old = std::mem::replace(&mut assist.subscription, subscription);
         assist.ring = Arc::clone(&ring);
         assist.local_session_id = local_session_id;
+        changed.send_replace(());
         assist.protocol = protocol;
         assist.label = label.chars().filter(|c| !c.is_control()).take(96).collect();
         (

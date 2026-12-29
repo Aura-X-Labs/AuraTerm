@@ -68,8 +68,8 @@ impl Workflows {
     }
 
     fn write_marker(path: &Path, value: &str) -> Result<(), String> {
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let dir = path.parent().ok_or("Missing staging directory")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         tmp.write_all(value.as_bytes()).map_err(|e| e.to_string())?;
         tmp.as_file().sync_all().map_err(|e| e.to_string())?;
         tmp.persist_noclobber(path).map_err(|e| e.to_string())?;

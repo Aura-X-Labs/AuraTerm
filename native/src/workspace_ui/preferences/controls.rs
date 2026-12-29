@@ -159,6 +159,19 @@ impl Dialog {
                     note("Without a selection, Ctrl+C interrupts the running command."),
                     toggle("Paste with Ctrl+V", "/ctrlVPaste"),
                     toggle("Paste with middle click", "/middleClickPaste"),
+                    toggle("Allow terminal clipboard writes (OSC 52)", "/osc52Copy"),
+                    #[cfg(target_os = "macos")]
+                    choices(
+                        self,
+                        "Option as Meta",
+                        "/optionAsMeta",
+                        &[
+                            ("Off", "none"),
+                            ("Left", "left"),
+                            ("Right", "right"),
+                            ("Both", "both"),
+                        ],
+                    ),
                     header("Shortcuts"),
                     note(if cfg!(target_os = "macos") {
                         "⌘N / Ctrl+Shift+N   ·   New session"

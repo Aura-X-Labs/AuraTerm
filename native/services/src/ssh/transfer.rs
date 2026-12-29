@@ -32,7 +32,7 @@ use super::types::{
     SshTransferProgressPayload, SshTransferStatus,
 };
 use super::{
-    open_ssh_channel, shell_escape, ReconnectCancellation, SshState, SSH_TRANSFER_PROGRESS_EVENT,
+    open_ssh_channel, shell_escape, SshState, TransferCancellation, SSH_TRANSFER_PROGRESS_EVENT,
     TRANSFER_CHUNK_SIZE, TRANSFER_PROGRESS_EMIT_STEP,
 };
 use std::sync::Arc;
@@ -329,12 +329,12 @@ pub(super) const TRANSFER_CANCELLED: &str = "Transfer cancelled";
 struct TransferRegistration {
     state: SshState,
     transfer_id: Option<String>,
-    token: Arc<ReconnectCancellation>,
+    token: Arc<TransferCancellation>,
 }
 
 impl TransferRegistration {
     fn new(state: &SshState, transfer_id: Option<&str>) -> Self {
-        let token = Arc::new(ReconnectCancellation::default());
+        let token = Arc::new(TransferCancellation::default());
         if let Some(transfer_id) = transfer_id {
             if let Ok(mut transfers) = state.transfers.lock() {
                 transfers.insert(transfer_id.to_string(), token.clone());

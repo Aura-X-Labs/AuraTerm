@@ -1,3 +1,4 @@
+use auraterm_native::MutexExt as _;
 use auraterm_native::session::Session;
 use auraterm_session_core::pty_broker::{OpenTerminalRequest, PtyBroker, TerminalSize};
 use auraterm_terminal_model::{
@@ -18,10 +19,18 @@ use std::{
     },
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Metrics(f32, f32);
 
 impl Metrics {
+    fn measure(system: &gpui::TextSystem, family: &gpui::SharedString, size: f32) -> Self {
+        let id = system.resolve_font(&font(family.clone()));
+        let advance = system
+            .ch_advance(id, px(size))
+            .map(f32::from)
+            .unwrap_or(size * 0.6);
+        Self(size, advance.round().max(1.))
+    }
     fn width(self) -> f32 {
         self.1
     }
@@ -156,6 +165,11 @@ pub struct Pane {
     ctrl_copy: bool,
     ctrl_paste: bool,
     middle_paste: bool,
+    option_meta: String,
+    multi_click: bool,
+    clicked_link: bool,
+    blur: Option<gpui::Subscription>,
+    reported_button: Option<MouseButton>,
     batch: bool,
     #[cfg(feature = "workflows")]
     highlights: Vec<auraterm_native::workflows::Highlight>,
@@ -170,6 +184,7 @@ pub struct Pane {
     pub focused_at_draw: bool,
     pub frames: Option<Vec<std::time::Instant>>,
     pub painted_at: Option<std::time::Instant>,
+    base_size: f32,
     metrics: Metrics,
     last_motion: Option<Position>,
     bounds: Bounds<Pixels>,
@@ -215,6 +230,11 @@ impl Pane {
             ctrl_copy: false,
             ctrl_paste: false,
             middle_paste: false,
+            option_meta: String::new(),
+            multi_click: false,
+            clicked_link: false,
+            blur: None,
+            reported_button: None,
             batch: true,
             #[cfg(feature = "workflows")]
             highlights: vec![],
@@ -229,6 +249,7 @@ impl Pane {
             focused_at_draw: false,
             frames: None,
             painted_at: None,
+            base_size: 15.,
             metrics: Metrics(15., 9.),
             last_motion: None,
             bounds: Bounds::default(),
@@ -268,12 +289,8 @@ impl Pane {
         })
         .to_owned()
         .into();
-        let id = text_system.resolve_font(&font(self.family.clone()));
-        let advance = text_system
-            .ch_advance(id, px(font_size))
-            .map(f32::from)
-            .unwrap_or(font_size * 0.6);
-        self.metrics = Metrics(font_size, advance.round().max(1.));
+        self.base_size = font_size;
+        self.metrics = Metrics::measure(text_system, &self.family, font_size);
         let color = |key: &str| {
             settings["theme"][key]
                 .as_str()
@@ -318,7 +335,12 @@ impl Pane {
             },
             blinking: settings["cursorBlink"].as_bool().unwrap_or(false),
         };
-        self.session.screen.lock().unwrap().model.configure_display(
+        self.option_meta = settings["optionAsMeta"].as_str().unwrap_or_default().into();
+        let mut screen = self.session.screen.lock_recover();
+        screen
+            .model
+            .allow_clipboard_copy(settings["osc52Copy"] == true);
+        screen.model.configure_display(
             settings["scrollback"].as_u64().unwrap_or(10_000) as usize,
             ansi,
             color("foreground").or(light.then_some(0x172333)),
@@ -339,7 +361,7 @@ impl Pane {
     }
 
     pub fn apply_search(&mut self, search: &HistorySearch, hit: Option<Match>) -> Option<bool> {
-        let mut screen = self.session.screen.lock().unwrap();
+        let mut screen = self.session.screen.lock_recover();
         if !screen.model.current(search) {
             return None;
         }
@@ -350,7 +372,7 @@ impl Pane {
 
     #[cfg(feature = "workflows")]
     pub fn context_text(&self) -> String {
-        let s = self.session.screen.lock().unwrap();
+        let s = self.session.screen.lock_recover();
         let content = if let Some((a, b)) = self.selection {
             s.model.selection(a, b)
         } else {
@@ -378,7 +400,7 @@ impl Pane {
     fn cell(&self, p: Point<Pixels>) -> Position {
         let col = ((p.x - self.bounds.left()) / px(self.metrics.width())) as usize;
         let row = ((p.y - self.bounds.top()) / px(self.metrics.height())) as usize;
-        let size = self.session.screen.lock().unwrap().size;
+        let size = self.session.screen.lock_recover().size;
         (
             col.min(size.cols as usize - 1),
             row.min(size.rows as usize - 1),
@@ -395,7 +417,7 @@ impl Pane {
         if modifiers.shift {
             return false;
         }
-        let report = self.session.screen.lock().unwrap().model.mouse_report(
+        let report = self.session.screen.lock_recover().model.mouse_report(
             action,
             at,
             modifiers.control,
@@ -411,13 +433,34 @@ impl Pane {
         }
     }
 
+    fn release_button(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reported_button == Some(e.button) {
+            self.reported_button = None;
+            let action = if e.button == MouseButton::Right {
+                MouseAction::RightRelease
+            } else {
+                MouseAction::MiddleRelease
+            };
+            self.mouse(
+                action,
+                self.cell(e.position),
+                Modifiers {
+                    shift: false,
+                    ..e.modifiers
+                },
+                1,
+            );
+            cx.stop_propagation();
+        }
+    }
+
     fn send_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Result<(), String> {
         self.interaction = self.interaction.wrapping_add(1);
         self.blink_off = false;
         self.blink = None;
         self.hit = None;
         self.selection = None;
-        self.session.screen.lock().unwrap().model.scroll_to_bottom();
+        self.session.screen.lock_recover().model.scroll_to_bottom();
         let result = self.session.try_send(bytes);
         cx.notify();
         result
@@ -425,7 +468,7 @@ impl Pane {
 
     pub fn send_command(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Delivery {
         if self.recipients.is_empty() {
-            let screen = self.session.screen.lock().unwrap();
+            let screen = self.session.screen.lock_recover();
             if !screen.status.is_empty() {
                 return Delivery {
                     accepted: 0,
@@ -450,12 +493,15 @@ impl Pane {
         let broadcast = !self.recipients.is_empty();
         let deliver = |p: &mut Self, cx: &mut Context<Self>| {
             if broadcast {
-                let state = p.session.screen.lock().unwrap();
+                let state = p.session.screen.lock_recover();
                 if !state.status.is_empty() {
                     return Err(state.status.clone());
                 }
             }
-            let bytes = encode(&p.session.screen.lock().unwrap().model);
+            let bytes = encode(&p.session.screen.lock_recover().model);
+            if bytes.is_empty() {
+                return Ok(());
+            }
             p.send_local(&bytes, cx)
         };
         let sent = deliver(self, cx);
@@ -480,6 +526,48 @@ impl Pane {
         result
     }
 
+    pub fn copy(&self, cx: &mut App) {
+        if let Some((a, b)) = self.selection {
+            let text = self.session.screen.lock_recover().model.selection(a, b);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.route(cx, |model| model.paste(&text));
+        }
+    }
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.selection = None;
+        self.hit = None;
+        self.session.screen.lock_recover().model.clear_screen();
+        cx.notify();
+    }
+    fn send_key(&mut self, key: &Keystroke, phase: Phase, cx: &mut Context<Self>) -> bool {
+        let meta = !key.modifiers.alt || keyboard::meta_enabled(&self.option_meta);
+        let bytes = |model: &auraterm_terminal_model::TerminalModel| {
+            encode(
+                key,
+                model.application_cursor(),
+                model.keyboard_mode(),
+                meta,
+                phase,
+            )
+        };
+        if bytes(&self.session.screen.lock_recover().model).is_none() {
+            return false;
+        }
+        self.route(cx, |model| {
+            bytes(model).unwrap_or_else(|| {
+                if phase == Phase::Release {
+                    Vec::new()
+                } else {
+                    key.key_char.clone().unwrap_or_default().into_bytes()
+                }
+            })
+        });
+        true
+    }
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.marked.is_empty() {
             return;
@@ -487,38 +575,41 @@ impl Pane {
         let key = &event.keystroke;
         let m = key.modifiers;
         let shortcut = (m.control && m.shift) || (cfg!(target_os = "macos") && m.platform);
-        if (m.control || (cfg!(target_os = "macos") && m.platform))
-            && matches!(key.key.as_str(), "=" | "+" | "-" | "0")
-        {
-            self.metrics.0 = match key.key.as_str() {
+        if m.secondary() && !m.alt && matches!(key.key.as_str(), "=" | "+" | "-" | "0") {
+            let size = match key.key.as_str() {
                 "-" => (self.metrics.0 - 1.).max(8.),
-                "0" => 15.,
+                "0" => self.base_size,
                 _ => (self.metrics.0 + 1.).min(72.),
             };
+            self.metrics = Metrics::measure(cx.text_system(), &self.family, size);
             self.selection = None;
+            self.hit = None;
             cx.notify();
         } else if (shortcut || self.ctrl_paste && m.control && !m.alt) && key.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.route(cx, |model| model.paste(&text));
-            }
+            self.paste(cx);
         } else if (shortcut
-            || self.ctrl_copy && self.selection.is_some_and(|(a, b)| a != b) && m.control)
+            || self.ctrl_copy
+                && (self.multi_click || self.selection.is_some_and(|(a, b)| a != b))
+                && self.selection.is_some()
+                && m.control)
             && key.key == "c"
         {
-            if let Some((a, b)) = self.selection {
-                let text = self.session.screen.lock().unwrap().model.selection(a, b);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
+            self.copy(cx);
         } else {
             if key.key == "f3" && self.hit.is_some() {
                 return;
             }
-            if encode_key(key, false).is_none() {
+            if !self.send_key(
+                key,
+                if event.is_held {
+                    Phase::Repeat
+                } else {
+                    Phase::Press
+                },
+                cx,
+            ) {
                 return;
             }
-            self.route(cx, |model| {
-                encode_key(key, model.application_cursor()).unwrap()
-            });
         }
         cx.stop_propagation();
     }
@@ -531,14 +622,32 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.bounds = bounds;
+        let style = (self.metrics, self.family.clone(), self.batch);
+        if grid_state.style.as_ref() != Some(&style) {
+            *grid_state = GridState {
+                style: Some(style),
+                ..Default::default()
+            };
+        }
         let grid = self.metrics.grid_size(bounds.size);
-        let status = self.session.with_resized_screen(grid, |state| {
+        let (status, clipboard) = self.session.with_resized_screen(grid, |state| {
             // Acknowledge under the screen lock. Later output requests a new
             // frame even if it arrives while this one is still being painted.
             self.pending.begin_draw();
             state.model.update_viewport(&mut grid_state.viewport);
-            state.display_status().to_owned()
+            (
+                state.display_status().to_owned(),
+                state.model.take_clipboard(),
+            )
         });
+        // Discard requests received while a hidden tab was not drawing.
+        if let Some(text) = clipboard
+            && self.focused_at_draw
+            && self.focus.is_focused(window)
+            && window.is_window_active()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         if let Some(ready) = self.search_ready.take() {
             let _ = ready.try_send(());
         }
@@ -604,11 +713,18 @@ impl Pane {
                 })
             });
         grid_state.rows.resize_with(snap.lines.len(), Vec::new);
-        let budget = 512 / snap.lines.len();
+        let budget = 256 / snap.lines.len().max(1);
         for &row in &grid_state.viewport.dirty {
             painter.shape_row(&snap.lines[row], &mut grid_state.rows[row], budget, window);
         }
-        painter.paint_grid(snap, &grid_state.rows, self.selection, bounds, window, cx);
+        painter.paint_grid(
+            snap,
+            (&grid_state.rows, &mut grid_state.cache),
+            self.selection,
+            bounds,
+            window,
+            cx,
+        );
         if let Some(frames) = &mut self.frames {
             frames.push(std::time::Instant::now());
         }
@@ -681,69 +797,54 @@ fn copy_settings(settings: &serde_json::Value) -> (bool, bool) {
     (settings["copyOnSelect"].as_bool().unwrap_or(ctrl), ctrl)
 }
 
-fn encode_key(key: &Keystroke, app: bool) -> Option<Vec<u8>> {
-    let m = key.modifiers;
-    if m.platform || (m.control && m.alt) {
+mod keyboard;
+use keyboard::{Phase, encode};
+
+#[cfg(test)]
+fn encode_key(k: &Keystroke, app: bool) -> Option<Vec<u8>> {
+    encode(
+        k,
+        app,
+        auraterm_terminal_model::TermMode::empty(),
+        true,
+        Phase::Press,
+    )
+}
+
+fn web_link((text, offset): (String, Option<usize>)) -> Option<String> {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)https?://[^\s<>"']+"#).expect("constant URL expression")
+    });
+    let raw = if let Some(offset) = offset {
+        let m = URL.find_iter(&text).find(|m| m.range().contains(&offset))?;
+        let mut raw = m
+            .as_str()
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '，', '。']);
+        if raw.ends_with(')') && raw.matches(')').count() > raw.matches('(').count() {
+            raw = &raw[..raw.len() - 1];
+        }
+        if offset >= m.start() + raw.len() {
+            return None;
+        }
+        raw
+    } else {
+        &text
+    };
+    if raw.chars().any(char::is_control) {
         return None;
     }
-    let code = match key.key.as_str() {
-        "enter" => "\r",
-        "backspace" => "\x7f",
-        "escape" => "\x1b",
-        "tab" if m.control => return None,
-        "tab" if m.shift => "\x1b[Z",
-        "tab" => "\t",
-        "insert" => "\x1b[2~",
-        "delete" => "\x1b[3~",
-        "pageup" => "\x1b[5~",
-        "pagedown" => "\x1b[6~",
-        "up" | "down" | "right" | "left" | "home" | "end" => {
-            let final_byte = match key.key.as_str() {
-                "up" => 'A',
-                "down" => 'B',
-                "right" => 'C',
-                "left" => 'D',
-                "home" => 'H',
-                _ => 'F',
-            };
-            let modifiers = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
-            let prefix = if modifiers > 1 {
-                format!("[1;{modifiers}")
-            } else if app {
-                "O".into()
-            } else {
-                "[".into()
-            };
-            return Some(format!("\x1b{prefix}{final_byte}").into_bytes());
-        }
-        "f1" => "\x1bOP",
-        "f2" => "\x1bOQ",
-        "f3" => "\x1bOR",
-        "f4" => "\x1bOS",
-        "f5" => "\x1b[15~",
-        "f6" => "\x1b[17~",
-        "f7" => "\x1b[18~",
-        "f8" => "\x1b[19~",
-        "f9" => "\x1b[20~",
-        "f10" => "\x1b[21~",
-        "f11" => "\x1b[23~",
-        "f12" => "\x1b[24~",
-        "space" if m.control => return Some(vec![0]),
-        s if m.control && !m.shift && s.len() == 1 => {
-            let ch = s.as_bytes()[0].to_ascii_uppercase();
-            return (b'@'..=b'_').contains(&ch).then(|| vec![ch & 31]);
-        }
-        s if m.alt && !cfg!(target_os = "macos") && s.len() == 1 => {
-            return Some(vec![27, s.as_bytes()[0]]);
-        }
-        // Printable text arrives through EntityInputHandler, including IME commits.
-        _ => return None,
-    };
-    Some(code.as_bytes().to_vec())
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.into())
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.blur.is_none() {
+            self.blur = Some(cx.on_blur(&self.focus, window, |pane, _, _| {
+                pane.focused_at_draw = false;
+                pane.reported_button = None;
+            }));
+        }
         let view = cx.entity();
         div()
             .size_full()
@@ -752,25 +853,73 @@ impl Render for Pane {
             .bg(rgb(self.background))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, _, w, cx| {
-                    if this.middle_paste
-                        && let Some(text) = cx.read_from_clipboard().and_then(|v| v.text())
-                    {
-                        this.focus.focus(w);
-                        this.route(cx, |model| model.paste(&text));
+                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    this.focus.focus(w);
+                    if this.mouse(
+                        MouseAction::MiddlePress,
+                        this.cell(e.position),
+                        e.modifiers,
+                        1,
+                    ) {
+                        this.reported_button = Some(MouseButton::Middle);
+                        cx.stop_propagation();
+                    } else if this.middle_paste {
+                        this.paste(cx);
                     }
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    if this.mouse(
+                        MouseAction::RightPress,
+                        this.cell(e.position),
+                        e.modifiers,
+                        1,
+                    ) {
+                        this.focus.focus(w);
+                        this.reported_button = Some(MouseButton::Right);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::release_button))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::release_button))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                if this.marked.is_empty() && this.send_key(&e.keystroke, Phase::Release, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
                     let pos = this.cell(e.position);
                     this.interaction = this.interaction.wrapping_add(1);
+                    this.multi_click = false;
+                    this.clicked_link = false;
+                    if e.modifiers.secondary()
+                        && let Some(url) =
+                            web_link(this.session.screen.lock_recover().model.link_text(pos))
+                    {
+                        this.clicked_link = true;
+                        cx.open_url(&url);
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.selection = if this.mouse(MouseAction::Press, pos, e.modifiers, 1) {
                         None
+                    } else if e.click_count >= 2 {
+                        this.multi_click = true;
+                        Some(
+                            this.session
+                                .screen
+                                .lock_recover()
+                                .model
+                                .click_range(pos, e.click_count >= 3),
+                        )
                     } else {
                         Some((pos, pos))
                     };
@@ -781,11 +930,14 @@ impl Render for Pane {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                    if std::mem::take(&mut this.clicked_link) {
+                        return;
+                    }
                     if this.copy_on_select
                         && let Some((a, b)) = this.selection
-                        && a != b
+                        && (a != b || this.multi_click)
                     {
-                        let text = this.session.screen.lock().unwrap().model.selection(a, b);
+                        let text = this.session.screen.lock_recover().model.selection(a, b);
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                     if this.focus.is_focused(window) && this.selection.is_none() {
@@ -794,7 +946,7 @@ impl Render for Pane {
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                if e.dragging() && !this.focus.is_focused(window) {
+                if e.dragging() && (this.clicked_link || !this.focus.is_focused(window)) {
                     return;
                 }
                 let pos = this.cell(e.position);
@@ -835,7 +987,7 @@ impl Render for Pane {
                         e.modifiers,
                         lines.unsigned_abs().min(100) as usize,
                     ) {
-                        this.session.screen.lock().unwrap().model.scroll(lines);
+                        this.session.screen.lock_recover().model.scroll(lines);
                     }
                     cx.notify();
                 }
@@ -863,17 +1015,72 @@ impl Render for Pane {
     }
 }
 
+fn single_column(cell: &Cell) -> bool {
+    !cell
+        .flags
+        .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        && cell
+            .text
+            .chars()
+            .next()
+            .is_some_and(|c| c.len_utf8() == cell.text.len())
+}
+
+// The pane style (font, size, cell advance and renderer) owns this cache.
+// Half the budget pins row prefixes. Overflow shares a bounded LRU across
+// rows so a character repeated in a CJK grid is shaped only once.
+type ShapeKey = (gpui::SharedString, u32, u16, bool);
+type RowRuns = Vec<(usize, GlyphRun)>;
+#[derive(Default)]
+struct ShapeCache {
+    entries: std::collections::HashMap<ShapeKey, (u64, Box<gpui::ShapedLine>)>,
+    order: std::collections::VecDeque<(u64, ShapeKey)>,
+    tick: u64,
+}
+impl ShapeCache {
+    fn get(
+        &mut self,
+        key: ShapeKey,
+        shape: impl FnOnce() -> gpui::ShapedLine,
+    ) -> &gpui::ShapedLine {
+        // Append on access and periodically discard superseded records.
+        // An eviction never needs a linear scan of every cached glyph.
+        self.tick = self.tick.wrapping_add(1);
+        if self.order.len() >= 512 {
+            self.order
+                .retain(|(age, key)| self.entries.get(key).is_some_and(|e| e.0 == *age));
+        }
+        if self.entries.len() >= 256 && !self.entries.contains_key(&key) {
+            while let Some((age, old)) = self.order.pop_front() {
+                if self.entries.get(&old).is_some_and(|e| e.0 == age) {
+                    self.entries.remove(&old);
+                    break;
+                }
+            }
+        }
+        self.order.push_back((self.tick, key.clone()));
+        let entry = self
+            .entries
+            .entry(key)
+            .or_insert_with(|| (0, Box::new(shape())));
+        entry.0 = self.tick;
+        &entry.1
+    }
+}
+
 #[derive(Default)]
 struct GridState {
+    style: Option<(Metrics, gpui::SharedString, bool)>,
     viewport: Viewport,
-    rows: Vec<Vec<(usize, GlyphRun)>>,
+    rows: Vec<RowRuns>,
+    cache: ShapeCache,
 }
 
 // A GPUI ShapedLine contains 32 inline decoration slots. Retain at most
 // 512 per visible pane even on CJK grids or alternating per-cell colors.
 enum GlyphRun {
     Shaped(Box<gpui::ShapedLine>),
-    Text(gpui::SharedString),
+    Text(gpui::SharedString, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -894,7 +1101,7 @@ impl Painter<'_> {
     fn paint_grid(
         self,
         snap: &Snapshot,
-        rows: &[Vec<(usize, GlyphRun)>],
+        (rows, cache): (&[RowRuns], &mut ShapeCache),
         selection: Option<(Position, Position)>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
@@ -929,14 +1136,19 @@ impl Painter<'_> {
                 }
             }
             for (start, run) in &rows[row] {
-                let temporary;
                 let line = match run {
                     GlyphRun::Shaped(line) => line.as_ref(),
-                    GlyphRun::Text(text) => {
+                    GlyphRun::Text(text, fixed) => {
                         let cell = &cells[*start];
-                        temporary =
-                            self.shape(text.clone(), cell.fg, cell.flags, text.is_ascii(), window);
-                        &temporary
+                        let key = (
+                            text.clone(),
+                            cell.fg,
+                            (cell.flags & (Flags::BOLD | Flags::ITALIC)).bits(),
+                            *fixed,
+                        );
+                        cache.get(key, || {
+                            self.shape(text.clone(), cell.fg, cell.flags, *fixed, window)
+                        })
                     }
                 };
                 let _ = line.paint(pos(*start), px(self.height()), window, cx);
@@ -1083,13 +1295,13 @@ impl Painter<'_> {
             if cell.text.is_empty() || cell.text == " " {
                 continue;
             }
-            let ascii = cell.text.len() == 1;
-            while ascii
+            let fixed = single_column(cell);
+            while fixed
                 && self.batch
                 && col < cells.len()
                 && cells[col].fg == cell.fg
                 && cells[col].flags & font_flags == cell.flags & font_flags
-                && cells[col].text.len() == 1
+                && single_column(&cells[col])
             {
                 col += 1;
             }
@@ -1099,7 +1311,7 @@ impl Painter<'_> {
             }
             text.truncate(text.trim_end().len());
             if count < budget {
-                let line = self.shape(text.into(), cell.fg, cell.flags, ascii, window);
+                let line = self.shape(text.into(), cell.fg, cell.flags, fixed, window);
                 if let Some((offset, GlyphRun::Shaped(old))) = runs.get_mut(count) {
                     *offset = start;
                     **old = line;
@@ -1111,7 +1323,7 @@ impl Painter<'_> {
                 if count == budget {
                     runs.truncate(count);
                 }
-                runs.push((start, GlyphRun::Text(text.into())));
+                runs.push((start, GlyphRun::Text(text.into(), fixed)));
             }
             count += 1;
         }
@@ -1258,6 +1470,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn links_are_limited_to_clicked_web_urls() {
+        assert_eq!(
+            web_link(("see (https://example.org/a).".into(), Some(7))).as_deref(),
+            Some("https://example.org/a")
+        );
+        assert!(web_link(("https://a.io text".into(), Some(14))).is_none());
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://a.io/\n",
+        ] {
+            assert!(web_link((url.into(), None)).is_none());
+        }
+    }
+
+    #[test]
     fn copy_and_selection_settings_migrate_independently() {
         use serde_json::json;
         assert_eq!(copy_settings(&json!({})), (true, true));
@@ -1314,6 +1542,31 @@ mod tests {
                 FONT
             );
         }
+    }
+
+    #[test]
+    fn non_ascii_batching_and_cache_preserve_width_style_and_recency() {
+        let mut model = auraterm_terminal_model::TerminalModel::new(12, 1);
+        model.feed("─│中e\u{301}".as_bytes());
+        let snapshot = model.snapshot();
+        let cells = &snapshot.lines[0];
+        assert!(single_column(&cells[0]) && single_column(&cells[1]));
+        assert!(
+            !single_column(&cells[2]) && !single_column(&cells[3]) && !single_column(&cells[4])
+        );
+        let mut cache = ShapeCache::default();
+        let key = |i| ("中".into(), i, 0, false);
+        for i in 0..256 {
+            cache.get(key(i), Default::default);
+        }
+        for _ in 0..1024 {
+            cache.get(key(0), || panic!("cache miss"));
+        }
+        cache.get(key(256), Default::default);
+        assert_eq!(cache.entries.len(), 256);
+        assert!(cache.entries.contains_key(&key(0)));
+        assert!(!cache.entries.contains_key(&key(1)));
+        assert!(cache.order.len() <= 512);
     }
 
     #[test]

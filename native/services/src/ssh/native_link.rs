@@ -11,8 +11,13 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn handler(&self, pin: String) -> ClientHandler {
-        ClientHandler::new(Some(pin), Default::default(), self.forwards.clone(), false)
+    pub fn handler(&self, pin: String, forward_agent: bool) -> ClientHandler {
+        ClientHandler::new(
+            Some(pin),
+            Default::default(),
+            self.forwards.clone(),
+            forward_agent,
+        )
     }
 
     pub async fn attach(

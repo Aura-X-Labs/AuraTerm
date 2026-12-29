@@ -175,7 +175,8 @@ mod device {
         ) -> Result<(), &'static str> {
             let _guard = self.access.lock().map_err(|_| PREF_ERROR)?;
             if enabled {
-                fs::create_dir_all(self.preference.parent().unwrap()).map_err(|_| PREF_ERROR)?;
+                fs::create_dir_all(self.preference.parent().ok_or(PREF_ERROR)?)
+                    .map_err(|_| PREF_ERROR)?;
                 auraterm_services::util::write_private_atomic(&self.preference, b"enabled")
                     .map_err(|_| PREF_ERROR)?;
                 if let Ok(password) = session.get()

@@ -30,7 +30,7 @@ fn port(text: &str) -> Result<u16, String> {
         .ok_or_else(|| "Invalid SSH port".to_owned())
 }
 
-fn address(text: &str) -> Result<SshDraft, String> {
+pub(in crate::workspace_ui) fn address(text: &str) -> Result<SshDraft, String> {
     let invalid = "Enter a hostname or IP address";
     let (user, addr) = match text.split_once('@') {
         Some((user, addr)) if !user.is_empty() && !user.contains([':', '/', '@']) => (user, addr),

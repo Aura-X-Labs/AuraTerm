@@ -154,6 +154,14 @@ impl server::Handler for TestServer {
         reply.accept().await;
         Ok(())
     }
+    async fn agent_request(
+        &mut self,
+        id: ChannelId,
+        s: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        s.data(id, b"forward requested".to_vec())?;
+        Ok(true)
+    }
     async fn shell_request(
         &mut self,
         id: ChannelId,
@@ -607,4 +615,44 @@ async fn remember_only_accepted_password_and_reopen_without_prompt() {
         Question::BookmarkPassword(_, false)
     ));
     h.close(CloseReason::LocalRequest).unwrap();
+}
+
+#[tokio::test]
+async fn forwarding_requires_explicit_login_consent() {
+    let (target, _socket) = fixture(None, false).await;
+    for forward_agent in [false, true] {
+        let route = Route {
+            target: target.clone(),
+            jump_hosts: vec![],
+            auto_reconnect: false,
+        };
+        let (port, _) = SshPort::with_logins(
+            route,
+            vec![LoginInput {
+                password: Some(zeroize::Zeroizing::new(" demo password ".into())),
+                forward_agent,
+                ..Default::default()
+            }],
+        );
+        let mut h = port
+            .open(&OpenTerminalRequest {
+                session_id: "forward".into(),
+                size: TerminalSize { cols: 80, rows: 24 },
+                shell_path: String::new(),
+                cwd: None,
+            })
+            .unwrap();
+        let events = h.take_events().unwrap();
+        if forward_agent {
+            assert_eq!(
+                event(&events).await,
+                TerminalEvent::Output(b"forward requested".to_vec().into())
+            );
+        }
+        assert_eq!(
+            event(&events).await,
+            TerminalEvent::Output(b"connected".to_vec().into())
+        );
+        h.close(CloseReason::LocalRequest).unwrap();
+    }
 }
