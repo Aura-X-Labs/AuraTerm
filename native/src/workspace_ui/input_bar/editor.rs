@@ -1,3 +1,5 @@
+#[cfg(feature = "ssh")]
+mod smoke;
 use super::*;
 use gpui::{FontWeight, ScrollHandle};
 
@@ -8,6 +10,8 @@ enum Mode {
         raw: bool,
     },
     Fill(Button),
+    Draft(Box<Plan>),
+    Review(Box<Plan>),
 }
 
 pub(in crate::workspace_ui) struct Dialog {
@@ -27,6 +31,8 @@ enum Change {
     Move(isize),
     Raw(bool),
     Cancel,
+    Preview,
+    EditFinal,
     Save,
     #[cfg(feature = "workflows")]
     Import,
@@ -44,6 +50,16 @@ fn input(value: &str, multi: bool, cx: &mut App) -> Entity<Field> {
     })
 }
 
+fn literal(text: String, enter_submits: bool, cx: &mut App) -> Entity<Field> {
+    cx.new(|cx| {
+        let mut field = Field::multiline(text, cx);
+        field.literal = true;
+        field.enter_submits = enter_submits;
+        field.placeholder = Some(String::new());
+        field
+    })
+}
+
 fn scopes(text: &str) -> Vec<String> {
     text.split(',')
         .map(str::trim)
@@ -53,6 +69,19 @@ fn scopes(text: &str) -> Vec<String> {
 }
 
 impl Dialog {
+    pub(super) fn review(plan: Plan, w: &mut Window, cx: &mut App) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(w);
+        Self {
+            focus,
+            mode: Mode::Review(Box::new(plan)),
+            fields: vec![],
+            error: String::new(),
+            scroll: ScrollHandle::new(),
+            sidebar: ScrollHandle::new(),
+        }
+    }
+
     fn select(&mut self, index: usize, w: &mut Window, cx: &mut App) {
         let Mode::Edit {
             buttons,
@@ -120,7 +149,12 @@ impl Dialog {
             )
         };
         let edit = matches!(self.mode, Mode::Edit { .. });
-        let width = (w.viewport_size().width - px(28.)).min(px(if edit { 670. } else { 430. }));
+        let width =
+            (w.viewport_size().width - px(28.)).min(px(if !matches!(self.mode, Mode::Fill(_)) {
+                670.
+            } else {
+                430.
+            }));
         let available = (w.viewport_size().height - titlebar::inset(w) - px(156.))
             .max(px(72.))
             .min(px(375.));
@@ -205,8 +239,11 @@ impl Dialog {
             .max_h(available)
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
+        if let Mode::Review(plan) = &self.mode {
+            form = form.child(plan.render(lang, surface, accent, muted));
+        }
         for (index, (name, field)) in self.fields.iter().enumerate() {
-            let label = if edit {
+            let label = if !matches!(self.mode, Mode::Fill(_)) {
                 lang.tr(name).to_owned()
             } else {
                 format!("{{{{{name}}}}}")
@@ -218,7 +255,15 @@ impl Dialog {
                     .child(div().text_xs().text_color(rgb(muted)).mb_1().child(label))
                     .child(
                         div()
-                            .h(px(if edit && index == 1 { 72. } else { 30. }))
+                            .h(px(if matches!(self.mode, Mode::Draft(_)) {
+                                136.
+                            } else if edit && index == 1 {
+                                72.
+                            } else if !edit && field.read(cx).text.contains('\n') {
+                                54.
+                            } else {
+                                30.
+                            }))
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -266,6 +311,14 @@ impl Dialog {
             );
         }
         let mut footer = row().text_xs().flex_wrap();
+        if matches!(self.mode, Mode::Fill(_)) {
+            footer = footer.child(action("Preview", Change::Preview, false));
+        }
+        if let Mode::Review(plan) = &self.mode
+            && plan.button.is_some()
+        {
+            footer = footer.child(action("Edit", Change::EditFinal, false));
+        }
         if edit {
             #[cfg(feature = "workflows")]
             {
@@ -279,13 +332,24 @@ impl Dialog {
             .child(div().flex_1())
             .child(action("Cancel", Change::Cancel, false))
             .child(action(
-                if edit { "Save" } else { "Send" },
+                match self.mode {
+                    Mode::Edit { .. } => "Save",
+                    Mode::Draft(_) => "Preview",
+                    _ => "Send",
+                },
                 Change::Save,
                 true,
             ));
         let title = match &self.mode {
             Mode::Edit { .. } => lang.tr("Quick commands").to_owned(),
             Mode::Fill(button) => button.title(),
+            Mode::Draft(_) => lang.tr("Edit before sending").to_owned(),
+            Mode::Review(plan) => format!(
+                "{} · {} {}",
+                lang.tr("Review before sending"),
+                plan.targets.iter().filter(|t| t.included).count(),
+                lang.tr("recipients")
+            ),
         };
         div()
             .absolute()
@@ -385,14 +449,18 @@ impl Desktop {
         let button = self.ui.input.buttons[i].clone();
         let vars = button.variables();
         if vars.is_empty() {
-            if let Ok(text) = button.expand(&Default::default()) {
-                self.send_input(&text, button.raw(), w, cx);
+            match button.expand(&Default::default()) {
+                Ok(text) => self.send_input(text, Some(button), false, w, cx),
+                Err(error) => {
+                    self.ui.message = error.into();
+                    cx.notify();
+                }
             }
             return;
         }
         let fields = vars
             .into_iter()
-            .map(|k| (k, input("", false, cx)))
+            .map(|k| (k, literal(String::new(), true, cx)))
             .collect::<Vec<_>>();
         fields[0].1.read(cx).focus.focus(w);
         self.ui.input.dialog = Some(Dialog {
@@ -475,8 +543,49 @@ impl Desktop {
                 close(self, w, cx);
                 return;
             }
-            Change::Save => match &mut dlg.mode {
+            Change::EditFinal => {
+                if let Mode::Review(plan) = dlg.mode {
+                    let field = literal(plan.text.clone(), false, cx);
+                    field.read(cx).focus.focus(w);
+                    dlg.fields = vec![(
+                        "Expanded command · escape sequences are literal".into(),
+                        field,
+                    )];
+                    dlg.mode = Mode::Draft(plan);
+                    dlg.scroll.scroll_to_item(0);
+                }
+            }
+            Change::Save | Change::Preview => match &mut dlg.mode {
+                Mode::Draft(plan) => {
+                    let field = dlg.fields[0].1.read(cx);
+                    if let Some(error) = field.input_error {
+                        dlg.error = error.into();
+                    } else if let Some(data) =
+                        payload(&field.text, plan.button.as_ref().is_some_and(Button::raw))
+                    {
+                        plan.text.clone_from(&field.text);
+                        plan.data = data;
+                        let Mode::Draft(plan) = dlg.mode else {
+                            unreachable!()
+                        };
+                        self.ui.input.dialog = Some(Dialog::review(*plan, w, cx));
+                        return;
+                    } else {
+                        dlg.error = "Enter a command".into();
+                    }
+                }
+                Mode::Review(plan) => {
+                    close(self, w, cx);
+                    self.deliver_command(plan, w, cx);
+                    return;
+                }
                 Mode::Fill(b) => {
+                    if let Some(error) = dlg.fields.iter().find_map(|(_, f)| f.read(cx).input_error)
+                    {
+                        dlg.error = error.into();
+                        self.ui.input.dialog = Some(dlg);
+                        return;
+                    }
                     let values = dlg
                         .fields
                         .iter()
@@ -485,7 +594,13 @@ impl Desktop {
                     match b.expand(&values) {
                         Ok(text) => {
                             close(self, w, cx);
-                            self.send_input(&text, b.raw(), w, cx);
+                            self.send_input(
+                                text,
+                                Some(b.clone()),
+                                matches!(change, Change::Preview),
+                                w,
+                                cx,
+                            );
                             return;
                         }
                         Err(e) => dlg.error = e.into(),

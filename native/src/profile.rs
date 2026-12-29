@@ -12,8 +12,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod persistence;
+#[cfg(feature = "workflows")]
+pub(crate) use persistence::write_lock;
+#[cfg(feature = "workflows")]
+pub mod templates;
+
 #[derive(Clone)]
 pub struct Profile {
+    baseline: persistence::Baseline,
     pub settings: Value,
     pub bookmarks: Vec<Value>,
 }
@@ -21,6 +28,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            baseline: Default::default(),
             settings: json!({"fontSize":15,"uiThemeMode":"dark","restoreTabsOnStartup":true}),
             bookmarks: vec![],
         }
@@ -103,16 +111,10 @@ impl Profile {
             .cloned()
             .collect();
         Ok(Self {
+            baseline: Default::default(),
             settings,
             bookmarks,
         })
-    }
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let v = read(path)?;
-        if v["nativePreview"] != 1 {
-            return Err("Not an AuraTerm preview snapshot".into());
-        }
-        Self::import(v["settings"].clone(), v["connections"].clone())
     }
     pub fn font_size(&self) -> f32 {
         self.settings["fontSize"]
@@ -272,121 +274,6 @@ impl Profile {
         let mut doc = json!({"nativePreview":1,"settings":settings,"connections":self.bookmarks});
         clean(&mut doc);
         Ok(doc)
-    }
-
-    pub fn save(&self, path: &Path, tabs: &Workspace<Value>) -> Result<(), String> {
-        Self::write_snapshot(path, &self.snapshot(tabs)?)
-    }
-
-    /// Save only the explicitly edited bookmark, keeping unrelated workspace changes in memory.
-    pub fn save_bookmark(&self, path: &Path, id: &str) -> Result<(), String> {
-        let mut doc = if path.try_exists().map_err(|e| e.to_string())? {
-            read(path)?
-        } else {
-            json!({"nativePreview":1,"settings":{}, "connections":[]})
-        };
-        if doc["nativePreview"] != 1 || id.is_empty() {
-            return Err("Not an AuraTerm preview snapshot".into());
-        }
-        let items = doc["connections"]
-            .as_array_mut()
-            .ok_or("Invalid bookmarks")?;
-        if let Some(value) = self.bookmarks.iter().find(|v| v["id"] == id) {
-            let mut value = value.clone();
-            clean(&mut value);
-            if let Some(slot) = items.iter_mut().find(|v| v["id"] == id) {
-                *slot = value;
-            } else {
-                items.push(value);
-            }
-        } else {
-            items.retain(|v| v["id"] != id);
-        }
-        Self::write_snapshot(path, &doc)
-    }
-
-    /// Preserve on-disk tabs and unrelated unsaved changes.
-    pub fn save_preferences(&self, path: &Path, settings: bool, books: bool) -> Result<(), String> {
-        self.persist_fields(path, settings, books, false)
-    }
-
-    /// Apply a service copy without implicitly saving open tabs or local drafts.
-    #[cfg(feature = "workflows")]
-    pub fn save_copy(&self, path: &Path) -> Result<(), String> {
-        self.persist_fields(path, false, true, true)
-    }
-
-    fn persist_fields(
-        &self,
-        path: &Path,
-        settings: bool,
-        books: bool,
-        display: bool,
-    ) -> Result<(), String> {
-        if !settings && !books {
-            return Ok(());
-        }
-        let mut doc = if path.try_exists().map_err(|e| e.to_string())? {
-            read(path)?
-        } else {
-            json!({"nativePreview":1,"settings":{},"connections":[]})
-        };
-        if doc["nativePreview"] != 1 || !doc["settings"].is_object() {
-            return Err("Not an AuraTerm preview snapshot".into());
-        }
-        if settings || display {
-            for k in [
-                "language",
-                "fontSize",
-                "fontFamily",
-                "nativeRenderer",
-                "scrollback",
-                "shellPath",
-                "logSavePath",
-                "logFileNameTemplate",
-                "zmodemDownloadPath",
-                "ctrlCCopy",
-                "copyOnSelect",
-                "ctrlVPaste",
-                "optionAsMeta",
-                "osc52Copy",
-                "middleClickPaste",
-                "showInputBar",
-                "restoreTabsOnStartup",
-                "uiThemeMode",
-                "theme",
-                "autoOpenSftp",
-            ] {
-                if (settings || matches!(k, "fontSize" | "uiThemeMode"))
-                    && let Some(v) = self.settings.get(k)
-                {
-                    doc["settings"][k] = v.clone();
-                }
-            }
-        }
-        if books {
-            doc["connections"] = json!(self.bookmarks);
-            clean(&mut doc["connections"]);
-        }
-        Self::write_snapshot(path, &doc)
-    }
-
-    /// Persist explicit bar edits without saving unrelated open connections or layout changes.
-    pub fn save_input_bar(&self, path: &Path) -> Result<(), String> {
-        let mut doc = if path.try_exists().map_err(|e| e.to_string())? {
-            read(path)?
-        } else {
-            json!({"nativePreview":1, "settings":{}, "connections":[]})
-        };
-        if doc["nativePreview"] != 1 || !doc["settings"].is_object() {
-            return Err("Not an AuraTerm preview snapshot".into());
-        }
-        for key in ["quickButtons", "showInputBar", "inputBarHeight"] {
-            if let Some(value) = self.settings.get(key) {
-                doc["settings"][key] = value.clone();
-            }
-        }
-        Self::write_snapshot(path, &doc)
     }
 
     /// A separate, local-only file. Never auto-save a draft workspace.

@@ -5,6 +5,7 @@ pub(crate) enum Panel {
     Files,
     Tunnels,
     Ai,
+    Assist,
 }
 
 pub(super) struct Colors {
@@ -54,7 +55,7 @@ impl Tools {
         self.panel = Some(panel);
         self.panel_error.clear();
         self.revision += 1;
-        self.pending = panel != Panel::Ai;
+        self.pending = matches!(panel, Panel::Files | Panel::Tunnels);
         self.visible = false;
     }
     pub(super) fn receive_panel(&mut self, v: Value) {
@@ -84,10 +85,11 @@ impl Desktop {
     ) -> Result<(), String> {
         let pane = self.tabs.focused().read(cx);
         let id = pane.session.id.clone();
-        if kind != Panel::Ai && !ssh_available(pane) {
+        if matches!(kind, Panel::Files | Panel::Tunnels) && !ssh_available(pane) {
             return Err("SSH is not connected".into());
         }
         match kind {
+            Panel::Assist => self.open_assist_panel(w, cx)?,
             Panel::Ai => self.ui.tools.begin_panel(&id, kind),
             Panel::Files => {
                 let path = self
@@ -144,6 +146,7 @@ impl Desktop {
             Panel::Files => "Remote files",
             Panel::Tunnels => "SSH tunnels",
             Panel::Ai => "AI assistant",
+            Panel::Assist => "Remote assistance",
         };
         let mut side = div()
             .id("session-panel")
@@ -174,7 +177,7 @@ impl Desktop {
                     .child(action("×", Cmd::ClosePanel)),
             )
             .child(label(display_title(self.tabs.focused(), lang, cx)));
-        if panel != Panel::Ai && !ssh_available(pane) {
+        if matches!(panel, Panel::Files | Panel::Tunnels) && !ssh_available(pane) {
             return Some(side.child(label(lang.tr("SSH is not connected").into())));
         }
         if t.pending {
@@ -188,6 +191,7 @@ impl Desktop {
             )
         }
         match panel {
+            Panel::Assist => side = side.child(self.assist_panel(lang, cx)),
             Panel::Files => {
                 side = side.child(
                     row()

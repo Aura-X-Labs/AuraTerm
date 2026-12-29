@@ -117,6 +117,12 @@ fn add_tools(list: &mut Vec<Command>, lang: Language, ssh: bool) {
         for &tool in *group {
             let (name, alias, hint, cmd) = match tool.1 {
                 "model" | "apikey" | "ai_clear_api_key" | "ai_test_connection" => continue,
+                "assist_status" => (
+                    "Remote assistance",
+                    "Live Share guests approvals 访客审批 远程协助",
+                    "",
+                    Cmd::Panel(Panel::Assist),
+                ),
                 "ls" => (
                     "Remote files",
                     "sftp ls 文件管理",
@@ -192,5 +198,11 @@ mod tests {
             Pick::Command(Cmd::Panel(tools::Panel::Tunnels))
         ));
         assert!(filter(&list, "not-a-command", lang).rows.is_empty());
+        for query in ["Live Share", "访客审批"] {
+            assert!(matches!(
+                filter(&list, query, lang).rows[0].action,
+                Pick::Command(Cmd::Panel(tools::Panel::Assist))
+            ));
+        }
     }
 }

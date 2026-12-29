@@ -147,6 +147,37 @@ fn repeated_frames_reuse_the_grid_and_resize_the_pty_once() {
 }
 
 #[test]
+fn shared_grid_is_applied_before_output_and_survives_guest_window_resize() {
+    let (adapter, broker) = setup();
+    let (tx, _) = async_channel::bounded(1);
+    let guest = Session::start(broker, request("guest"), tx);
+    eventually(|| guest.screen.lock().unwrap().status.is_empty());
+    let stream = adapter.hold_stream("guest");
+    for size in [
+        TerminalSize {
+            cols: 120,
+            rows: 40,
+        },
+        TerminalSize { cols: 60, rows: 16 },
+    ] {
+        stream.send(TerminalEvent::HostGrid(size)).unwrap();
+        let output = format!("\x1b[2J\x1b[{};{}HX", size.rows, size.cols);
+        stream.send(TerminalEvent::Output(output.into())).unwrap();
+        let pos = (size.cols as usize - 1, size.rows as usize - 1);
+        eventually(|| {
+            let state = guest.screen.lock().unwrap();
+            state.size == size && state.model.selection(pos, pos) == "X"
+        });
+        guest.with_resized_screen(TerminalSize { cols: 38, rows: 8 }, |screen| {
+            assert!(screen.host_grid);
+            assert_eq!(screen.size, size);
+            assert_eq!(screen.model.selection(pos, pos), "X");
+        });
+    }
+    assert_eq!(adapter.state.lock().unwrap().resizes.len(), 1);
+}
+
+#[test]
 fn rejected_input_clears_on_retry_without_hiding_disconnects() {
     let (adapter, broker) = setup();
     let (tx, _) = async_channel::bounded(1);

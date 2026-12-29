@@ -82,6 +82,30 @@ struct PaintedRow {
     line: Box<gpui::ShapedLine>,
 }
 
+pub(crate) fn validate_literal(
+    input: &str,
+    multi: bool,
+    retained: usize,
+) -> Result<(), &'static str> {
+    if retained + input.len() > if multi { 65536 } else { 4096 } {
+        return Err(if multi {
+            "Over 64 KiB. Edit locally and upload under another name."
+        } else {
+            "Input exceeds 4096 bytes"
+        });
+    }
+    if input
+        .match_indices('\r')
+        .any(|(i, _)| input.as_bytes().get(i + 1) != Some(&b'\n'))
+        || input
+            .chars()
+            .any(|c| c.is_control() && !(multi && matches!(c, '\r' | '\n' | '\t')))
+    {
+        return Err("Unsupported control character. Input was rejected.");
+    }
+    Ok(())
+}
+
 pub struct Field {
     pub focus: FocusHandle,
     pub text: String,
@@ -89,6 +113,8 @@ pub struct Field {
     pub enter_submits: bool,
     pub placeholder: Option<String>,
     multiline: Option<gpui::ScrollHandle>,
+    pub literal: bool,
+    pub input_error: Option<&'static str>,
     cursor: usize,
     anchor: usize,
     history: History,
@@ -112,6 +138,7 @@ impl Field {
         self.cursor = 0;
         self.anchor = 0;
         self.history = History::default();
+        self.input_error = None;
         self.rows.clear();
         self.marked.zeroize();
         self.ime = 0..0;
@@ -124,6 +151,8 @@ impl Field {
             enter_submits: false,
             placeholder: None,
             multiline: None,
+            literal: false,
+            input_error: None,
             focus: cx.focus_handle(),
             cursor: text.len(),
             anchor: text.len(),
@@ -168,6 +197,12 @@ impl Field {
         let multi = self.multiline.is_some();
         let limit = if multi { 65536 } else { 4096 };
         let range = self.range();
+        if self.literal {
+            self.input_error = validate_literal(input, multi, self.text.len() - range.len()).err();
+            if self.input_error.is_some() {
+                return;
+            }
+        }
         let clean = Zeroizing::new(
             input
                 .chars()
@@ -176,7 +211,7 @@ impl Field {
                 .collect::<String>(),
         );
         let normalized;
-        let value = if multi && clean.contains('\r') {
+        let value = if multi && !self.literal && clean.contains('\r') {
             normalized = clean.replace("\r\n", "\n").replace('\r', "\n");
             normalized.as_str()
         } else {
@@ -226,7 +261,9 @@ impl Field {
             "end" => Some(
                 self.text[self.cursor..]
                     .find('\n')
-                    .map_or(self.text.len(), |i| self.cursor + i),
+                    .map_or(self.text.len(), |i| {
+                        self.text[..self.cursor + i].trim_end_matches('\r').len()
+                    }),
             ),
             "up" | "down" if self.multiline.is_some() => {
                 let before = &self.text[..self.cursor];
@@ -248,6 +285,7 @@ impl Field {
                         .split('\n')
                         .next()
                         .unwrap_or_default()
+                        .trim_end_matches('\r')
                         .graphemes(true)
                         .take(column)
                         .map(str::len)
@@ -306,7 +344,11 @@ impl Field {
                         && (!self.enter_submits || m.shift)
                         && !shortcut =>
                 {
-                    self.insert("\n")
+                    self.insert(if self.literal && self.text.contains("\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    })
                 }
                 _ => return,
             }
@@ -490,8 +532,8 @@ impl Render for Field {
             .on_key_down(cx.listener(Self::key));
         let mut start = 0;
         let lines = self.text.split('\n').map(|text| {
-            let range = start..start + text.len();
-            start = range.end + 1;
+            let range = start..start + text.strip_suffix('\r').unwrap_or(text).len();
+            start += text.len() + 1;
             let view = entity.clone();
             canvas(
                 |_, _, _| (),
@@ -615,6 +657,17 @@ impl EntityInputHandler for Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn literal_remote_inputs_reject_lossy_edits() {
+        assert!(validate_literal("中文\r\n\t| \n", true, 0).is_ok());
+        assert!(validate_literal("x\ny", false, 0).is_err());
+        assert!(validate_literal("x\0y", true, 0).is_err());
+        assert!(validate_literal("x\ry", true, 0).is_err());
+        assert!(validate_literal("中", true, 65534).is_err());
+        assert!(validate_literal("中", true, 65533).is_ok());
+        assert!(validate_literal("x", false, 4096).is_err());
+        assert_eq!(adjacent("X\r\nY", 1, true, false), 3);
+    }
     #[test]
     fn word_and_grapheme_movement_preserve_utf8() {
         let s = "one 中文 e\u{301}👩‍💻";

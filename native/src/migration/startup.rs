@@ -99,12 +99,15 @@ fn migrate(dir: &Path, dest: &Path) -> Result<bool> {
             restore_route(b, &known)
         }
     }
+    let mut skipped = 0;
     if let Some(tabs) = settings
         .get_mut("workspaceState")
         .and_then(|s| s.get_mut("tabs"))
         .and_then(Value::as_array_mut)
     {
+        let before = tabs.len();
         tabs.retain(|t| !matches!(t["session"]["protocol"].as_str(), Some("assist" | "relay")));
+        skipped = before - tabs.len();
         for tab in tabs {
             let session = tab
                 .get_mut("session")
@@ -119,7 +122,70 @@ fn migrate(dir: &Path, dest: &Path) -> Result<bool> {
             }
         }
     }
-    let profile = checked(settings, bookmarks)?;
+    let count = |v: &Value| v.as_array().map_or(0, Vec::len);
+    let unverified = bookmarks
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| {
+            b["protocol"] == "ssh"
+                && (b["hostFingerprint"].is_null()
+                    || b["jumpHosts"]
+                        .as_array()
+                        .is_some_and(|h| h.iter().any(|j| j["hostFingerprint"].is_null())))
+        })
+        .count();
+    let mut report = json!({"checkHost":unverified,
+        "offline":count(&settings["workspaceState"]["tabs"]),"skipped":skipped,
+        "commands":count(&settings["quickButtons"]),"rules":count(&settings["outputRules"]),
+        "restore":settings["restoreTabsOnStartup"]!=false});
+    let mut profile = checked(settings, bookmarks)?;
+    // Keep the report stable after later edits. Record allowlisted category
+    // names only, never paths, values, connection details or key material.
+    let copied = [
+        ("language", &["language"][..]),
+        (
+            "display",
+            &[
+                "fontSize",
+                "fontFamily",
+                "scrollback",
+                "uiThemeMode",
+                "theme",
+            ],
+        ),
+        (
+            "keyboard",
+            &[
+                "ctrlCCopy",
+                "copyOnSelect",
+                "ctrlVPaste",
+                "optionAsMeta",
+                "osc52Copy",
+                "middleClickPaste",
+            ],
+        ),
+        ("input", &["showInputBar", "inputBarHeight"]),
+        (
+            "files",
+            &[
+                "autoOpenSftp",
+                "logSavePath",
+                "logFileNameTemplate",
+                "zmodemDownloadPath",
+            ],
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(category, keys)| {
+        keys.iter()
+            .any(|key| !profile.settings[*key].is_null())
+            .then_some(category)
+    })
+    .collect::<Vec<_>>();
+    report["copied"] = json!(copied);
+    report["bookmarks"] = json!(profile.bookmarks.len());
+    profile.settings["nativeMigration"] = report;
     let doc =
         json!({"nativePreview":1,"settings":profile.settings,"connections":profile.bookmarks});
     let bytes = serde_json::to_vec_pretty(&doc).map_err(err)?;
@@ -132,6 +198,7 @@ fn migrate(dir: &Path, dest: &Path) -> Result<bool> {
     tmp.write_all(&bytes).map_err(err)?;
     tmp.as_file().sync_all().map_err(err)?;
     Profile::load(tmp.path())?.restore()?;
+    let _lock = crate::profile::write_lock(dest)?;
     match tmp.persist_noclobber(dest) {
         Ok(_) => Ok(true),
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -148,7 +215,7 @@ mod tests {
         let dir = tmp.path();
         let out = dir.join("new/workspace.json");
         let settings = json!({"fontSize":18,"language":"zh-CN","inputHistory":["SENSITIVE"],"autoSync":true,"autoShareToCloud":true,"workspaceState":{"version":1,"tabs":[{"id":"a","session":{"protocol":"local","cwd":"SENSITIVE"}},{"id":"b","session":{"protocol":"relay"}}]}});
-        let b = json!([{"id":"ssh1","host":"host","user":"demo","port":22,"password":"SENSITIVE","jumpHosts":[{"host":"jump","port":22,"user":"test","privateKey":"SENSITIVE"}]}]);
+        let b = json!([{"id":"ssh1","host":"host","user":"demo","port":22,"password":"SENSITIVE","jumpHosts":[{"host":"jump","port":22,"user":"test","privateKey":"SENSITIVE"}]}, {"id":"transient","protocol":"assist"}]);
         let pin = format!("SHA256:{}", "B".repeat(43));
         write(&dir.join(SETTINGS), &settings).unwrap();
         write(&dir.join(CONNECTIONS), &b).unwrap();
@@ -161,6 +228,11 @@ mod tests {
         let p = Profile::load(&out).unwrap();
         assert_eq!(p.settings["language"], "zh-CN");
         assert_eq!(p.font_size(), 18.);
+        assert_eq!(
+            p.settings["nativeMigration"],
+            json!({"copied":["language","display"],"bookmarks":1,"checkHost":0,"offline":1,"skipped":1,"commands":0,"rules":0,"restore":true})
+        );
+        assert_eq!(p.bookmarks.len(), 1);
         assert_eq!(p.bookmarks[0]["hostFingerprint"], pin);
         assert_eq!(p.bookmarks[0]["jumpHosts"][0]["hostFingerprint"], pin);
         let crate::transport::Endpoint::Ssh(route) =

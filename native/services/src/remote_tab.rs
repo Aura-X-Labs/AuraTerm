@@ -117,6 +117,18 @@ pub struct TabStateEvent {
     pub reason: Option<String>,
 }
 
+/// Validate the complete pair before narrowing it. A remote peer must not
+/// force the terminal model to allocate an unbounded grid or combine a new
+/// width with an unrelated previous height.
+pub fn shared_grid(frame: &serde_json::Value) -> Option<(u16, u16)> {
+    let cols = u16::try_from(frame["cols"].as_u64()?).ok()?;
+    let rows = u16::try_from(frame["rows"].as_u64()?).ok()?;
+    ((2..=4000).contains(&cols)
+        && (1..=4000).contains(&rows)
+        && u32::from(cols) * u32::from(rows) <= 262_144)
+        .then_some((cols, rows))
+}
+
 struct RemoteTab {
     /// AAD session scope (Live Share: the assist id; Live Relay: the cloud
     /// session id).
@@ -640,8 +652,10 @@ fn spawn_reader_task(
                     if let Some(label) = inner.get("host_label").and_then(|v| v.as_str()) {
                         host_label = Some(label.to_string());
                     }
-                    cols = inner.get("cols").and_then(|v| v.as_u64()).map(|v| v as u16).or(cols);
-                    rows = inner.get("rows").and_then(|v| v.as_u64()).map(|v| v as u16).or(rows);
+                    if let Some((width, height)) = shared_grid(&inner) {
+                        cols = Some(width);
+                        rows = Some(height);
+                    }
                     role = inner.get("role").and_then(|v| v.as_str()).unwrap_or("viewer").to_string();
                     let fence = inner.get("fence").and_then(|v| v.as_u64());
                     if let Ok(mut tabs) = tabs.lock() {
@@ -681,10 +695,10 @@ fn spawn_reader_task(
                 }
                 FrameClass::Snapshot | FrameClass::Output => {
                     if class == FrameClass::Snapshot {
-                        cols = inner.get("cols").and_then(|v| v.as_u64()).map(|v| v as u16).or(cols);
-                        rows = inner.get("rows").and_then(|v| v.as_u64()).map(|v| v as u16).or(rows);
-                        // Clear + home so the snapshot replaces whatever was shown.
-                        emit_output(&app, &id, &mut decoder, b"\x1b[2J\x1b[H");
+                        if let Some((width, height)) = shared_grid(&inner) {
+                            cols = Some(width);
+                            rows = Some(height);
+                        }
                         emit_state(TabStateEvent {
                             id: id.clone(),
                             state: "active".into(),
@@ -696,6 +710,8 @@ fn spawn_reader_task(
                             control_policy: None,
                             reason: None,
                         });
+                        // Clear + home so the snapshot replaces whatever was shown.
+                        emit_output(&app, &id, &mut decoder, b"\x1b[2J\x1b[H");
                     }
                     // A malformed payload is dropped, as before, but no
                     // longer able to take the reader down with a panic.
@@ -703,8 +719,10 @@ fn spawn_reader_task(
                     emit_output(&app, &id, &mut decoder, &bytes);
                 }
                 FrameClass::Resize | FrameClass::SessionSwitched => {
-                    cols = inner.get("cols").and_then(|v| v.as_u64()).map(|v| v as u16).or(cols);
-                    rows = inner.get("rows").and_then(|v| v.as_u64()).map(|v| v as u16).or(rows);
+                    if let Some((width, height)) = shared_grid(&inner) {
+                        cols = Some(width);
+                        rows = Some(height);
+                    }
                     emit_state(TabStateEvent {
                         id: id.clone(),
                         state: "active".into(),

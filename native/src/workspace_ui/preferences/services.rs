@@ -24,6 +24,28 @@ pub(super) enum Action {
     Restore,
 }
 use self::Action::*;
+
+// Only compare fields managed by this dialog. Sync owns the display copy,
+// and master-password changes are protected separately by the service.
+fn service_preferences(s: &settings::Settings) -> Value {
+    json!([
+        s.ai_config,
+        s.output_rules,
+        s.allow_remote_send,
+        s.auto_share_to_cloud,
+        s.live_relay,
+        s.log_save_path,
+        s.log_file_name_template,
+        s.zmodem_download_path,
+        s.auto_open_sftp
+    ])
+}
+
+fn paths_and_sftp(data: &Value) -> Value {
+    json!({"logSavePath": data["logSavePath"], "logFileNameTemplate": data["logFileNameTemplate"],
+           "zmodemDownloadPath": data["zmodemDownloadPath"], "autoOpenSftp": data["autoOpenSftp"]})
+}
+
 impl Dialog {
     pub(super) fn load_services(&mut self, ui: &Ui) {
         self.data["canMigrate"] =
@@ -37,6 +59,8 @@ impl Dialog {
         if let Some(flow) = current() {
             match settings::get_settings(flow.app.clone()) {
                 Ok(settings) => {
+                    self.data["savedServicePreferences"] = service_preferences(&settings);
+                    self.data["savedPathsAndSftp"] = paths_and_sftp(&self.data);
                     self.data["hasKey"] =
                         json!(svc::ai::ai_has_api_key(flow.app.clone(), None, None));
                     self.data["aiConfig"] = json!(settings.ai_config);
@@ -102,16 +126,29 @@ impl Dialog {
         let Some(flow) = current() else {
             return persist();
         };
+        let _lock = flow.staging()?;
         let app = flow.app.clone();
         let previous = settings::get_settings(app.clone())?;
+        if self.data["savedServicePreferences"] != service_preferences(&previous) {
+            return Err("Workspace changed on disk · Reopen before saving".into());
+        }
         let mut s = previous.clone();
         s.ai_config = self.ai_config()?;
         s.output_rules =
             serde_json::from_value(self.data["outputRules"].clone()).map_err(|e| e.to_string())?;
-        s.zmodem_download_path = strval(&self.data["zmodemDownloadPath"]);
-        s.log_save_path = strval(&self.data["logSavePath"]);
-        s.log_file_name_template = strval(&self.data["logFileNameTemplate"]);
-        s.auto_open_sftp = self.data["autoOpenSftp"] == true;
+        let before = &self.data["savedPathsAndSftp"];
+        if before["logSavePath"] != self.data["logSavePath"] {
+            s.log_save_path = strval(&self.data["logSavePath"]);
+        }
+        if before["logFileNameTemplate"] != self.data["logFileNameTemplate"] {
+            s.log_file_name_template = strval(&self.data["logFileNameTemplate"]);
+        }
+        if before["zmodemDownloadPath"] != self.data["zmodemDownloadPath"] {
+            s.zmodem_download_path = strval(&self.data["zmodemDownloadPath"]);
+        }
+        if before["autoOpenSftp"] != self.data["autoOpenSftp"] {
+            s.auto_open_sftp = self.data["autoOpenSftp"] == true;
+        }
         s.allow_remote_send = self.data["allowRemoteSend"] == true;
         s.auto_share_to_cloud = self.data["autoShareToCloud"] == true;
         s.live_relay =

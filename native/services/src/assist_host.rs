@@ -1951,6 +1951,7 @@ fn spawn_housekeeping(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod paired;
 
     #[test]
     fn iso_deadline_parses_to_epoch_seconds() {
