@@ -1,0 +1,42 @@
+name: Windows x64 portable preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/v0.5.*']
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: . -> native/target
+      - name: Locate Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK FXC not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - name: Build the native preview
+        run: cargo build --release --locked -p auraterm
+      - name: Verify version and prepare unsigned portable ZIP
+        run: python scripts/native-preview/portable.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-portable
+          path: native/target/portable/
+          if-no-files-found: error
+          retention-days: 14

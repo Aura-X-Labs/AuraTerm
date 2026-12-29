@@ -5,14 +5,36 @@ import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import packages
+import portable
 
 from gate import blockers
 from release import CHANNEL, ROOT, VERSION, digest, keypair, public, run, target, verify, version
 
 
 class PolicyTests(unittest.TestCase):
+    def test_portable_preview_checks_the_binary_and_preserves_the_zip_layout(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(portable, "output") as version_output:
+            binary = Path(td) / "auraterm.exe"
+            binary.write_bytes(b"preview fixture")
+            out = Path(td) / "portable"
+            version_output.return_value = "AuraTerm Native Preview 0.1.0 windows x86_64"
+            with self.assertRaises(ValueError):
+                portable.package(binary, out)
+            self.assertFalse(out.exists())
+            version_output.return_value = f"AuraTerm Native Preview {VERSION} windows x86_64"
+            portable.package(binary, out)
+            archive = out / f"AuraTerm-NativePreview-{VERSION}-windows-x64-portable.zip"
+            self.assertEqual((out / "SHA256SUMS.txt").read_bytes(),
+                             f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+            with ZipFile(archive) as z:
+                self.assertEqual(set(z.namelist()), {"auraterm-native.exe", "LICENSE", "README.txt"})
+                self.assertEqual(z.read("auraterm-native.exe"), binary.read_bytes())
+                self.assertEqual(z.read("LICENSE"), packages.LICENSE.read_bytes())
+                self.assertIn(f"/tree/v{VERSION}", z.read("README.txt").decode("utf-8-sig"))
+
     def test_local_preview_never_rewrites_an_existing_bundle(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"
