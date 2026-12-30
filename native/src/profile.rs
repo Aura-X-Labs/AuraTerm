@@ -3,7 +3,7 @@
 use crate::{
     layout::Tree,
     transport::Endpoint,
-    workspace::{Tab, Workspace},
+    workspace::{MAX_PANES_PER_TAB, Tab, Workspace},
 };
 use serde_json::{Value, json};
 use std::{
@@ -450,7 +450,7 @@ fn decode(
     focus: &mut usize,
     depth: usize,
 ) -> Result<Option<Tree>, String> {
-    if depth > 24 || panes.len() >= 16 {
+    if depth > 24 || panes.len() >= MAX_PANES_PER_TAB {
         return Err("Layout too large".into());
     }
     match v["kind"].as_str() {

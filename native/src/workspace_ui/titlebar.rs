@@ -1,4 +1,5 @@
 use super::*;
+use auraterm_native::layout::Tree;
 use gpui::{FontWeight, ScrollHandle, svg};
 
 #[derive(Default)]
@@ -19,6 +20,100 @@ impl Render for Hint {
             .bg(rgb(self.1))
             .text_color(rgb(self.2))
             .child(self.0.clone())
+    }
+}
+
+fn split_icon(tree: &Tree) -> Option<&'static str> {
+    match tree {
+        Tree::Leaf(_) => None,
+        Tree::Split { vertical, .. } => Some(if *vertical { "right" } else { "down" }),
+    }
+}
+
+// GPUI retains the tooltip while it's open. Read the live tab on demand
+// without keeping any terminal session alive or building lists for idle tabs.
+struct SplitHint {
+    desktop: gpui::WeakEntity<Desktop>,
+    tab: usize,
+    bg: u32,
+    fg: u32,
+    muted: u32,
+    accent: u32,
+}
+
+impl Render for SplitHint {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(view) = self.desktop.upgrade() else {
+            return div();
+        };
+        let desktop = view.read(cx);
+        let Some(tab) = desktop.tabs.tabs.get(self.tab) else {
+            return div();
+        };
+        let lang = Language::from_settings(&desktop.ui.profile.settings);
+        let mut rows = div()
+            .id("split-hint-rows")
+            .max_h(window.viewport_size().height - px(HEIGHT + 56.))
+            .overflow_y_scroll();
+        for (n, (i, pane)) in tab.panes_in_layout_order().enumerate() {
+            let focused = i == tab.focus;
+            let color = rgb(if focused { self.accent } else { self.muted });
+            let protocol = pane.read(cx).record["session"]["protocol"]
+                .as_str()
+                .unwrap_or("local");
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .py_1()
+                    .when(focused, |r| {
+                        r.font_weight(FontWeight::MEDIUM).text_color(color)
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(17.))
+                            .text_center()
+                            .text_color(color)
+                            .child((n + 1).to_string()),
+                    )
+                    .child(
+                        svg()
+                            .path(crate::title_icons::protocol_icon(protocol))
+                            .size(px(15.))
+                            .flex_none()
+                            .text_color(color),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(display_title(pane, lang, cx)),
+                    )
+                    .when(focused, |r| {
+                        r.child(div().flex_none().child(lang.tr("Focused")))
+                    }),
+            );
+        }
+        div()
+            .w(px(310.))
+            .rounded_md()
+            .shadow_md()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .bg(rgb(self.bg))
+            .text_color(rgb(self.fg))
+            .child(
+                div()
+                    .px_1()
+                    .py_1()
+                    .text_color(rgb(self.muted))
+                    .child(format!("{} {}", tab.panes.len(), lang.tr("panes"))),
+            )
+            .child(rows)
     }
 }
 
@@ -293,6 +388,7 @@ impl Desktop {
                 Some(protocol) => crate::title_icons::protocol_icon(protocol),
             };
             let count = tab.panes.len();
+            let split = split_icon(&tab.tree);
             let mark_color = rgb(if active { accent } else { muted });
             let mark = if titles.len() > 1 && counts[name] > 1 {
                 div()
@@ -309,10 +405,31 @@ impl Desktop {
                     .text_color(mark_color)
                     .into_any_element()
             };
-            let hint = name.clone();
+            let desktop = cx.weak_entity();
             let mut item = div()
                 .id(("session-tab", t))
-                .tooltip(move |_, cx| cx.new(|_| Hint(hint.to_string(), tab_bg, fg)).into())
+                .when_else(
+                    split.is_some(),
+                    |b| {
+                        b.hoverable_tooltip(move |_, cx| {
+                            cx.new(|_| SplitHint {
+                                desktop: desktop.clone(),
+                                tab: t,
+                                bg: tab_bg,
+                                fg,
+                                muted,
+                                accent,
+                            })
+                            .into()
+                        })
+                    },
+                    |b| {
+                        let hint = name.clone();
+                        b.tooltip(move |_, cx| {
+                            cx.new(|_| Hint(hint.to_string(), tab_bg, fg)).into()
+                        })
+                    },
+                )
                 .flex()
                 .items_center()
                 .flex_none()
@@ -325,6 +442,8 @@ impl Desktop {
                     110.
                 } else if compact {
                     168.
+                } else if split.is_some() {
+                    236.
                 } else {
                     218.
                 }))
@@ -341,15 +460,31 @@ impl Desktop {
                         d.begin_move(t, focus, e, w, cx)
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |d, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        d.show_tab_menu(t, e.position, w, cx);
+                    }),
+                )
                 .child(div().flex_none().flex().items_center().child(mark))
                 .child(div().min_w_0().flex_auto().truncate().child(name.clone()))
-                .when(count > 1, |b| {
+                .when_some(split, |b, icon| {
                     b.child(
                         div()
-                            .text_xs()
+                            .flex()
                             .flex_none()
-                            .text_color(rgb(accent))
-                            .child(format!("×{count}")),
+                            .items_center()
+                            .h(px(18.))
+                            .px(px(4.))
+                            .gap(px(2.))
+                            .rounded(px(4.))
+                            .when(active, |b| b.bg(rgb(tint)))
+                            .text_color(mark_color)
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(svg().path(icon).size(px(15.)).text_color(mark_color))
+                            .child(count.to_string()),
                     )
                 });
             if !active && count == 1 {
@@ -477,5 +612,24 @@ impl Desktop {
                 .child(caption_buttons(window, fg, hover));
         }
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_follows_the_outer_split_and_disappears_after_unsplitting() {
+        let mut tabs = Workspace::new('A');
+        assert_eq!(split_icon(&tabs.current().tree), None);
+        tabs.split('B', Edge::Right);
+        assert_eq!(split_icon(&tabs.current().tree), Some("right"));
+        tabs.split('C', Edge::Bottom);
+        assert_eq!(split_icon(&tabs.current().tree), Some("right"));
+        tabs.close_split(0);
+        assert_eq!(split_icon(&tabs.current().tree), Some("down"));
+        tabs.unsplit();
+        assert!(tabs.tabs.iter().all(|tab| split_icon(&tab.tree).is_none()));
     }
 }

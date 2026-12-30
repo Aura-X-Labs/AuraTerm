@@ -31,7 +31,7 @@ impl Loopback {
                 let ep = Endpoint::Serial(slave.name().unwrap(), params);
                 drop(slave);
                 self.master = Some(master);
-                d.connect(ep, false, w, cx).unwrap();
+                d.connect(ep, Placement::NewTab, w, cx).unwrap();
                 d.command(Cmd::Studio(Op::Open(Page::Device)), w, cx);
             }
             57 => {

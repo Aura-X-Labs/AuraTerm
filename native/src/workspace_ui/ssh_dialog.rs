@@ -115,6 +115,7 @@ struct Probe {
 }
 
 pub(super) struct SshDialog {
+    placement: Placement,
     // Index zero is the destination. Other entries are hops in travel order.
     nodes: Vec<Node>,
     config: config::Config,
@@ -160,6 +161,7 @@ impl Desktop {
     pub(super) fn open_ssh(
         &mut self,
         draft: Option<new_session::SshDraft>,
+        placement: Placement,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -198,6 +200,7 @@ impl Desktop {
         })
         .detach();
         self.ui.ssh_dialog = Some(SshDialog {
+            placement,
             config: config::Config::default(),
             forward_agent: false,
             _observe_host: cx.observe(&target.host, |_, _, cx| cx.notify()),
@@ -497,6 +500,7 @@ impl Desktop {
             .collect::<Vec<_>>();
         inputs[0].forward_agent = dialog.forward_agent;
         inputs.rotate_left(1);
+        let placement = dialog.placement;
         let mut plan = LoginPlan {
             inputs,
             bookmark: None,
@@ -516,7 +520,7 @@ impl Desktop {
             }
             let saved = !self.ui.imported && self.ui.path.is_some();
             let added = plan.bookmark.is_some();
-            self.connect_with_input(endpoint, false, plan, w, cx)?;
+            self.connect_with_input(endpoint, placement, plan, w, cx)?;
             if added {
                 self.ui.message = if saved {
                     "Bookmark saved"

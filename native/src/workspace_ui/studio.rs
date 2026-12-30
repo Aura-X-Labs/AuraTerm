@@ -186,15 +186,7 @@ impl Desktop {
     ) -> Result<(), String> {
         let (t, i) = self
             .tabs
-            .tabs
-            .iter()
-            .enumerate()
-            .find_map(|(t, tab)| {
-                tab.panes
-                    .iter()
-                    .position(|p| p.entity_id() == id)
-                    .map(|i| (t, i))
-            })
+            .locate(|p| p.entity_id() == id)
             .ok_or("Pane closed")?;
         self.tabs.active = t;
         self.act(Action::Focus(i), w, cx);
