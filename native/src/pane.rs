@@ -3,7 +3,7 @@ use auraterm_native::session::Session;
 use auraterm_session_core::pty_broker::{OpenTerminalRequest, PtyBroker, TerminalSize};
 use auraterm_terminal_model::{
     BACKGROUND, Cell, CursorShape, CursorStyle, Flags, HistorySearch, Match, MouseAction, Snapshot,
-    Viewport,
+    Viewport, WebLink,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
@@ -184,6 +184,9 @@ pub struct Pane {
     option_meta: String,
     multi_click: bool,
     clicked_link: bool,
+    link_error: Option<gpui::Task<()>>,
+    preview_delay: Option<gpui::Task<()>>,
+    preview_ready: bool,
     blur: Option<gpui::Subscription>,
     reported_button: Option<MouseButton>,
     batch: bool,
@@ -252,6 +255,9 @@ impl Pane {
             option_meta: String::new(),
             multi_click: false,
             clicked_link: false,
+            link_error: None,
+            preview_delay: None,
+            preview_ready: false,
             blur: None,
             reported_button: None,
             batch: true,
@@ -677,6 +683,7 @@ impl Pane {
         &mut self,
         bounds: Bounds<Pixels>,
         grid_state: &mut GridState,
+        hitbox: &gpui::Hitbox,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -699,6 +706,19 @@ impl Pane {
             // frame even if it arrives while this one is still being painted.
             self.pending.begin_draw();
             state.model.update_viewport(&mut grid_state.viewport);
+            let pointer = window.mouse_position();
+            let hover = (hitbox.is_hovered(window)
+                && window.is_window_active()
+                && (window.modifiers().secondary() || self.preview_ready))
+                .then(|| self.display_metrics.link_cell(bounds, pointer))
+                .flatten();
+            if hover != grid_state.hover || !grid_state.viewport.dirty.is_empty() {
+                grid_state.hover = hover;
+                grid_state.link = hover.and_then(|pos| state.model.web_link(pos));
+                // A pointer parked over plain text should not rescan every
+                // frame of a busy terminal after the hover delay expires.
+                self.preview_ready &= grid_state.link.is_some();
+            }
             (
                 state.display_status().to_owned(),
                 state.model.take_clipboard(),
@@ -844,7 +864,20 @@ impl Pane {
                 cx,
             );
         }
-        let status = self.broadcast_error.as_deref().unwrap_or(&status);
+        if let Some(link) = &grid_state.link {
+            if window.modifiers().secondary() {
+                window.set_cursor_style(gpui::CursorStyle::PointingHand, hitbox);
+                painter.highlight_link(link, bounds, window);
+            }
+            if self.link_error.is_none() {
+                painter.link_preview(link, self.language, bounds, window, cx);
+            }
+        }
+        let status = if self.link_error.is_some() {
+            "Could not open link. Check your default browser."
+        } else {
+            self.broadcast_error.as_deref().unwrap_or(&status)
+        };
         if !status.is_empty() {
             let text = self.language.status(status).replace(['\n', '\r'], " ");
             painter.paint_text(
@@ -879,7 +912,9 @@ fn copy_settings(settings: &serde_json::Value) -> (bool, bool) {
     (settings["copyOnSelect"].as_bool().unwrap_or(ctrl), ctrl)
 }
 
+mod browser;
 mod keyboard;
+mod links;
 use keyboard::{Phase, encode};
 
 #[cfg(test)]
@@ -893,32 +928,6 @@ fn encode_key(k: &Keystroke, app: bool) -> Option<Vec<u8>> {
     )
 }
 
-fn web_link((text, offset): (String, Option<usize>)) -> Option<String> {
-    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)https?://[^\s<>"']+"#).expect("constant URL expression")
-    });
-    let raw = if let Some(offset) = offset {
-        let m = URL.find_iter(&text).find(|m| m.range().contains(&offset))?;
-        let mut raw = m
-            .as_str()
-            .trim_end_matches(['.', ',', ';', ':', '!', '?', '，', '。']);
-        if raw.ends_with(')') && raw.matches(')').count() > raw.matches('(').count() {
-            raw = &raw[..raw.len() - 1];
-        }
-        if offset >= m.start() + raw.len() {
-            return None;
-        }
-        raw
-    } else {
-        &text
-    };
-    if raw.chars().any(char::is_control) {
-        return None;
-    }
-    let url = url::Url::parse(raw).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.into())
-}
-
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.blur.is_none() {
@@ -929,6 +938,14 @@ impl Render for Pane {
         }
         let view = cx.entity();
         div()
+            .id("terminal-pane")
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if !inside {
+                    this.last_motion = None;
+                    this.clear_preview(cx);
+                    cx.notify();
+                }
+            }))
             .size_full()
             .px(px(8.))
             .overflow_hidden()
@@ -981,20 +998,20 @@ impl Render for Pane {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    this.focus.focus(window);
-                    let pos = this.cell(e.position);
+                    this.clear_preview(cx);
                     this.interaction = this.interaction.wrapping_add(1);
                     this.multi_click = false;
                     this.clicked_link = false;
                     if e.modifiers.secondary()
-                        && let Some(url) =
-                            web_link(this.session.screen.lock_recover().model.link_text(pos))
+                        && let Some(url) = this.link_at(e.position)
                     {
                         this.clicked_link = true;
-                        cx.open_url(&url);
+                        this.open_link(url, cx);
                         cx.stop_propagation();
                         return;
                     }
+                    this.focus.focus(window);
+                    let pos = this.cell(e.position);
                     this.selection = if this.mouse(MouseAction::Press, pos, e.modifiers, 1) {
                         None
                     } else if e.click_count >= 2 {
@@ -1040,6 +1057,18 @@ impl Render for Pane {
                     return;
                 }
                 this.last_motion = Some(pos);
+                this.clear_preview(cx);
+                if e.modifiers.secondary() {
+                    cx.notify();
+                } else if !e.dragging() {
+                    this.preview_delay = Some(cx.spawn(async move |pane, cx| {
+                        gpui::Timer::after(std::time::Duration::from_millis(450)).await;
+                        let _ = pane.update(cx, |pane, cx| {
+                            pane.preview_ready = true;
+                            cx.notify();
+                        });
+                    }));
+                }
                 if e.dragging()
                     && let Some((start, _)) = this.selection
                 {
@@ -1059,6 +1088,8 @@ impl Render for Pane {
                     / px(this.display_metrics.height());
                 let lines = this.scroll.trunc() as i32;
                 if lines != 0 {
+                    this.clear_preview(cx);
+                    this.last_motion = None;
                     this.interaction = this.interaction.wrapping_add(1);
                     this.scroll -= lines as f32;
                     this.selection = None;
@@ -1080,8 +1111,8 @@ impl Render for Pane {
             }))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
                         // Keep the grid buffer only while this pane is visible.
                         // GPUI releases element state when its tab stops painting.
                         let id = ("terminal-grid", view.entity_id()).into();
@@ -1089,7 +1120,7 @@ impl Render for Pane {
                             window.with_element_state(id, |frame: Option<GridState>, window| {
                                 let mut frame = frame.unwrap_or_default();
                                 view.update(cx, |pane, cx| {
-                                    pane.draw(bounds, &mut frame, window, cx)
+                                    pane.draw(bounds, &mut frame, &hitbox, window, cx)
                                 });
                                 ((), frame)
                             });
@@ -1158,6 +1189,8 @@ impl ShapeCache {
 struct GridState {
     style: Option<(Metrics, gpui::SharedString, bool)>,
     viewport: Viewport,
+    hover: Option<Position>,
+    link: Option<WebLink>,
     rows: Vec<RowRuns>,
     cache: ShapeCache,
 }
@@ -1554,22 +1587,6 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn links_are_limited_to_clicked_web_urls() {
-        assert_eq!(
-            web_link(("see (https://example.org/a).".into(), Some(7))).as_deref(),
-            Some("https://example.org/a")
-        );
-        assert!(web_link(("https://a.io text".into(), Some(14))).is_none());
-        for url in [
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "https://a.io/\n",
-        ] {
-            assert!(web_link((url.into(), None)).is_none());
-        }
-    }
 
     #[test]
     fn copy_and_selection_settings_migrate_independently() {

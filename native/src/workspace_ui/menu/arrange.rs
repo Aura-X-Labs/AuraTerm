@@ -174,7 +174,7 @@ impl Desktop {
             return;
         };
         if t == self.tabs.active {
-            self.show_pane_menu(tab.focus, anchor, w, cx);
+            self.show_pane_menu(tab.focus, anchor, None, w, cx);
             return;
         }
         let target = self.tabs.focused().entity_id();

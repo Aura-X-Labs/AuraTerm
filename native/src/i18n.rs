@@ -621,6 +621,13 @@ impl Language {
             "Enter" => "确定",
             "Esc" => "取消",
             "Copy" => "复制",
+            "Open link" => "打开链接",
+            "Copy link address" => "复制链接地址",
+            "⌘ Click" => "⌘ 单击",
+            "Ctrl Click" => "Ctrl 单击",
+            "Could not open link. Check your default browser." => {
+                "无法打开链接，请检查默认浏览器设置。"
+            }
             "Clear" => "清空",
             "Language" => "语言",
             "System" => "跟随系统",

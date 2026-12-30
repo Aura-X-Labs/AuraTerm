@@ -30,7 +30,10 @@ pub(super) enum Page {
 enum Origin {
     Title(Page),
     Quick(Point<Pixels>),
-    Pane(Point<Pixels>),
+    Pane {
+        anchor: Point<Pixels>,
+        link: Option<String>,
+    },
     Layout {
         anchor: Point<Pixels>,
         heading: String,
@@ -72,6 +75,39 @@ impl Item {
         self.divider = true;
         self
     }
+}
+
+fn pane_items(has_link: bool, split: bool) -> Vec<Item> {
+    let mut items = Vec::new();
+    if has_link {
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘ Click"
+        } else {
+            "Ctrl Click"
+        };
+        items.extend([
+            Item::new("Open link", shortcut, Cmd::OpenLink),
+            Item::new("Copy link address", "", Cmd::CopyLinkAddress),
+        ]);
+    }
+    let mut copy = Item::new("Copy", "", Cmd::CopySelection);
+    copy.divider = has_link;
+    items.extend([
+        copy,
+        Item::new("Paste", "", Cmd::PasteClipboard),
+        Item::new("Clear screen", "", Cmd::ClearScreen),
+        Item::new("Find", "Ctrl ⇧ F", Cmd::Find),
+        Item::new("Split →", "", Cmd::Split(Edge::Right)).separated(),
+        Item::new("Split ↓", "", Cmd::Split(Edge::Bottom)),
+        Item::new("Reconnect", "", Cmd::Reconnect),
+    ]);
+    if split {
+        items.extend([
+            Item::new("Move to New Tab", "", Cmd::Act(Action::DetachPane)).separated(),
+            Item::new("Unsplit All Panes", "", Cmd::Act(Action::Unsplit)),
+        ]);
+    }
+    items
 }
 
 impl Page {
@@ -260,26 +296,31 @@ impl Desktop {
         &mut self,
         index: usize,
         anchor: Point<Pixels>,
+        link: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.act(Action::Focus(index), w, cx);
-        let mut items = vec![
-            Item::new("Copy", "", Cmd::CopySelection),
-            Item::new("Paste", "", Cmd::PasteClipboard),
-            Item::new("Clear screen", "", Cmd::ClearScreen),
-            Item::new("Find", "Ctrl ⇧ F", Cmd::Find),
-            Item::new("Split →", "", Cmd::Split(Edge::Right)).separated(),
-            Item::new("Split ↓", "", Cmd::Split(Edge::Bottom)),
-            Item::new("Reconnect", "", Cmd::Reconnect),
-        ];
-        if self.tabs.current().panes.len() > 1 {
-            items.extend([
-                Item::new("Move to New Tab", "", Cmd::Act(Action::DetachPane)).separated(),
-                Item::new("Unsplit All Panes", "", Cmd::Act(Action::Unsplit)),
-            ]);
+        let items = pane_items(link.is_some(), self.tabs.current().panes.len() > 1);
+        self.open_menu(Origin::Pane { anchor, link }, items, w, cx);
+    }
+
+    pub(super) fn pane_link_command(&mut self, cmd: Cmd, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(Origin::Pane { link, .. }) = self.ui.menu.as_mut().map(|menu| &mut menu.origin)
+        else {
+            return;
+        };
+        let link = link.take();
+        self.dismiss_menu(w, cx);
+        if let Some(url) = link {
+            if matches!(cmd, Cmd::OpenLink) {
+                self.tabs
+                    .focused()
+                    .update(cx, |pane, cx| pane.open_link(url, cx));
+            } else {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+            }
         }
-        self.open_menu(Origin::Pane(anchor), items, w, cx);
     }
 
     pub(super) fn show_quick_menu(
@@ -394,7 +435,7 @@ impl Dropdown {
     pub(super) fn page(&self) -> Option<Page> {
         match self.origin {
             Origin::Title(page) => Some(page),
-            Origin::Quick(_) | Origin::Pane(_) | Origin::Layout { .. } => None,
+            Origin::Quick(_) | Origin::Pane { .. } | Origin::Layout { .. } => None,
         }
     }
 
@@ -436,7 +477,7 @@ impl Dropdown {
                     .right(px(8. + titlebar::caption_width(w))),
                 viewport.height - px(titlebar::HEIGHT + 22.),
             ),
-            Origin::Quick(anchor) | Origin::Pane(anchor) | Origin::Layout { anchor, .. } => {
+            Origin::Quick(anchor) | Origin::Pane { anchor, .. } | Origin::Layout { anchor, .. } => {
                 let x = anchor
                     .x
                     .clamp(px(8.), (viewport.width - px(width + 8.)).max(px(8.)));
@@ -726,6 +767,25 @@ pub(super) fn workspace_commands() -> impl Iterator<Item = (&'static str, &'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_link_actions_only_precede_the_usual_commands_on_links() {
+        for split in [false, true] {
+            let plain = pane_items(false, split);
+            let linked = pane_items(true, split);
+            assert!(matches!(plain[0].cmd, Cmd::CopySelection));
+            assert!(!plain[0].divider);
+            assert!(matches!(linked[0].cmd, Cmd::OpenLink));
+            assert!(matches!(linked[1].cmd, Cmd::CopyLinkAddress));
+            assert!(linked[2].divider);
+            assert!(
+                linked[2..]
+                    .iter()
+                    .map(|i| &i.label)
+                    .eq(plain.iter().map(|i| &i.label))
+            );
+        }
+    }
 
     #[test]
     fn compact_menu_keeps_hidden_commands_accessible() {
