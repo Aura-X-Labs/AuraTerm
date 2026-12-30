@@ -193,9 +193,12 @@ impl InputBar {
     }
 
     pub fn focused(&self, w: &Window, cx: &App) -> bool {
+        self.focused_field(w, cx).is_some()
+    }
+    pub(super) fn focused_field(&self, w: &Window, cx: &App) -> Option<&Entity<Field>> {
         self.field
             .as_ref()
-            .is_some_and(|field| field.read(cx).focus.is_focused(w))
+            .filter(|field| field.read(cx).focus.is_focused(w))
     }
     #[cfg(feature = "ssh")]
     pub(super) fn draft<'a>(&self, cx: &'a App) -> &'a str {

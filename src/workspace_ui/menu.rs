@@ -53,6 +53,10 @@ enum Origin {
 
 pub(super) struct Dropdown {
     origin: Origin,
+    #[cfg(windows)]
+    pub(super) pointer: TitlePointer,
+    #[cfg(windows)]
+    pub(super) pending_hover: Option<(Page, gpui::Task<()>)>,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     #[cfg(feature = "workflows")]
@@ -60,6 +64,16 @@ pub(super) struct Dropdown {
     scroll: ScrollHandle,
     items: Vec<Item>,
     selected: Option<usize>,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TitlePointer {
+    Idle,
+    // Crossing a heading previews its menu. A click there should keep it open.
+    Hover,
+    // A press on the heading may end on an item instead of the heading.
+    Pressed,
 }
 
 struct Item {
@@ -303,6 +317,15 @@ impl Page {
 }
 
 impl Desktop {
+    #[cfg(windows)]
+    pub(super) fn end_title_press(&mut self) {
+        if let Some(menu) = &mut self.ui.menu
+            && menu.pointer == TitlePointer::Pressed
+        {
+            menu.pointer = TitlePointer::Idle;
+        }
+    }
+
     pub(super) fn show_menu(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         if self
             .ui
@@ -393,6 +416,10 @@ impl Desktop {
         let focus = cx.focus_handle();
         focus.focus(w);
         self.ui.menu = Some(Dropdown {
+            #[cfg(windows)]
+            pointer: TitlePointer::Idle,
+            #[cfg(windows)]
+            pending_hover: None,
             #[cfg(feature = "workflows")]
             caption: match origin {
                 Origin::Title(p) if p.is_hub() => Some(self.hub_title(p, cx)),
@@ -419,8 +446,13 @@ impl Desktop {
 
     pub(super) fn menu_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
-        if self.navigate_menubar(e, w, cx) {
-            return;
+        {
+            if let Some(menu) = &mut self.ui.menu {
+                menu.pending_hover = None;
+            }
+            if self.navigate_menubar(e, w, cx) {
+                return;
+            }
         }
         let Some(menu) = &mut self.ui.menu else {
             return;
@@ -666,6 +698,17 @@ impl Dropdown {
             .max_h(available)
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
+        #[cfg(windows)]
+        if self.page().is_some() {
+            // Only a drag starting on a heading may select an item on release.
+            // Normal clicks must still start and finish on the same row.
+            list = list
+                .capture_any_mouse_down(cx.listener(|d, _, _, _| d.end_title_press()))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|d, _, _, _| d.end_title_press()),
+                );
+        }
         for (i, item) in self.items.iter().enumerate() {
             let cmd = item.cmd;
             let row = div()
@@ -705,6 +748,20 @@ impl Dropdown {
                         .child(lang.tr(&item.hint).to_owned()),
                 )
                 .on_click(cx.listener(move |d, _, w, cx| d.command(cmd, w, cx)));
+            #[cfg(windows)]
+            let row = row.when_some(self.page(), |row, page| {
+                row.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |d, _, w, cx| {
+                        if d.ui.menu.as_ref().is_some_and(|m| {
+                            m.page() == Some(page) && m.pointer == TitlePointer::Pressed
+                        }) {
+                            cx.stop_propagation();
+                            d.command(cmd, w, cx);
+                        }
+                    }),
+                )
+            });
             list = list.child(
                 div()
                     .when(item.divider, |r| {

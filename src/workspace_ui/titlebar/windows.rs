@@ -1,6 +1,6 @@
 //! Windows uses a non-client menu row above the session strip.
 use super::*;
-use menu::Page;
+use menu::{Page, TitlePointer};
 
 pub(in crate::workspace_ui) const MENU_HEIGHT: f32 = 32.;
 pub(super) const TAB_HEIGHT: f32 = 36.;
@@ -122,6 +122,60 @@ fn drag(window: &Window) -> gpui::Div {
 }
 
 impl Desktop {
+    fn hover_heading(&mut self, page: Page, entered: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.ui.menu.as_mut().filter(|m| m.page().is_some()) else {
+            return;
+        };
+        if !entered {
+            // GPUI can report entering the next heading before leaving this one.
+            if matches!(menu.pending_hover, Some((target, _)) if target == page) {
+                menu.pending_hover = None;
+            }
+            return;
+        }
+        // A diagonal path to the first row often crosses another heading. Only
+        // switch on dwell. Leaving, clicking or dismissing drops the pending task.
+        if menu.page() != Some(page) {
+            menu.pending_hover = Some((
+                page,
+                cx.spawn_in(w, async move |view, cx| {
+                    Timer::after(Duration::from_millis(100)).await;
+                    let _ = view.update_in(cx, |d, w, cx| d.point_at_menu(page, false, w, cx));
+                }),
+            ));
+        }
+    }
+
+    fn point_at_menu(
+        &mut self,
+        page: Page,
+        press: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Several mouse events can share a rendered frame. Read the live menu,
+        // not the highlight captured when we last painted the heading.
+        let active = self.ui.menu.as_ref().and_then(menu::Dropdown::page);
+        if !press {
+            let Some(current) = active else { return };
+            let lang = Language::from_settings(&self.ui.profile.settings);
+            if menu_layout(window, lang).button(current.root()) == page {
+                return;
+            }
+        }
+        let pointer = self.ui.menu.as_ref().map(|m| m.pointer);
+        if active != Some(page) || pointer != Some(TitlePointer::Hover) {
+            self.command(Cmd::Menu(page), window, cx);
+        }
+        if let Some(menu) = &mut self.ui.menu {
+            menu.pointer = if press || pointer == Some(TitlePointer::Pressed) {
+                TitlePointer::Pressed
+            } else {
+                TitlePointer::Hover
+            };
+        }
+    }
+
     pub(super) fn menu_row(
         &self,
         window: &Window,
@@ -146,6 +200,10 @@ impl Desktop {
             .flex_none()
             .h(px(MENU_HEIGHT))
             .items_center()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|d, _, _, _| d.end_title_press()),
+            )
             .text_size(px(13.))
             .bg(rgb(bg))
             .text_color(rgb(color))
@@ -167,23 +225,16 @@ impl Desktop {
         for &page in &layout.visible {
             let selected = active == Some(page);
             let mut item = div()
-                .id(page.title())
+                .id("menu-label")
                 .flex()
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .w(px(layout.width(page)))
+                .w_full()
                 .h(px(25.))
                 .rounded(px(4.))
                 .when(selected, |b| b.bg(rgb(hover)))
-                .hover(move |b| b.bg(rgb(hover)).text_color(rgb(fg)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_move(cx.listener(move |d, _, w, cx| {
-                    if d.ui.menu.as_ref().and_then(menu::Dropdown::page).is_some() && !selected {
-                        d.show_menu(page, w, cx);
-                    }
-                }))
-                .on_click(cx.listener(move |d, _, w, cx| d.command(Cmd::Menu(page), w, cx)));
+                .group_hover(page.title(), move |b| b.bg(rgb(hover)).text_color(rgb(fg)));
             item = if page == Page::More {
                 item.child(svg().path("more").size(px(18.)).text_color(rgb(color)))
             } else {
@@ -214,7 +265,27 @@ impl Desktop {
                         b.tooltip(move |_, cx| cx.new(|_| Hint(status.to_owned(), bg, fg)).into())
                     });
             }
-            row = row.child(item);
+            row = row.child(
+                div()
+                    .id(page.title())
+                    .group(page.title())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w(px(layout.width(page)))
+                    .h_full()
+                    .child(item)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |d, _, w, cx| {
+                            cx.stop_propagation();
+                            d.point_at_menu(page, true, w, cx);
+                        }),
+                    )
+                    .on_hover(cx.listener(move |d, entered, w, cx| {
+                        d.hover_heading(page, *entered, w, cx);
+                    })),
+            );
         }
         #[cfg(not(feature = "workflows"))]
         let _ = accent;
@@ -236,6 +307,41 @@ impl Desktop {
             row = row.child(caption_buttons(window, color, hover));
         }
         row
+    }
+
+    #[cfg(feature = "workflows")]
+    pub(in crate::workspace_ui) fn menu_pointer_smoke(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Repeat a hover before repaint, then click the previewed menu.
+        self.point_at_menu(Page::File, true, w, cx);
+        self.end_title_press();
+        self.hover_heading(Page::Edit, true, w, cx);
+        self.hover_heading(Page::Edit, false, w, cx);
+        assert!(self.ui.menu.as_ref().unwrap().pending_hover.is_none());
+        for _ in 0..2 {
+            self.point_at_menu(Page::Edit, false, w, cx);
+            assert!(self.ui.menu.as_ref().and_then(menu::Dropdown::page) == Some(Page::Edit));
+        }
+        self.point_at_menu(Page::Edit, true, w, cx);
+        self.end_title_press();
+        assert!(self.ui.menu.as_ref().and_then(menu::Dropdown::page) == Some(Page::Edit));
+        self.point_at_menu(Page::Edit, true, w, cx);
+        assert!(self.ui.menu.is_none());
+        self.point_at_menu(Page::Edit, true, w, cx);
+        self.command(Cmd::Repeat(true), w, cx);
+        let Some((Form::Find, field)) = &self.ui.form else {
+            panic!("Edit > Previous match did not open Find");
+        };
+        let focus = field.read(cx).focus.clone();
+        self.point_at_menu(Page::Edit, true, w, cx);
+        self.command(Cmd::CopySelection, w, cx);
+        assert!(focus.is_focused(w));
+        assert_eq!(self.ui.message, "Select text to copy");
+        self.command(Cmd::Cancel, w, cx);
+        println!("AURATERM_WINDOWS_MENU_SMOKE hover=ok click=ok field=ok");
     }
 }
 

@@ -946,8 +946,22 @@ impl Desktop {
             self.pane_link_command(cmd, w, cx);
             return;
         }
+        #[cfg(windows)]
+        if self.edit_field(cmd, w, cx) {
+            return;
+        }
         if self.ui.menu.is_some() {
             self.dismiss_menu(w, cx);
+        }
+        if let Some((Form::Find, field)) = &self.ui.form
+            && matches!(cmd, Cmd::Find | Cmd::Repeat(_))
+        {
+            let field = field.read(cx);
+            if matches!(cmd, Cmd::Find) || field.composing() || field.text.is_empty() {
+                field.focus.focus(w);
+                return;
+            }
+            self.ui.query.clone_from(&field.text);
         }
         let preserve_form = matches!(cmd, Cmd::NewSession | Cmd::Submit | Cmd::Cancel);
         #[cfg(feature = "workflows")]
@@ -1043,8 +1057,8 @@ impl Desktop {
                 current.read(cx).session.disconnect();
                 self.ui.message = "Disconnected · Use Reconnect to start a new session".into()
             }
-            CopySelection => current.update(cx, |p, cx| p.copy(cx)),
-            PasteClipboard => current.update(cx, |p, cx| p.paste(cx)),
+            CopySelection => current.update(cx, |p, cx| p.copy(cx))?,
+            PasteClipboard => current.update(cx, |p, cx| p.paste(cx))?,
             ClearScreen => current.update(cx, |p, cx| p.clear(cx)),
             Reconnect => {
                 if MAC_SANDBOX && current.read(cx).record["session"]["protocol"] == "local" {
@@ -1073,6 +1087,7 @@ impl Desktop {
                 )?
             }
             Find => self.prompt(Form::Find, String::new(), w, cx),
+            Repeat(_) if self.ui.query.is_empty() => self.prompt(Form::Find, String::new(), w, cx),
             Repeat(reverse) => self.search(true, reverse, cx),
             Mark(i) => {
                 let pane = &self.tabs.current().panes[i];
@@ -1888,7 +1903,7 @@ impl Render for Desktop {
         if let Some(bar) = input_bar {
             content = content.child(bar);
         }
-        if self.label == "Local" && (self.ui.live || !self.ui.message.is_empty()) {
+        if self.ui.live || !self.ui.message.is_empty() {
             let status = if self.ui.live {
                 let pane = self.tabs.focused().read(cx);
                 if let Some(error) = &pane.broadcast_error {
