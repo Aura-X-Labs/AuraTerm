@@ -1,6 +1,9 @@
 //! Headless terminal model. One instance owns the VT parser for one byte stream.
 //! Consume replies after each feed, outside the event-hub callback.
 
+mod links;
+pub use links::WebLink;
+
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -593,55 +596,6 @@ impl TerminalModel {
         let start = pos(left).unwrap_or((0, 0));
         let end = pos(right).filter(|p| p.1 <= last.1).unwrap_or(last);
         (start, end)
-    }
-
-    /// OSC 8 takes precedence. For plain text collect only the wrapped
-    /// logical line near the pointer, retaining the clicked byte offset.
-    pub fn link_text(&self, at: (usize, usize)) -> (String, Option<usize>) {
-        let p = self.viewport_point(at);
-        let grid = self.term.grid();
-        if let Some(link) = grid[p].hyperlink() {
-            return (link.uri().to_string(), None);
-        }
-        let mut first = p.line;
-        let last = self.term.last_column();
-        let limit = 8192 / self.term.columns() + 1;
-        for _ in 0..limit {
-            if first <= self.term.topmost_line()
-                || !grid[first - 1usize][last].flags.contains(Flags::WRAPLINE)
-            {
-                break;
-            }
-            first -= 1;
-        }
-        let mut text = String::new();
-        let mut offset = 0;
-        for line in first.0..=self.term.bottommost_line().0.min(p.line.0 + limit as i32) {
-            let row = &grid[Line(line)];
-            for col in 0..self.term.columns() {
-                if line == p.line.0 && col == p.column.0 {
-                    offset = text.len();
-                }
-                let cell = &row[Column(col)];
-                if !cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    text.push(if cell.flags.contains(Flags::HIDDEN) {
-                        ' '
-                    } else {
-                        cell.c
-                    });
-                    if let Some(extra) = cell.zerowidth() {
-                        text.extend(extra);
-                    }
-                }
-            }
-            if !row[last].flags.contains(Flags::WRAPLINE) {
-                break;
-            }
-        }
-        (text, Some(offset))
     }
 
     /// Both endpoints are inclusive (column, row) in the current viewport.

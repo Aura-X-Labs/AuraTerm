@@ -148,6 +148,8 @@ enum Cmd {
     Split(Edge),
     Arrange(menu::Arrange),
     Ssh,
+    OpenLink,
+    CopyLinkAddress,
     CopySelection,
     PasteClipboard,
     ClearScreen,
@@ -924,6 +926,10 @@ impl Desktop {
             self.show_menu(page, w, cx);
             return;
         }
+        if matches!(cmd, Cmd::OpenLink | Cmd::CopyLinkAddress) {
+            self.pane_link_command(cmd, w, cx);
+            return;
+        }
         if self.ui.menu.is_some() {
             self.dismiss_menu(w, cx);
         }
@@ -950,7 +956,9 @@ impl Desktop {
         }
         let current = self.tabs.focused().clone();
         match cmd {
-            Menu(_) => unreachable!("menu navigation is handled before executing a command"),
+            Menu(_) | OpenLink | CopyLinkAddress => {
+                unreachable!("menu actions are handled before dismissal")
+            }
             QuickFilter(filter) => self.ui.input.select_filter(filter),
             #[cfg(feature = "workflows")]
             Panel(panel) => {
@@ -1457,7 +1465,14 @@ impl Render for Desktop {
                 .id(id)
                 .overflow_x_scroll()
         };
+        // Keyboard focus and the pane under the pointer can differ in a split.
+        let link_modifier = window.modifiers().secondary();
         let mut root = div()
+            .on_modifiers_changed(move |event, window, _| {
+                if event.modifiers.secondary() != link_modifier {
+                    window.refresh();
+                }
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -1707,7 +1722,9 @@ impl Render for Desktop {
                 MouseButton::Right,
                 cx.listener(move |d, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
-                    d.show_pane_menu(i, e.position, w, cx);
+                    // Output may scroll before the user chooses a menu action.
+                    let link = d.tabs.current().panes[i].read(cx).link_at(e.position);
+                    d.show_pane_menu(i, e.position, link, w, cx);
                 }),
             );
             if show_header {

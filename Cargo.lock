@@ -550,6 +550,7 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "url",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -622,8 +623,10 @@ name = "auraterm-terminal-model"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "regex",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
