@@ -89,7 +89,7 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 ## 发行与升级
 
-当前版本为 **0.5.3**。主要变化和兼容性限制见[更新日志](Changelog.md#053)。
+当前版本为 **0.5.4**。主要变化和兼容性限制见[更新日志](Changelog.md#054)。
 
 在仓库根目录运行 `cargo build --locked --release`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](plans/gpui-baseline/p4/README.md)。
 
