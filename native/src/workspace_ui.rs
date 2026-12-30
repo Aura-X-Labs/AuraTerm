@@ -343,10 +343,7 @@ impl Ui {
         let Some(id) = config["savedConnectionId"].as_str() else {
             return Ok(());
         };
-        let path = self
-            .path
-            .as_ref()
-            .ok_or("No preview profile in this mode")?;
+        let path = self.path.as_ref().ok_or("No workspace in this mode")?;
         let mut next = self.profile.clone();
         let b = next
             .bookmarks
@@ -981,7 +978,7 @@ impl Desktop {
                     return Ok(());
                 }
                 if self.label != "Local" {
-                    return Err("Reconnect from the normal preview window".into());
+                    return Err("Reconnect from the main window".into());
                 }
                 let session = &current.read(cx).record["session"];
                 let plan = LoginPlan {
@@ -1109,11 +1106,7 @@ impl Desktop {
             }
             Delete(i) => self.ui.change_bookmark(i, None)?,
             Save => {
-                let path = self
-                    .ui
-                    .path
-                    .as_ref()
-                    .ok_or("No preview profile in this mode")?;
+                let path = self.ui.path.as_ref().ok_or("No workspace in this mode")?;
                 let mut records = self.tabs.map(|p| p.read(cx).record.clone());
                 if !records.retain(|p| {
                     !matches!(p["session"]["protocol"].as_str(), Some("assist" | "relay"))

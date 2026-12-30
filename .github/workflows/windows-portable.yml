@@ -1,9 +1,9 @@
-name: Windows x64 portable preview
+name: Windows x64 portable
 
 on:
   workflow_dispatch:
   push:
-    branches: ['release/v0.5.*']
+    branches: ['release/v*']
 
 permissions:
   contents: read
@@ -30,10 +30,10 @@ jobs:
             Sort-Object FullName -Descending | Select-Object -First 1
           if (!$fxc) { throw 'Windows SDK FXC not found' }
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
-      - name: Build the native preview
+      - name: Build AuraTerm
         run: cargo build --release --locked -p auraterm
       - name: Verify version and prepare unsigned portable ZIP
-        run: python scripts/native-preview/portable.py
+        run: python scripts/desktop/portable.py
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-portable

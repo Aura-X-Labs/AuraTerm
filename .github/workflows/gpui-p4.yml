@@ -1,9 +1,9 @@
-name: Native preview installation rehearsal
+name: AuraTerm installation rehearsal
 
 on:
   workflow_dispatch:
   push:
-    branches: ['p4/native-preview-*']
+    branches: ['p4/desktop-*']
     paths:
       - '.github/workflows/gpui-p4.yml'
       - 'Cargo.toml'
@@ -11,13 +11,13 @@ on:
       - '.cargo/**'
       - 'native/**'
       - 'crates/**'
-      - 'scripts/native-preview/**'
+      - 'scripts/desktop/**'
 
 permissions:
   contents: read
 
 jobs:
-  preview:
+  desktop:
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check out frozen previous preview
+      - name: Check out frozen previous build
         uses: actions/checkout@v7
         with:
           ref: c060feeceb06bf4945349fe7dc8390a91affe809
@@ -71,14 +71,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m unittest discover -s scripts/native-preview -p 'test_*.py'
+          python -m unittest discover -s scripts/desktop -p 'test_*.py'
           cargo fmt --all --check
           cargo test --locked --workspace --all-features
           cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
           cargo build --manifest-path previous/native/Cargo.toml --target-dir native/target --locked --features workflows --release
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
-          cp "native/target/release/auraterm-native$ext" "previous-preview$ext"
+          cp "native/target/release/auraterm-native$ext" "previous-build$ext"
           cargo build --locked --release
       - name: Test internal packages only
         shell: bash
@@ -86,9 +86,9 @@ jobs:
           set -euo pipefail
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
-          cmd=(python scripts/native-preview/release.py drill --old "./previous-preview$ext" --current "native/target/release/auraterm$ext" --out rehearsal)
+          cmd=(python scripts/desktop/release.py drill --old "./previous-build$ext" --current "native/target/release/auraterm$ext" --out rehearsal)
           if [[ "$RUNNER_OS" == Linux ]]; then
-            python scripts/native-preview/faults.py native/target/release/auraterm
+            python scripts/desktop/faults.py native/target/release/auraterm
             unset WAYLAND_DISPLAY ZED_HEADLESS
             export XDG_RUNTIME_DIR="$(mktemp -d)"
             xvfb-run -a -s '-screen 0 1440x900x24' bash -ec '
@@ -107,7 +107,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cargo build --locked --release -p auraterm --features mac-app-store
-          python scripts/native-preview/sandbox.py
+          python scripts/desktop/sandbox.py
       - name: Preserve verified test packages only
         uses: actions/upload-artifact@v7
         with:

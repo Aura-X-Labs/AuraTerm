@@ -1,0 +1,25 @@
+AuraTerm @VERSION@ | Windows x64
+
+免安装版，未做 Authenticode 签名。请核对下载来源和 ZIP 的 SHA-256，
+备份现有配置，解压到独立目录。用 PowerShell 检查版本并启动隔离工作区。
+
+    .\auraterm-native.exe --version
+    .\auraterm-native.exe --profile .\test.json
+
+按 Ctrl+Shift+S 保存工作区。未指定 --profile 时，默认工作区位于
+%LOCALAPPDATA%\auraterm\workspace.json。
+若工作区不存在，无参数启动会尝试迁移同一渠道的旧设置、书签和主机指纹。
+手动同步会访问真实服务。逐跳核对 SSH 主机指纹，
+只对受信任的主机启用 Agent 转发。
+
+This unsigned build requires the Microsoft Visual C++ x64 runtime and Direct3D 11.
+Verify the ZIP against SHA256SUMS.txt and extract to a separate folder. Back up your settings.
+Use the PowerShell commands above to skip automatic migration and open an isolated workspace. Press Ctrl+Shift+S to save.
+Manual sync contacts live services. Verify each SSH host fingerprint and enable agent
+forwarding only for trusted destinations.
+
+Source and build instructions
+https://github.com/Aura-X-Labs/AuraTerm/tree/v@VERSION@
+Release notes
+https://github.com/Aura-X-Labs/AuraTerm/releases/tag/v@VERSION@
+Licensed under GPL-3.0-or-later. See LICENSE for the full terms.

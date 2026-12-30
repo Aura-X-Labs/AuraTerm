@@ -11,12 +11,12 @@ import time
 
 def drive(binary, home, args, edit):
     env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, SHELL="/bin/sh")
-    file = Path(home, "auraterm-native-preview", "workspace.json")
+    file = Path(home, "auraterm", "workspace.json")
     app = subprocess.Popen([binary, *args], env=env)
     try:
         def x(*cmd):
             return subprocess.check_output(["xdotool", *cmd], timeout=10, text=True).strip()
-        window = x("search", "--sync", "--onlyvisible", "--name", "Native Preview").splitlines()[0]
+        window = x("search", "--sync", "--onlyvisible", "--name", "^AuraTerm$").splitlines()[0]
         x("windowactivate", "--sync", window)
         time.sleep(1)
         if edit:

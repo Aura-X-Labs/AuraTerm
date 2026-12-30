@@ -27,12 +27,12 @@ def install(folder, release, root, step):
     if target() == "windows-x64":
         app = root / "install/auraterm.exe"
         args = [package, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS",
-                "/PREVIEWDRILL=1", "/DIR=" + str(app.parent), "/LOG=" + str(root / (step + ".log"))]
+                "/AURATERMDRILL=1", "/DIR=" + str(app.parent), "/LOG=" + str(root / (step + ".log"))]
         if step == "rollback":
             rejected(lambda: run(*args))
-            args.append("/PREVIEWROLLBACK=1")
+            args.append("/AURATERMROLLBACK=1")
         run(*args)
-        require((app.parent / "preview.version").read_text() == release["version"], "Wrong installed version")
+        require((app.parent / "auraterm.version").read_text() == release["version"], "Wrong installed version")
     elif target() == "linux-x64":
         # Redirect both dpkg's database and filesystem. Dependencies come
         # from the host and are checked by actually launching the binary.
@@ -71,7 +71,7 @@ def install(folder, release, root, step):
 
 def data_drill(app, root):
     def data(*args):
-        return output(app, "--preview-data", *args)
+        return output(app, "--data", *args)
     old = root / "stable copy"
     old.mkdir()
     for name in ("settings.json", "connections.json"):
@@ -104,7 +104,7 @@ def data_drill(app, root):
     data("backup", workspace, root / "rescue")
     data("restore", root / "rescue", root / "preserved")
     require(json.loads((root / "preserved/workspace.json").read_bytes()) == document,
-            "Backup did not preserve preview changes")
+            "Backup did not preserve workspace changes")
     export = root / "export"
     data("export", workspace, export)
     data("verify", export)

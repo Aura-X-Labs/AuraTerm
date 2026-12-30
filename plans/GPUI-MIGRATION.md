@@ -1,6 +1,6 @@
 # AuraTerm 原生界面迁移计划
 
-> 本文保留迁移时的计划和验收结果。当前源码已切换到 [GPUI 原生预览版](../README_CN.md)，官网稳定版下载和更新渠道独立维护。
+> 本文保留迁移时的计划和验收结果。从 0.5.2 起，[GPUI 原生版](../README_CN.md)是默认开发和发行入口。下文的阶段决策为历史记录。
 
 **P0 已完成，P1 未通过第 4 节，当时暂停了全面迁移。** 以 AuraTerm 0.4.2（`d6ed0e9`）为对照。[P0 记录](gpui-baseline/results/README.md) 覆盖三平台编译、开窗和离线回放。[P1 验收记录](gpui-baseline/p1/README.md) 保留停止原因。[P2 独立原型](gpui-baseline/p2/README.md) 在 Windows 和 Ubuntu 上验证工作区与连接功能。
 

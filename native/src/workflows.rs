@@ -1,4 +1,4 @@
-//! Native services are enabled only for interactive preview windows. A pane
+//! Native services are enabled only for interactive windows. A pane
 //! owns a lease, never credentials, and disappears from the router on exit.
 use crate::MutexExt as _;
 use auraterm_services::{

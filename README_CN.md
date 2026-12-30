@@ -10,7 +10,7 @@
 
 **[English](README.md)** · [官网](https://auraxlab.com) · [下载](https://auraxlab.com/download/auraterm/latest) · [用户手册](https://auraxlab.com/docs) · [更新日志](Changelog.md)
 
-AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。当前源码为 **0.5.2 原生预览版**，官网的稳定版下载和更新渠道独立维护。请保留现有安装并备份配置，用独立配置和测试账号体验预览版。
+AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。从 **0.5.2** 起，默认构建和发行原生版。升级前请备份工作区。
 
 ## 快速开始
 
@@ -30,12 +30,13 @@ cargo run
 
 | 命令 | 用途 |
 | --- | --- |
+| `make build` | 构建优化版。在 Apple Silicon 上还会使用 Python 3.11+ 生成本地签名的 `native/target/release/AuraTerm.app` |
 | `cargo build` | 在 `native/target/debug` 生成开发版 |
 | `cargo build --release` | 生成优化版 `native/target/release/auraterm`，Windows 后缀为 `.exe` |
 | `cargo test` | 运行整个 Rust 工作区的默认特性测试 |
 | `cargo run -- --p3-smoke` | 打开隔离测试窗口并自动退出 |
 | `make test` | 运行 Rust 全特性测试和 Python 脚本测试 |
-| `make help` | 查看 Make 命令，包括 `make run`、`make build` 和 `make preview-macos` |
+| `make help` | 查看 Make 命令，包括 `make run`、`make build` 和 `make build-macos` |
 
 ## 使用与开发
 
@@ -44,7 +45,7 @@ cargo run
 - [原生终端与快捷键](native/README.md)涵盖本地 PTY、标签、分屏和输入。
 - [工作区与连接](plans/gpui-baseline/p2/README.md)涵盖 SSH、串口、RFC 2217、Telnet、TCP、搜索、广播和书签。用 Ctrl+Shift+S 保存布局和设置。
 - [服务与限制](plans/gpui-baseline/p3/README.md)涵盖文件传输、隧道、日志、AI、同步与协助。同步默认关闭，主动执行的远程操作会访问真实服务。
-- [安装、迁移和回退](plans/gpui-baseline/p4/README.md)使用独立的预览数据目录。首次无参数启动会在工作区不存在时自动迁移同一渠道的旧设置、书签和本机主机指纹，SSH 密码在解锁匹配的书签时单独迁移，也可在「设置 → 安全」批量迁移。私钥仍保留在旧库。使用 `--profile FILE` 可隔离测试。`make release` 将 `STABLE_VERSION` 与更新日志同步到本地网站仓库，不发布原生预览包。
+- [安装、迁移和回退](plans/gpui-baseline/p4/README.md)。已有原生工作区会继续使用。首次无参数启动会在工作区不存在时自动迁移同一渠道的旧设置、书签和本机主机指纹，SSH 密码在解锁匹配的书签时单独迁移，也可在「设置 → 安全」批量迁移。私钥仍保留在旧库。使用 `--profile FILE` 可隔离测试。`make release` 将 `STABLE_VERSION` 与更新日志同步到本地网站仓库，不上传安装包。
 
 ## 项目结构
 

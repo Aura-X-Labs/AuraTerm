@@ -275,12 +275,7 @@ fn main() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--version"] {
         println!(
-            "{} {} {} {}",
-            if auraterm_native::transport::MAC_SANDBOX {
-                "AuraTerm"
-            } else {
-                "AuraTerm Native Preview"
-            },
+            "AuraTerm {} {} {}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH
@@ -289,7 +284,7 @@ fn main() -> Result<(), String> {
     }
     #[cfg(feature = "workflows")]
     if let [op, rest @ ..] = args.as_slice()
-        && op == "--preview-data"
+        && matches!(op.as_str(), "--data" | "--preview-data")
     {
         return auraterm_native::migration::run(rest);
     }
@@ -413,23 +408,12 @@ fn main() -> Result<(), String> {
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some(
-                    if MAC_SANDBOX {
-                        "com.auraxlabs.auraterm"
-                    } else {
-                        "com.auraterm.native.preview"
-                    }
-                    .into(),
-                ),
+                app_id: Some(auraterm_native::APP_ID.into()),
                 window_min_size: Some(size(px(420.), px(240.))),
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title(if MAC_SANDBOX {
-                    "AuraTerm"
-                } else {
-                    "AuraTerm · Native Preview"
-                });
+                window.set_window_title("AuraTerm");
                 let broker = Arc::new(PtyBroker::new(port, Arc::new(TerminalEventHub::new())));
                 let mut next = 0;
                 let tabs = ui.launch(tabs, &broker, &mut next, cx);

@@ -81,7 +81,7 @@ def write_if_changed(target, content):
 
 
 def read_repo_version(version_file=Path("STABLE_VERSION")):
-    """The site tracks the last stable release independently from preview builds."""
+    """The site tracks the last stable release independently from development builds."""
     try:
         version = Path(version_file).read_text(encoding="utf-8").strip()
     except (OSError, ValueError):

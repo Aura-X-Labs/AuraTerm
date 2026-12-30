@@ -22,12 +22,12 @@ $subject = [Security.SecurityElement]::Escape($Publisher)
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  IgnorableNamespaces="uap rescap">
- <Identity Name="AuraXLabs.AuraTermNativePreview" Publisher="$subject" Version="$Version.0" ProcessorArchitecture="x64"/>
- <Properties><DisplayName>AuraTerm Native Preview</DisplayName><PublisherDisplayName>Aura X Labs</PublisherDisplayName><Logo>logo50.png</Logo></Properties>
+ <Identity Name="AuraXLabs.AuraTerm" Publisher="$subject" Version="$Version.0" ProcessorArchitecture="x64"/>
+ <Properties><DisplayName>AuraTerm</DisplayName><PublisherDisplayName>Aura X Labs</PublisherDisplayName><Logo>logo50.png</Logo></Properties>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
  <Resources><Resource Language="en-us"/></Resources>
- <Applications><Application Id="NativePreview" Executable="auraterm.exe" EntryPoint="Windows.FullTrustApplication">
- <uap:VisualElements DisplayName="AuraTerm Native Preview" Description="Standalone native preview"
+ <Applications><Application Id="AuraTerm" Executable="auraterm.exe" EntryPoint="Windows.FullTrustApplication">
+ <uap:VisualElements DisplayName="AuraTerm" Description="AuraTerm terminal emulator"
  BackgroundColor="transparent" Square150x150Logo="logo150.png" Square44x44Logo="logo44.png"/>
  </Application></Applications>
  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>

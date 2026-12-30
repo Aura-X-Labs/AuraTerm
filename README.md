@@ -10,7 +10,7 @@
 
 **[中文文档](README_CN.md)** · [Website](https://auraxlab.com) · [Download](https://auraxlab.com/download/auraterm/latest) · [User Manual](https://auraxlab.com/docs) · [Changelog](Changelog.md)
 
-AuraTerm is a native terminal built with Rust, GPUI and alacritty_terminal. This checkout builds the **0.5.2 native preview**. The stable download and update channels are maintained separately. Keep your existing installation and back up your settings. Use isolated profiles and test accounts for the preview.
+AuraTerm is a native terminal built with Rust, GPUI and alacritty_terminal. The native application is the default for **AuraTerm 0.5.2**. Back up your workspace before upgrading.
 
 ## Quick start
 
@@ -30,19 +30,20 @@ The default build includes the UI, SSH and workflows. macOS builds compile Metal
 
 | Command | Purpose |
 | --- | --- |
+| `make build` | Build the release executable. On Apple silicon, also create a locally signed `native/target/release/AuraTerm.app` with Python 3.11+ |
 | `cargo build` | Build the development binary in `native/target/debug` |
 | `cargo build --release` | Build `native/target/release/auraterm` with an `.exe` suffix on Windows |
 | `cargo test` | Run the Rust workspace tests with default features |
 | `cargo run -- --p3-smoke` | Open an isolated test window that exits automatically |
 | `make test` | Test all Rust features and run the Python script tests |
-| `make help` | List Make targets, including `make run`, `make build` and `make preview-macos` |
+| `make help` | List Make targets, including `make run`, `make build` and `make build-macos` |
 
 ## Using and developing AuraTerm
 
 - [Native terminal and shortcuts](native/README.md) covers local PTYs, tabs, splits and input.
 - [Workspaces and connections](plans/gpui-baseline/p2/README.md) covers SSH, serial, RFC 2217, Telnet, TCP, search, broadcast and bookmarks. Use **+** or Ctrl+Shift+N (also ⌘N on macOS) to enter an address, search bookmarks or reopen a recent session. Choose SSH for password, private key or interactive MFA, jump hosts and automatic reconnection. Use View → Manage bookmarks to organize, edit, import or export connections. The [Settings dialog](native/README.md) covers terminal, keyboard, theme, automation, AI and security. Save the dialog with Cmd+S or Ctrl+S. Press Ctrl+Shift+S outside it to save the workspace layout.
 - [Workflows and limitations](plans/gpui-baseline/p3/README.md) covers transfers, tunnels, logs, AI, sync and assistance. Sync defaults to off. Explicit remote operations can affect real services.
-- [Packaging, migration and rollback](plans/gpui-baseline/p4/README.md) uses separate preview storage. On first launch without arguments, the workflows build copies settings, bookmarks and matching local SSH pins from the same distribution if no workspace exists. SSH passwords migrate separately when you unlock a matching bookmark or choose Settings → Security → Migrate SSH passwords. Private keys remain in the legacy store. Use `--profile FILE` for isolation. `make release` syncs `STABLE_VERSION` and the changelog to the local site checkout without publishing preview packages.
+- [Packaging, migration and rollback](plans/gpui-baseline/p4/README.md) covers workspace compatibility. On first launch without arguments, the workflows build copies settings, bookmarks and matching local SSH pins from the same distribution if no workspace exists. SSH passwords migrate separately when you unlock a matching bookmark or choose Settings → Security → Migrate SSH passwords. Private keys remain in the legacy store. Use `--profile FILE` for isolation. `make release` syncs `STABLE_VERSION` and the changelog to the local site checkout without publishing packages.
 
 ## Project layout
 
