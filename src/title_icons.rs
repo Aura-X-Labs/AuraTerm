@@ -16,10 +16,6 @@ pub fn protocol_icon(protocol: &str) -> &'static str {
 }
 
 const PATHS: &[(&str, &str)] = &[
-    ("window-minimize", "M4 12h16"),
-    ("window-maximize", "M5 5h14v14H5z"),
-    ("window-restore", "M4 8h12v12H4z M8 8V4h12v12h-4"),
-    ("window-close", "M5 5l14 14M19 5 5 19"),
     ("terminal", "M4 5h16v14H4z M8 9l3 3-3 3 M13 15h3"),
     (
         "globe",
@@ -99,6 +95,10 @@ const PATHS: &[(&str, &str)] = &[
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        #[cfg(windows)]
+        if path == "icons/icon.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../icons/icon.png"))));
+        }
         Ok(PATHS.iter().find(|(name, _)| *name == path).map(|(_, d)| {
             let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{d}" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>"#);
             Cow::Owned(svg.into_bytes())

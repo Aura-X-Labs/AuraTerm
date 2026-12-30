@@ -2,6 +2,11 @@ use super::*;
 use auraterm_native::layout::Tree;
 use gpui::{FontWeight, ScrollHandle, svg};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(super) use windows::{MENU_HEIGHT, menu_layout};
+
 #[derive(Default)]
 pub(super) struct TabStrip {
     scroll: ScrollHandle,
@@ -130,35 +135,43 @@ fn drag_window(event: &MouseDownEvent, window: &mut Window, _: &mut App) {
     }
 }
 
+#[cfg(not(windows))]
 const COMPACT: f32 = 760.;
+#[cfg(not(windows))]
 const NARROW: f32 = 560.;
+#[cfg(not(windows))]
 pub(super) const HEIGHT: f32 = 44.;
+#[cfg(windows)]
+pub(super) const HEIGHT: f32 = MENU_HEIGHT + windows::TAB_HEIGHT;
 
 pub(super) fn caption_width(window: &Window) -> f32 {
     if !cfg!(windows) || window.is_fullscreen() {
         0.
-    } else if window.viewport_size().width < px(NARROW) {
-        3. * 36.
     } else {
         3. * 46.
     }
 }
 
-pub(super) fn inset(window: &Window) -> Pixels {
-    px(if caption_width(window) > 0. {
-        HEIGHT
-    } else {
-        0.
-    })
+pub(super) fn inset(_window: &Window) -> Pixels {
+    #[cfg(windows)]
+    {
+        px(MENU_HEIGHT)
+    }
+    #[cfg(not(windows))]
+    {
+        px(0.)
+    }
 }
 
 // GPUI asks our hitboxes first, before checking the native top resize edge.
 fn resize_edge(window: &Window) -> Pixels {
-    px(if cfg!(windows) && !window.is_maximized() {
-        4.
-    } else {
-        0.
-    })
+    px(
+        if cfg!(windows) && !window.is_maximized() && !window.is_fullscreen() {
+            4.
+        } else {
+            0.
+        },
+    )
 }
 
 // Dialog backdrops normally cover the whole client area. On Windows the
@@ -200,21 +213,18 @@ fn caption_buttons(window: &Window, fg: u32, hover: u32) -> gpui::Div {
     use gpui::WindowControlArea::{Close, Max, Min};
     let width = px(caption_width(window) / 3.);
     let maximize = if window.is_maximized() {
-        "window-restore"
+        "\u{e923}"
     } else {
-        "window-maximize"
+        "\u{e922}"
     };
     let edge = resize_edge(window);
     let mut controls = div().flex().flex_none().h_full().pt(edge);
-    for (area, icon) in [
-        (Min, "window-minimize"),
-        (Max, maximize),
-        (Close, "window-close"),
-    ] {
+    for (area, icon) in [(Min, "\u{e921}"), (Max, maximize), (Close, "\u{e8bb}")] {
         let close = area == Close;
         controls = controls.child(
             div()
                 .group(icon)
+                .relative()
                 .window_control_area(area)
                 .w(width)
                 .h_full()
@@ -222,11 +232,22 @@ fn caption_buttons(window: &Window, fg: u32, hover: u32) -> gpui::Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(move |b| b.bg(rgb(if close { 0xc42b1c } else { hover })))
+                // Paint to the top without claiming the native resize strip.
                 .child(
-                    svg()
-                        .path(icon)
-                        .size(px(16.))
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .top(-edge)
+                        .group_hover(icon, move |b| {
+                            b.bg(rgb(if close { 0xc42b1c } else { hover }))
+                        }),
+                )
+                .child(
+                    div()
+                        .font_family("Segoe MDL2 Assets")
+                        .text_size(px(10.))
+                        .line_height(px(12.))
+                        .child(icon)
                         .text_color(rgb(fg))
                         .when(close, |s| {
                             s.group_hover(icon, |s| s.text_color(rgb(0xffffff)))
@@ -240,17 +261,33 @@ fn caption_buttons(window: &Window, fg: u32, hover: u32) -> gpui::Div {
 impl Desktop {
     pub(super) fn titlebar(&mut self, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let lang = Language::from_settings(&self.ui.profile.settings);
-        let (bg, tab_bg, fg, muted, accent, tint, line, hover) = if self.ui.profile.light() {
-            (
-                0xeff3f7, 0xffffff, 0x172b39, 0x556779, 0x007861, 0xd6eee8, 0xd3dde6, 0xe2e9ef,
-            )
+        let light = self.ui.profile.light();
+        let (fg, muted, accent, tint, line, hover) = if light {
+            (0x172b39, 0x556779, 0x007861, 0xd6eee8, 0xd3dde6, 0xe2e9ef)
         } else {
-            (
-                0x141a21, 0x273440, 0xe7eef5, 0x9cabbc, 0x72e1c3, 0x20463e, 0x303b47, 0x212b35,
-            )
+            (0xe7eef5, 0x9cabbc, 0x72e1c3, 0x20463e, 0x303b47, 0x212b35)
         };
+        #[cfg(not(windows))]
+        let (bg, tab_bg) = if light {
+            (0xeff3f7, 0xffffff)
+        } else {
+            (0x141a21, 0x273440)
+        };
+        #[cfg(windows)]
+        let layout =
+            windows::TabLayout::new(window.viewport_size().width.into(), self.tabs.tabs.len());
+        #[cfg(windows)]
+        let (bg, tab_bg) = if light {
+            (0xe5ebf1, 0xf5f7fa)
+        } else {
+            (0x161c23, 0x000000)
+        };
+        #[cfg(not(windows))]
         let compact = window.viewport_size().width < px(COMPACT);
+        #[cfg(not(windows))]
         let narrow = window.viewport_size().width < px(NARROW);
+        #[cfg(windows)]
+        let narrow = layout.slot < 119.;
         #[cfg(feature = "workflows")]
         let cloud = (
             self.ui.hub.indicator(accent),
@@ -261,7 +298,11 @@ impl Desktop {
         #[cfg(not(feature = "workflows"))]
         let cloud = (None::<u32>, false, false, "");
         let button = |icon: &'static str, label: &'static str, cmd: Cmd, on: bool| {
-            let color = if on || icon == "add" { accent } else { muted };
+            let color = if on || (!cfg!(windows) && icon == "add") {
+                accent
+            } else {
+                muted
+            };
             let hint = lang.tr(label);
             let indicator = if icon == "cloud" { cloud.0 } else { None };
             let sharing = icon == "cloud" && cloud.2;
@@ -296,7 +337,13 @@ impl Desktop {
                 .items_center()
                 .justify_center()
                 .h(px(30.))
-                .min_w(px(if narrow { 27. } else { 30. }))
+                .min_w(px(if cfg!(windows) {
+                    32.
+                } else if narrow {
+                    27.
+                } else {
+                    30.
+                }))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .when(on, |b| b.bg(rgb(tint)))
@@ -351,9 +398,12 @@ impl Desktop {
         );
         if state.last_view != Some(view) {
             state.last_view = Some(view);
+            #[cfg(not(windows))]
             state.scroll.scroll_to_item(self.tabs.active);
+            #[cfg(windows)]
+            layout.scroll_to_active(&state.scroll, self.tabs.active, self.tabs.tabs.len());
         }
-        let mut tabs = div()
+        let tabs = div()
             .id("tabs")
             .min_w_0()
             .flex()
@@ -361,6 +411,14 @@ impl Desktop {
             .gap(px(3.))
             .overflow_x_scroll()
             .track_scroll(&state.scroll);
+        #[cfg(windows)]
+        let tabs = tabs
+            .flex_none()
+            .h_full()
+            .items_end()
+            .gap(px(2.))
+            .w(px(layout.shown as f32 * layout.slot - 2.));
+        let mut tabs = tabs;
         let titles: Vec<gpui::SharedString> = self
             .tabs
             .tabs
@@ -406,7 +464,7 @@ impl Desktop {
                     .into_any_element()
             };
             let desktop = cx.weak_entity();
-            let mut item = div()
+            let item = div()
                 .id(("session-tab", t))
                 .when_else(
                     split.is_some(),
@@ -433,10 +491,12 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .flex_none()
+                .pl(px(if narrow { 6. } else { 10. }))
+                .pr(px(6.));
+            #[cfg(not(windows))]
+            let item = item
                 .gap(px(if narrow { 4. } else { 8. }))
                 .h(px(30.))
-                .pl(px(if narrow { 6. } else { 10. }))
-                .pr(px(6.))
                 .min_w(px(if narrow { 90. } else { 124. }))
                 .max_w(px(if narrow {
                     110.
@@ -447,7 +507,15 @@ impl Desktop {
                 } else {
                     218.
                 }))
-                .rounded(px(6.))
+                .rounded(px(6.));
+            #[cfg(windows)]
+            let item = item
+                .h(px(32.))
+                .pb(px(4.))
+                .rounded_t(px(6.))
+                .gap(px(if narrow { 4. } else { 6. }))
+                .w(px(layout.slot - 2.));
+            let mut item = item
                 .cursor_pointer()
                 .text_color(rgb(if active { fg } else { muted }))
                 .when(active, |b| {
@@ -487,10 +555,10 @@ impl Desktop {
                             .child(count.to_string()),
                     )
                 });
-            if !active && count == 1 {
+            if !cfg!(windows) && !active && count == 1 {
                 // Keep adjacent tabs in place as the close button moves with focus.
                 item = item.child(div().flex_none().size(px(18.)));
-            } else if count == 1 {
+            } else if active && count == 1 {
                 item = item.child(
                     div()
                         .id("close-active")
@@ -514,104 +582,174 @@ impl Desktop {
             }
             tabs = tabs.child(item);
         }
-        let divider = || div().flex_none().mx_1().w(px(1.)).h(px(16.)).bg(rgb(line));
-        let space = div()
-            .flex_1()
-            .min_w(px(if narrow { 32. } else { 56. }))
-            .h_full();
         #[cfg(windows)]
-        let space = space.pt(resize_edge(window)).child(
-            div()
-                .size_full()
-                .window_control_area(gpui::WindowControlArea::Drag),
-        );
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .flex_none()
-            .h(px(HEIGHT))
-            .pl(px(8.))
-            .when(caption_width(window) == 0., |b| b.pr(px(8.)))
-            .gap(px(2.))
-            .text_size(px(13.))
-            .bg(rgb(bg))
-            .border_b_1()
-            .border_color(rgb(line));
-        #[cfg(target_os = "macos")]
-        if !window.is_fullscreen() {
-            bar = bar
-                .pl(px(86.))
-                .on_mouse_down(MouseButton::Left, drag_window);
-        }
-        bar = bar
-            .child(tabs)
-            .child(button("add", "New Session", Cmd::NewSession, false))
-            .child(space);
-        if !compact {
-            bar = bar
-                .child(button("right", "Split →", Cmd::Split(Edge::Right), false))
-                .child(button("down", "Split ↓", Cmd::Split(Edge::Bottom), false));
-            if self.label == "Local" {
+        {
+            let mut bar = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(windows::TAB_HEIGHT))
+                .px(px(8.))
+                .text_size(px(13.))
+                .bg(rgb(bg))
+                .child(tabs)
+                .child(button("add", "New Session", Cmd::NewSession, false));
+            if layout.shown < titles.len() {
+                bar = bar.child(
+                    div()
+                        .id("all-sessions")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .w(px(32.))
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |b| b.bg(rgb(hover)))
+                        .child(
+                            svg()
+                                .path("chevron-down")
+                                .size(px(17.))
+                                .text_color(rgb(muted)),
+                        )
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| Hint(lang.tr("All sessions").to_owned(), tab_bg, fg))
+                                .into()
+                        })
+                        .on_click(cx.listener(move |d, e: &gpui::ClickEvent, w, cx| {
+                            let choices = d
+                                .tabs
+                                .tabs
+                                .iter()
+                                .enumerate()
+                                .map(|(i, tab)| {
+                                    let name = display_title(&tab.panes[tab.focus], lang, cx);
+                                    (
+                                        format!("{}  {name}", i + 1),
+                                        Cmd::Act(Action::Select(i)),
+                                        d.tabs.active == i,
+                                    )
+                                })
+                                .collect();
+                            d.show_quick_menu(
+                                gpui::point(e.position().x, px(MENU_HEIGHT)),
+                                choices,
+                                w,
+                                cx,
+                            );
+                        })),
+                );
+            }
+            bar = bar.child(
+                div()
+                    .flex_1()
+                    .min_w(px(12.))
+                    .h_full()
+                    .window_control_area(gpui::WindowControlArea::Drag),
+            );
+            if layout.actions {
                 bar = bar
-                    .child(divider())
+                    .child(button("right", "Split →", Cmd::Split(Edge::Right), false))
+                    .child(button("down", "Split ↓", Cmd::Split(Edge::Bottom), false))
                     .child(button("find", "Find", Cmd::Find, false));
             }
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(self.menu_row(window, lang, cx))
+                .child(bar)
         }
-        if self.label == "Local" {
-            bar = bar.child(button(
-                "bookmarks",
-                "Bookmarks",
-                Cmd::Bookmarks,
-                self.ui.bookmarks.is_some(),
-            ));
-            if !compact {
-                bar = bar.child(button(
-                    "settings",
-                    "Settings",
-                    Cmd::Settings,
-                    self.ui.preferences.is_some(),
-                ));
+        #[cfg(not(windows))]
+        {
+            let divider = || div().flex_none().mx_1().w(px(1.)).h(px(16.)).bg(rgb(line));
+            let space = div()
+                .flex_1()
+                .min_w(px(if narrow { 32. } else { 56. }))
+                .h_full();
+            let mut bar = div()
+                .flex()
+                .items_center()
+                .flex_none()
+                .h(px(HEIGHT))
+                .pl(px(8.))
+                .when(caption_width(window) == 0., |b| b.pr(px(8.)))
+                .gap(px(2.))
+                .text_size(px(13.))
+                .bg(rgb(bg))
+                .border_b_1()
+                .border_color(rgb(line));
+            #[cfg(target_os = "macos")]
+            if !window.is_fullscreen() {
+                bar = bar
+                    .pl(px(86.))
+                    .on_mouse_down(MouseButton::Left, drag_window);
             }
-        }
-        let menu = self.ui.menu.as_ref().and_then(menu::Dropdown::page);
-        #[cfg(feature = "workflows")]
-        if auraterm_native::workflows::current().is_some() {
-            let active = match menu {
-                Some(menu::Page::Group(i)) => Some(menu::Page::section(i)),
-                Some(menu::Page::Zmodem) => Some(menu::Page::Tools),
-                Some(menu::Page::Shares) => Some(menu::Page::Cloud),
-                page => page,
-            };
             bar = bar
-                .child(button(
-                    "tools",
-                    "Tools",
-                    Cmd::Menu(menu::Page::Tools),
-                    active == Some(menu::Page::Tools),
-                ))
-                .child(button(
-                    "cloud",
-                    "Cloud",
-                    Cmd::Menu(menu::Page::Cloud),
-                    active == Some(menu::Page::Cloud),
+                .child(tabs)
+                .child(button("add", "New Session", Cmd::NewSession, false))
+                .child(space);
+            if !compact {
+                bar = bar
+                    .child(button("right", "Split →", Cmd::Split(Edge::Right), false))
+                    .child(button("down", "Split ↓", Cmd::Split(Edge::Bottom), false));
+                if self.label == "Local" {
+                    bar = bar
+                        .child(divider())
+                        .child(button("find", "Find", Cmd::Find, false));
+                }
+            }
+            if self.label == "Local" {
+                bar = bar.child(button(
+                    "bookmarks",
+                    "Bookmarks",
+                    Cmd::Bookmarks,
+                    self.ui.bookmarks.is_some(),
                 ));
+                if !compact {
+                    bar = bar.child(button(
+                        "settings",
+                        "Settings",
+                        Cmd::Settings,
+                        self.ui.preferences.is_some(),
+                    ));
+                }
+            }
+            let menu = self.ui.menu.as_ref().and_then(menu::Dropdown::page);
+            #[cfg(feature = "workflows")]
+            if auraterm_native::workflows::current().is_some() {
+                let active = match menu {
+                    Some(menu::Page::Group(i)) => Some(menu::Page::section(i)),
+                    Some(menu::Page::Zmodem) => Some(menu::Page::Tools),
+                    Some(menu::Page::Shares) => Some(menu::Page::Cloud),
+                    page => page,
+                };
+                bar = bar
+                    .child(button(
+                        "tools",
+                        "Tools",
+                        Cmd::Menu(menu::Page::Tools),
+                        active == Some(menu::Page::Tools),
+                    ))
+                    .child(button(
+                        "cloud",
+                        "Cloud",
+                        Cmd::Menu(menu::Page::Cloud),
+                        active == Some(menu::Page::Cloud),
+                    ));
+            }
+            bar = bar.child(button(
+                "more",
+                "More",
+                Cmd::Menu(menu::Page::More),
+                matches!(
+                    menu,
+                    Some(menu::Page::More | menu::Page::File | menu::Page::View)
+                ),
+            ));
+            bar
         }
-        bar = bar.child(button(
-            "more",
-            "More",
-            Cmd::Menu(menu::Page::More),
-            matches!(
-                menu,
-                Some(menu::Page::More | menu::Page::File | menu::Page::View)
-            ),
-        ));
-        #[cfg(windows)]
-        if !window.is_fullscreen() {
-            bar = bar
-                .child(divider())
-                .child(caption_buttons(window, fg, hover));
-        }
-        bar
     }
 }
 
