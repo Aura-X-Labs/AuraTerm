@@ -7,9 +7,9 @@ cd "$(dirname "$0")/.."
 : "${APPSTORE_PROVISIONING_PROFILE:?Set the Mac App Store provisioning profile path}"
 team=EC83H6Z7DX
 id=com.auraxlabs.auraterm
-out="$PWD/native/target/appstore"
+out="$PWD/target/appstore"
 build=${APPSTORE_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}
-version=$(python3 -c 'import tomllib;print(tomllib.load(open("native/Cargo.toml","rb"))["package"]["version"])')
+version=$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
 pkg="$out/AuraTerm_${version}_${build}.pkg"
 [[ "$build" =~ ^[0-9]+$ && ! -e "$pkg" ]] || { echo "Invalid or reused build number" >&2; exit 1; }
 identity() {
@@ -30,7 +30,7 @@ mkdir "$out/$build"  # A previous build may still be running, even after a faile
 app="$out/$build/AuraTerm.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$out/auraterm" "$app/Contents/MacOS/AuraTerm"
-cp native/icons/icon.icns LICENSE "$app/Contents/Resources/"
+cp icons/icon.icns LICENSE "$app/Contents/Resources/"
 cp "$APPSTORE_PROVISIONING_PROFILE" "$app/Contents/embedded.provisionprofile"
 python3 - "$app" "$version" "$build" "$id" <<'PY'
 from pathlib import Path

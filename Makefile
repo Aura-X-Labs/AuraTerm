@@ -14,9 +14,9 @@ endif
 build-native:
 	cargo build --locked --release
 
-build-macos: export CARGO_TARGET_DIR := native/target
+build-macos: export CARGO_TARGET_DIR ?= target
 build-macos: build-native
-	python3 scripts/desktop/release.py local-macos native/target/release/auraterm native/target/release
+	python3 scripts/desktop/release.py local-macos "$(CARGO_TARGET_DIR)/release/auraterm" "$(CARGO_TARGET_DIR)/release"
 
 test: test-native test-scripts
 
@@ -41,7 +41,7 @@ help:
 	@echo "  run           Start AuraTerm with optional NATIVE_ARGS"
 	@echo "  build         Build AuraTerm (default, includes AuraTerm.app on Apple silicon)"
 	@echo "  build-native  Build the optimized executable only"
-	@echo "  build-macos   Build and sign native/target/release/AuraTerm.app locally"
+	@echo "  build-macos   Build and sign target/release/AuraTerm.app locally"
 	@echo "  test          Run all Rust and Python tests"
 	@echo "  test-native   Test the Rust workspace with all features"
 	@echo "  test-scripts  Test the baseline and packaging scripts"

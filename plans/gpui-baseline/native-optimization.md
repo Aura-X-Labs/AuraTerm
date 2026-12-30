@@ -10,11 +10,11 @@
 | --- | --- | --- |
 | [本地 PTY](../../crates/session-core/src/pty_broker.rs) | 前台程序停止读取时，写线程可能阻塞，原来的无界队列仍不断接收粘贴内容。读取遇到系统中断还可能误报退出。 | 每个会话最多排队 128 条，排队与写入中的数据合计最多 8 MiB。入队前预留整条消息的空间，拒绝时不发送前缀，写完或丢弃后归还额度。读取遇到 Interrupted 会重试。 |
 | [事件分发](../../crates/session-core/src/terminal_event_hub.rs) | 每次输出都收集一份回调列表。复用会话编号时，新旧订阅的存活期还可能相互影响。 | 一般情况下共享同一份只读订阅列表，变更时按需复制。新旧会话并存时只保留匹配的订阅，在锁外调用。 |
-| [会话状态](../../native/src/session.rs) | 将一次写入失败存为连接状态，会让错误提示一直挡住底行。 | 分开保存输入错误与连接状态。下一次写入成功后清除输入提示，断开与退出消息优先。 |
+| [会话状态](../../src/session.rs) | 将一次写入失败存为连接状态，会让错误提示一直挡住底行。 | 分开保存输入错误与连接状态。下一次写入成功后清除输入提示，断开与退出消息优先。 |
 | [终端模型](../../crates/terminal-model/src/lib.rs) | 宽字符折到下一行时，前一行末尾的占位格可能触发越界或夹带其他行的字符。查找每行都要新建文本和列号映射。 | 选区结束在占位格时排除该格。查找在一次扫描内复用缓存，跳过行尾空白，统一查询与单元格的希腊字母大小写处理。 |
-| [可见窗格](../../native/src/pane.rs) | 旧版每次绘制都要为整个网格重新分配行和字符存储。 | GPUI 在窗格连续显示时复用快照。每次覆盖文本、颜色和光标，释放模型锁后再排版绘制。隐藏窗格继续解析，快照随绘制状态释放。 |
-| [重绘通知](../../native/src/pane.rs) | 容量为 1 的通道在界面接收通知后就腾出了位置。到实际绘制前，同一窗格仍可反复唤醒界面。 | 首次通知后，合并后续请求，直到绘制线程取得模型锁并开始读网格。读完后到达的数据能触发下一帧。只合并通知，保留每个解析事件。 |
-| [工作区](../../native/src/workspace.rs)和[快照](../../native/src/profile.rs) | 存储顺序与分屏树的相邻关系不同。保存时过滤临时会话会改变焦点，拖动后只查一个旧组还会丢失窗格信息。 | 关闭后优先选同一分支的相邻窗格。按原组保留分组信息，按会话 ID 找回窗格扩展字段，合并时消除组内重复的窗格 ID。快照仍使用版本 1。 |
+| [可见窗格](../../src/pane.rs) | 旧版每次绘制都要为整个网格重新分配行和字符存储。 | GPUI 在窗格连续显示时复用快照。每次覆盖文本、颜色和光标，释放模型锁后再排版绘制。隐藏窗格继续解析，快照随绘制状态释放。 |
+| [重绘通知](../../src/pane.rs) | 容量为 1 的通道在界面接收通知后就腾出了位置。到实际绘制前，同一窗格仍可反复唤醒界面。 | 首次通知后，合并后续请求，直到绘制线程取得模型锁并开始读网格。读完后到达的数据能触发下一帧。只合并通知，保留每个解析事件。 |
+| [工作区](../../src/workspace.rs)和[快照](../../src/profile.rs) | 存储顺序与分屏树的相邻关系不同。保存时过滤临时会话会改变焦点，拖动后只查一个旧组还会丢失窗格信息。 | 关闭后优先选同一分支的相邻窗格。按原组保留分组信息，按会话 ID 找回窗格扩展字段，合并时消除组内重复的窗格 ID。快照仍使用版本 1。 |
 
 8 MiB 是本地 PTY **编码后的待写数据**预算，包含括号粘贴标记。该值给现有大粘贴用例留有余量，尚未通过多平台压力测试选取最佳值。剪贴板原文、编码临时副本和其他会话各自占用内存。超限后用户可分段重试，程序不会自动重发。
 
@@ -57,13 +57,13 @@ Windows 的真实窗口测试覆盖四分屏中文回显、定向广播、查找
 
 ```sh
 make test
-cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-features --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo run --release --locked --manifest-path crates/terminal-model/Cargo.toml --example viewport
 make run NATIVE_ARGS=--window-smoke
 make run NATIVE_ARGS=--p2-smoke
 make run NATIVE_ARGS=--p3-smoke
-cargo build --locked --release --features workflows --manifest-path native/Cargo.toml
-python scripts/gpui-baseline/p1.py native/target/release/auraterm.exe quad-run quad
+cargo build --locked --release --features workflows
+python scripts/gpui-baseline/p1.py target/release/auraterm.exe quad-run quad
 ```
 
 ## 下一轮重点

@@ -79,6 +79,6 @@ if __name__ == "__main__":
         sys.exit("Use only on a dedicated Xvfb display. Set AURA_ISOLATED_X11=1.")
     exe = sys.argv[1]
     with tempfile.TemporaryDirectory() as home:
-        drive(exe, home, ["--import", "native/tests/fixtures/settings.json",
-                          "native/tests/fixtures/connections.json"], True)
+        drive(exe, home, ["--import", "tests/fixtures/settings.json",
+                          "tests/fixtures/connections.json"], True)
         drive(exe, home, [], False)

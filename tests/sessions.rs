@@ -329,7 +329,7 @@ fn paced_records_match_the_independent_p0_fixtures_and_scrolled_grid() {
     use auraterm_terminal_model::TerminalModel;
 
     let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../plans/gpui-baseline/fixtures/logs.json")).unwrap();
+        serde_json::from_str(include_str!("../plans/gpui-baseline/fixtures/logs.json")).unwrap();
     let mut model = TerminalModel::new(80, 3);
     assert_eq!(model.preceding_row(), None);
     for (number, expected) in fixture["records"].as_object().unwrap() {

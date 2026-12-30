@@ -14,7 +14,7 @@ def check(executable, root):
     source = root / "old"
     source.mkdir()
     for name in ("settings.json", "connections.json"):
-        shutil.copyfile(ROOT / "native/tests/fixtures" / name, source / name)
+        shutil.copyfile(ROOT / "tests/fixtures" / name, source / name)
     snapshot = {p.name: digest(p) for p in source.iterdir()}
     for interrupt in (False, True):
         def limit():

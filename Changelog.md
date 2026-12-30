@@ -1,7 +1,7 @@
 ## 0.5.2
 
 ### 原生终端
-- 默认使用 Rust 和 GPUI 原生版。Apple Silicon 上执行 `make build` 即可生成 `native/target/release/AuraTerm.app`。
+- 默认使用 Rust 和 GPUI 原生版。Apple Silicon 上执行 `make build` 即可生成 `target/release/AuraTerm.app`。
 - 在「新建会话」搜索书签、打开最近连接或粘贴 SSH 地址。可在设置中选择简体中文、英文或跟随系统。分屏可以单独关闭、移到新标签页或全部拆开。
 - SSH 支持密码、加密私钥、键盘交互式多因素认证、SSH Agent 和多级跳板机。可从 `~/.ssh/config` 选择主机别名。每跳单独核对指纹，Agent 转发仅对本次连接的目标主机生效。可选断线自动重连，重连建立新 Shell，离线输入不会重放。
 - 双击选词、三击选行，右键打开窗格菜单。按住 Ctrl（macOS 为 Cmd）点击网页链接。支持 Kitty 键盘协议，macOS 可选左侧或右侧 Option 作为 Meta。OSC 52 复制默认关闭，开启后仅允许前台聚焦窗格写入剪贴板。

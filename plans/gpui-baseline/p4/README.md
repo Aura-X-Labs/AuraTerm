@@ -1,6 +1,6 @@
 # AuraTerm 打包、升级和回退
 
-从 0.5.2 起，默认构建 Rust 和 GPUI 原生版，发行清单使用 `stable` 渠道。Apple Silicon 上执行 `make build` 生成本地签名的 `native/target/release/AuraTerm.app`。对外分发另需完成对应平台的签名和验证。详见[工作区兼容说明](../../../native/README.md)。
+从 0.5.2 起，默认构建 Rust 和 GPUI 原生版，发行清单使用 `stable` 渠道。Apple Silicon 上执行 `make build` 生成本地签名的 `target/release/AuraTerm.app`。对外分发另需完成对应平台的签名和验证。详见[工作区兼容说明](../../../TERMINAL.md)。
 
 ## 0.5.2 Windows 便携包
 
@@ -35,17 +35,19 @@
 cargo test --locked --workspace --all-features
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 python -m unittest discover -s scripts/desktop -p 'test_*.py'
-git worktree add --detach ../AuraTerm-previous c060fee
+previous=c060feeceb06bf4945349fe7dc8390a91affe809
+git fetch --no-tags origin "$previous"
+git worktree add --detach ../AuraTerm-previous FETCH_HEAD
 cargo build --manifest-path ../AuraTerm-previous/native/Cargo.toml --target-dir ../AuraTerm-previous/native/target --locked --release --features workflows
 cargo build --locked --release
-python scripts/desktop/release.py drill --old ../AuraTerm-previous/native/target/release/auraterm-native --current native/target/release/auraterm --out native/target/p4/rehearsal
+python scripts/desktop/release.py drill --old ../AuraTerm-previous/native/target/release/auraterm-native --current target/release/auraterm --out target/p4/rehearsal
 ```
 
-Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路径。若自行设置 CARGO_TARGET_DIR，确保两个版本分开存放。演练仅接收本地可信源码构建的程序，最终会运行它们。成功后得到每版安装包、`release.json`、`release.sig`，以及本次测试公钥和 `drill.json`。本次 Windows 工作树下的目录为 `native/target/p4/verified` 和 `native/target/p4/ubuntu`。Ubuntu 原件在独立 P4 目录 `native/target/p4/verified`。
+Windows 将两个可执行文件改为 .exe 后缀。输出目录必须是新路径。若自行设置 CARGO_TARGET_DIR，确保两个版本分开存放。演练仅接收本地可信源码构建的程序，最终会运行它们。成功后得到每版安装包、`release.json`、`release.sig`，以及本次测试公钥和 `drill.json`。2026-12-26 演练使用旧目录结构，Windows 工作树下的目录为 `native/target/p4/verified` 和 `native/target/p4/ubuntu`。Ubuntu 原件在独立 P4 目录 `native/target/p4/verified`。
 
-以上命令使用 0.1.0 作为旧版。若要验证 0.5.1 → 0.5.2 → 0.5.1，将旧版源码提交 `c060fee` 换成 `v0.5.1`，并给 `drill` 加上 `--previous-version 0.5.1`。本页原有的安装记录和文件哈希仅适用于 2026-12-26 的 0.1.0 与 0.2.0 演练。
+以上命令使用 0.1.0 作为旧版。若要验证 0.5.1 → 0.5.2 → 0.5.1，将 `previous` 设为 `v0.5.1`，并给 `drill` 加上 `--previous-version 0.5.1`。本页原有的安装记录和文件哈希仅适用于 2026-12-26 的 0.1.0 与 0.2.0 演练。
 
-先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/desktop/faults.py native/target/release/auraterm`。
+先在独立渠道核对公钥指纹，再解压并从目标版本目录执行 `openssl dgst -sha256 -verify ../local-test-public.pem -signature release.sig release.json`，将各包 SHA-256 和清单逐项比较。也可直接在仓库内用下方 verify 命令做完整核对。Ubuntu 写入故障复测命令为 `python3 scripts/desktop/faults.py target/release/auraterm`。
 
 ### 正式签名路径
 

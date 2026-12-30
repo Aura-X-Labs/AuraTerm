@@ -8,7 +8,7 @@
 
 [P4 内部预览与回退记录](gpui-baseline/p4/README.md)覆盖 Windows EXE 和 Ubuntu DEB 的实际安装、升级、备份恢复及回退。Windows MSIX 已打包并用临时证书签名。三平台均暂不切换默认下载。macOS、生产签名及商店渠道尚未签收。
 
-参见[稳定版基线](gpui-baseline/README.md)、[组件与渠道清单](gpui-baseline/components.md)、[原生验收记录及阶段决策](gpui-baseline/native.md)和[运行说明](../native/README.md)。
+参见[稳定版基线](gpui-baseline/README.md)、[组件与渠道清单](gpui-baseline/components.md)、[原生验收记录及阶段决策](gpui-baseline/native.md)和[运行说明](../TERMINAL.md)。
 
 ## 1. 初始决策与范围
 

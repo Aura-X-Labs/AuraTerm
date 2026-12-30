@@ -8,11 +8,11 @@
 
 | 能力 | 证据 | 边界 |
 |---|---|---|
-| 共享本地 PTY | [会话核心](../../../crates/session-core/src/pty_broker.rs)在成功注册时订阅，随后才启动事件泵。写入、调整尺寸和关闭校验会话实例。[回归测试](../../../native/tests/sessions.rs)先退出再重用 ID，同时尝试重复打开、从旧窗口发送和关闭 | 防止失败或过期的窗格操作另一个实例。普通本地入口沿用系统 Shell |
-| 独立 GPUI 与原生网格 | [窗口和输入](../../../native/src/pane.rs)使用 alacritty_terminal。实时输出检查逐行比对原始记录和解析后的网格，含中文、组合字符及真彩色转义序列 | 未验证物理字体呈现、系统预编辑、候选定位、跨屏 DPI、表情、剪贴板和真实鼠标全流程 |
+| 共享本地 PTY | [会话核心](../../../crates/session-core/src/pty_broker.rs)在成功注册时订阅，随后才启动事件泵。写入、调整尺寸和关闭校验会话实例。[回归测试](../../../tests/sessions.rs)先退出再重用 ID，同时尝试重复打开、从旧窗口发送和关闭 | 防止失败或过期的窗格操作另一个实例。普通本地入口沿用系统 Shell |
+| 独立 GPUI 与原生网格 | [窗口和输入](../../../src/pane.rs)使用 alacritty_terminal。实时输出检查逐行比对原始记录和解析后的网格，含中文、组合字符及真彩色转义序列 | 未验证物理字体呈现、系统预编辑、候选定位、跨屏 DPI、表情、剪贴板和真实鼠标全流程 |
 | 标签与四分屏 | Ubuntu 在独立 Xvfb 内用 xdotool 发送 Ctrl+Shift+D、Ctrl+Shift+T、Ctrl+Tab、Ctrl+Shift+W。Shell 数依次为 1、4、5、4，切换前后两个 Shell 分别写出对应标签与自身 PID，最终窗口正常退出 | 在本轮最初的 Ubuntu 原型中另测 Vim 9.1 写文件并退出、tmux 3.4 中执行命令并退出，后续构建仍要做真实桌面回归 |
-| SSH | [回环服务](../../../native/src/ssh/loopback.rs)只在回环地址接受一次连接。临时密钥、固定主机指纹、PTY、尺寸修改、拒绝错误指纹、中文回显和关闭均有测试。GPUI 通过同一个 SSH 客户端接收编号回显 | 服务端无命令执行。另测的跨机 OpenSSH 不经过 GPUI |
-| 持续负载和回收 | [测试入口](../../../native/src/probe.rs)及[采集脚本](../../../scripts/gpui-baseline/p1.py)记录实际进程树、队列、绘制间隔和按键样本 | 仅用于诊断。部分测试并行运行，含其他程序编译，不能用来计算迁移收益 |
+| SSH | [回环服务](../../../src/ssh/loopback.rs)只在回环地址接受一次连接。临时密钥、固定主机指纹、PTY、尺寸修改、拒绝错误指纹、中文回显和关闭均有测试。GPUI 通过同一个 SSH 客户端接收编号回显 | 服务端无命令执行。另测的跨机 OpenSSH 不经过 GPUI |
+| 持续负载和回收 | [测试入口](../../../src/probe.rs)及[采集脚本](../../../scripts/gpui-baseline/p1.py)记录实际进程树、队列、绘制间隔和按键样本 | 仅用于诊断。部分测试并行运行，含其他程序编译，不能用来计算迁移收益 |
 
 Windows 使用 Rust 1.93.1，Ubuntu 24.04.5 使用 1.93.0。两端均用锁定依赖、release 优化和 SSH 功能。硬件、显示路径和缩放沿用 [P0 本机环境](../results/README.md)。Ubuntu 为 Xvfb + Xfwm4、Mesa llvmpipe。会话核心、模型、原生程序分别通过 Windows 24/7/10 项和 Ubuntu 25/7/10 项。两端 Python 各 19 项通过，Windows Rustfmt 和 Clippy 通过。
 
@@ -64,12 +64,12 @@ Ubuntu 的首次 SSH 运行收到 7 字节后未确认首个响应，单独重�
 在仓库根目录运行。Python 采集进程树需 psutil（实测 Windows 7.0.0，Ubuntu 5.9.8）。每次使用新的报告目录，测试期间不要手动切换测试窗口或输入。Windows 可执行文件加 `.exe`，指定过 `CARGO_TARGET_DIR` 时按实际位置替换。Linux 需要[已就绪的显示和窗口管理器](../platforms.md)，在 Xvfb 中建议每个测试单独启动显示，使用 `xdotool windowactivate --sync` 激活对应测试窗口。
 
 ```sh
-cargo build --release --locked --features ssh --manifest-path native/Cargo.toml
-cargo test --locked --all-features --manifest-path native/Cargo.toml
+cargo build --release --locked --features ssh
+cargo test --locked --all-features
 cargo test --locked --manifest-path crates/session-core/Cargo.toml
 cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
 python -B -m unittest discover -s scripts/gpui-baseline -p "test_*.py"
-python scripts/gpui-baseline/p1.py native/target/release/auraterm p1-run prompt idle quad ssh scale1 scale4 stream
+python scripts/gpui-baseline/p1.py target/release/auraterm p1-run prompt idle quad ssh scale1 scale4 stream
 python scripts/gpui-baseline/p1_gate.py --input plans/gpui-baseline/p1/checks.json
 ```
 

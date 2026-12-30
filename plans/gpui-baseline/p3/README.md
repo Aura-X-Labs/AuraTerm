@@ -7,13 +7,13 @@
 在仓库根目录运行，沿用 [P0 构建条件](../README.md)和 [P2 工作区](../p2/README.md)。
 
 ```sh
-cargo run -- --profile ./native/target/lab.json
+cargo run -- --profile ./target/lab.json
 ```
 
 - 默认启用 `workflows`，包含 SSH。验证精简版时使用 `-p auraterm --no-default-features --features ui` 或 `-p auraterm --no-default-features --features ui,ssh`。请在普通预览窗口选择「+ → SSH」创建 SSH 连接。单独的 `--ssh` 参数仍是验证入口。
 - 示例工作区写到 `lab.json`，服务写到同目录 `lab.services/`。省略参数时使用预览目录下的 `workspace.json` 和 `workspace.services/`。不要指定稳定版目录。保存工作区和保存服务配置彼此独立。服务设置及密钥会立即写入预览目录，退出时不会自动删除。
-- [进程内服务](../../../native/services/src/lib.rs)和应用现在通过 Cargo 共用[协议库](../../../native/protocols/src/lib.rs)。[命令适配器](../../../native/services/command/src/lib.rs)按签名注入状态，限制可调用命令。[会话路由](../../../native/src/workflows.rs)使用当前窗格租约，SSH 文件和隧道复用已校验指纹的连接。
-- 点击窗口右上角的[工具菜单](../../../native/src/workspace_ui/menu.rs)或按 Ctrl+Shift+M，选择[工具操作](../../../native/src/workspace_ui/tools.rs)。账号、同步、协助和中继在「云端」菜单。macOS 也可使用系统菜单栏的「工具」或「云端」。Ctrl+Shift+P 开关底部结果面板，输入框按 Enter 提交、Esc 放弃、Ctrl+U 清空。按 Ctrl+Shift+K 或 macOS 的 ⌘⇧P 可搜索命令。多字段操作用 Tab 切换输入框，密码单独输入并保留空格。单行最多 4096 字节。传输路径暂不支持竖线。Copy 会复制整个结果区，可能包含邀请码、路径和终端内容，使用后可点 Clear。日志为明文。
+- [进程内服务](../../../crates/services/src/lib.rs)和应用现在通过 Cargo 共用[协议库](../../../crates/protocols/src/lib.rs)。[命令适配器](../../../crates/command/src/lib.rs)按签名注入状态，限制可调用命令。[会话路由](../../../src/workflows.rs)使用当前窗格租约，SSH 文件和隧道复用已校验指纹的连接。
+- 点击窗口右上角的[工具菜单](../../../src/workspace_ui/menu.rs)或按 Ctrl+Shift+M，选择[工具操作](../../../src/workspace_ui/tools.rs)。账号、同步、协助和中继在「云端」菜单。macOS 也可使用系统菜单栏的「工具」或「云端」。Ctrl+Shift+P 开关底部结果面板，输入框按 Enter 提交、Esc 放弃、Ctrl+U 清空。按 Ctrl+Shift+K 或 macOS 的 ⌘⇧P 可搜索命令。多字段操作用 Tab 切换输入框，密码单独输入并保留空格。单行最多 4096 字节。传输路径暂不支持竖线。Copy 会复制整个结果区，可能包含邀请码、路径和终端内容，使用后可点 Clear。日志为明文。
 - 账号入口连接真实 AuraXLab。只使用独立测试账号。登录不自动开启控制台。手动合并、发布分享、操作远端文件、删除账号都可能改变外部数据。下方自动复测不执行真实云端写入或删除。
 
 ## 操作与稳定版差异
@@ -52,15 +52,15 @@ cargo run -- --profile ./native/target/lab.json
 在仓库根目录执行下列命令。Windows 需要 P0 记录的 Windows SDK 和 FXC。Ubuntu 开窗使用独立 X11 桌面，基础套件只使用临时目录和本机回环。
 
 ```sh
-cargo check --locked --manifest-path native/Cargo.toml
-cargo check --locked --manifest-path native/Cargo.toml --features ssh
-cargo fmt --manifest-path native/Cargo.toml -- --check
-cargo clippy --locked --manifest-path native/Cargo.toml --all-features --all-targets -- -D warnings
-cargo test --locked --manifest-path native/Cargo.toml --all-features
-cargo build --locked --manifest-path native/Cargo.toml --all-features
-cargo run --locked --manifest-path native/Cargo.toml --all-features -- --p3-smoke
-cargo run --locked --manifest-path native/Cargo.toml --all-features -- --p2-smoke
-cargo run --locked --manifest-path native/Cargo.toml --all-features -- --window-smoke
+cargo check --locked
+cargo check --locked -p auraterm --no-default-features --features ui,ssh
+cargo fmt --all -- --check
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo test --locked --all-features
+cargo build --locked --all-features
+cargo run --locked -- --p3-smoke
+cargo run --locked -- --p2-smoke
+cargo run --locked -- --window-smoke
 ```
 
 | 项目 | Windows x64 | Ubuntu x64 |
@@ -76,14 +76,14 @@ cargo run --locked --manifest-path native/Cargo.toml --all-features -- --window-
 
 Windows 首次按名称查询发现一个未识别计数。重新按进程 ID 对比，单跑 P3 后等待 3 秒，以及连续跑完三个窗口后等待 4 秒，均未发现新增的 auraterm-native、cmd、conhost 或 OpenConsole 进程。仅覆盖受控测试 Shell。
 
-- [原生测试](../../../native/tests/p3.rs)覆盖二进制 Zmodem 85,000 字节逐字节收发及中止清理、正则中文分块与冷却、日志启停、只读拒绝、超时、撤权、旧授权与旧会话失效、未登录同步失败保留本地数据、书签计划一次性应用、AI 回环 SSE 流及取消。使用合成密钥，检查设置文件不含明文。另有文件拖放参数和删除账号本地确认测试。
+- [原生测试](../../../tests/p3.rs)覆盖二进制 Zmodem 85,000 字节逐字节收发及中止清理、正则中文分块与冷却、日志启停、只读拒绝、超时、撤权、旧授权与旧会话失效、未登录同步失败保留本地数据、书签计划一次性应用、AI 回环 SSE 流及取消。使用合成密钥，检查设置文件不含明文。另有文件拖放参数和删除账号本地确认测试。
 - `--p3-smoke` 使用临时配置和受控 Shell，通过 GPUI 输入路径提交正则及合成回显，检查规则命中、日志不含输入的正则、上下文预览和同步状态。Windows 首次检查使用唯一回显次数，无法区别重绘。最终检查使用不同的正则和输出标记。两端均打印 `AURATERM_P3_SMOKE log=ok rule=ok private_prompt=ok context=ok sync_status=ok`。
-- Ubuntu 用普通测试用户执行 `python3 native/tests/p3_loopback.py`，需要 OpenSSH 服务端、ssh-keygen 和已构建的 native/target。脚本创建临时主机密钥和客户端密钥，仅在回环高端口启动临时服务，退出后停止服务及清理目录。SFTP/SCP 中文样本双向逐字节相等，SFTP 从 512 字节恢复、建目录和文本读写删除通过。64 MiB 上传进入进度状态后取消。三种隧道均验证双向收发及停止。另在监听存活时切断测试 TCP 流，确认退出事件、句柄注销及端口释放，重连后可再次列目录。
-- 在隔离的 Xvfb 和窗口管理器会话中执行 `AURA_ISOLATED_X11=1 python3 native/tests/workspace_x11.py native/target/debug/auraterm`。仅在专用测试桌面使用该标志。
+- Ubuntu 用普通测试用户执行 `python3 tests/p3_loopback.py`，需要 OpenSSH 服务端、ssh-keygen 和已构建的 `target/` 目录。脚本创建临时主机密钥和客户端密钥，仅在回环高端口启动临时服务，退出后停止服务及清理目录。SFTP/SCP 中文样本双向逐字节相等，SFTP 从 512 字节恢复、建目录和文本读写删除通过。64 MiB 上传进入进度状态后取消。三种隧道均验证双向收发及停止。另在监听存活时切断测试 TCP 流，确认退出事件、句柄注销及端口释放，重连后可再次列目录。
+- 在隔离的 Xvfb 和窗口管理器会话中执行 `AURA_ISOLATED_X11=1 python3 tests/workspace_x11.py target/debug/auraterm`。仅在专用测试桌面使用该标志。
 - Windows 的 68 项专项结果来自 [P3 当时的稳定版](https://github.com/Aura-X-Labs/AuraTerm/blob/c060feeceb06bf4945349fe7dc8390a91affe809/src-tauri/Cargo.toml)。在当前工作树中用以下命令复测原生服务和共享协议。
 
 ```sh
-cargo test --manifest-path native/Cargo.toml --locked -p auraterm-services -p auraterm-protocols
+cargo test --locked -p auraterm-services -p auraterm-protocols
 ```
 
 ## 尚未签收的场景

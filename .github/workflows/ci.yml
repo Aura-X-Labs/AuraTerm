@@ -53,8 +53,6 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: . -> native/target
       - name: Install GPUI libraries
         if: runner.os == 'Linux'
         run: |

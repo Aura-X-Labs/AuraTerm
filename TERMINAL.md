@@ -2,7 +2,7 @@
 
 在仓库根目录执行 `cargo run` 启动 AuraTerm。默认启用 `ui` 和 `workflows`，包括 SSH。使用 `cargo build --release` 构建优化版，`cargo test` 运行工作区测试，`cargo run -- --p3-smoke` 运行自动关闭的窗口测试。
 
-根目录的 `Cargo.toml` 和 `Cargo.lock` 统一管理应用、服务和共享库。构建产物仍在 `native/target`。如需最小界面构建，使用 `cargo run -p auraterm --no-default-features --features ui`。将 `ui` 换成 `ui,ssh` 可额外启用 SSH。
+根目录的 [Cargo.toml](Cargo.toml) 同时定义主应用和工作区。主应用源码在 [src/](src/)，共享库在 [crates/](crates/)。所有成员共用根目录的 `Cargo.lock` 和默认构建目录 `target/`。如需最小界面构建，使用 `cargo run -p auraterm --no-default-features --features ui`。将 `ui` 换成 `ui,ssh` 可额外启用 SSH。
 
 新安装的默认工作区为 `~/.config/auraterm/workspace.json`（可用 `XDG_CONFIG_HOME` 指定配置根目录），Windows 使用 `%LOCALAPPDATA%/auraterm/workspace.json`。如果尚无 `auraterm` 配置目录，且已有 `auraterm-native-preview` 目录，则继续使用后者，保留书签、最近连接、服务数据和凭据库。
 
@@ -13,7 +13,7 @@
 点击标签旁的「+」或按 Ctrl+Shift+N（macOS 也可按 ⌘N）打开「新建会话」。输入框自动获得焦点，可直接搜索书签名称、分组、协议或主机。用 ↑、↓ 或 Tab 选择，按 Enter 打开，按 Esc 或点击面板外取消。按 Ctrl+Shift+T 或 macOS 的 ⌘T 可直接新建本地终端。商店沙箱版隐藏本地终端选项。
 
 - 可选本地终端、SSH、Telnet、串口、网络串口（RFC 2217）或 Raw TCP。选好协议后按提示填写参数，无需再输入协议名。
-- 输入 `192.168.1.10`、`alice@demo.test:2222` 或 `ssh alice@demo.test`，选择 SSH 连接并回车即可预填表单。默认端口为 22，连接前仍需核对主机指纹。也可输入 `telnet demo.test 23` 等[完整连接指令](../plans/gpui-baseline/p2/README.md#新建会话输入)。请只在认证提示中输入密码。
+- 输入 `192.168.1.10`、`alice@demo.test:2222` 或 `ssh alice@demo.test`，选择 SSH 连接并回车即可预填表单。默认端口为 22，连接前仍需核对主机指纹。也可输入 `telnet demo.test 23` 等[完整连接指令](plans/gpui-baseline/p2/README.md#新建会话输入)。请只在认证提示中输入密码。
 - 「最近连接」最多显示 6 项，点击可重新打开。没有可用历史时优先展示置顶书签。历史单独保存到工作区文件旁的 `<工作区文件名>.recent.json`，只记录书签 ID 或连接参数（如主机、用户名、端口和已核对的指纹），不记录密码、私钥或原始输入。点击「清空」可清除最近记录，保留书签。
 
 点击标题栏的书签图标或选择「视图 → 书签」展开左侧列表。可按名称、主机、协议或分组搜索，点击书签或在输入搜索词后按 Enter 在新标签中打开连接。再次点击书签图标或侧栏的关闭按钮即可收起。
@@ -83,13 +83,13 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 ### macOS 本地应用包
 
-在 Apple Silicon 上安装 Python 3.11 或更高版本，执行 `make`、`make build` 或 `make build-macos`。生成的 `native/target/release/AuraTerm.app` 可以直接双击运行。构建脚本先在临时目录完成本地签名和校验，再将上一份应用整体移至同级隐藏目录 `.previous-*/`，以免修改运行中的可执行文件。此命令不会公证或上传应用。
+在 Apple Silicon 上安装 Python 3.11 或更高版本，执行 `make`、`make build` 或 `make build-macos`。生成的 `target/release/AuraTerm.app` 可以直接双击运行。构建脚本先在临时目录完成本地签名和校验，再将上一份应用整体移至同级隐藏目录 `.previous-*/`，以免修改运行中的可执行文件。此命令不会公证或上传应用。
 
 ## 发行与升级
 
-当前版本为 **0.5.2**。主要变化和兼容性限制见[更新日志](../Changelog.md#052)。
+当前版本为 **0.5.2**。主要变化和兼容性限制见[更新日志](Changelog.md#052)。
 
-在仓库根目录运行 `cargo build --locked --release`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](../plans/gpui-baseline/p4/README.md)。
+在仓库根目录运行 `cargo build --locked --release`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](plans/gpui-baseline/p4/README.md)。
 
 ## P3 原生工作流
 
@@ -98,7 +98,7 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 - **会话工具**（Ctrl+Shift+M）根据当前窗格显示操作。点击「会话日志」可开始或停止记录。SSH 连接就绪后可打开远程文件、上传文件和管理隧道。右侧文件栏支持进入目录、返回上级和刷新。点击路径可输入目录，点击文件预填下载表单。通过选择器指定本地文件或下载目录。上传前需选择覆盖或续传，续传只支持 SFTP。隧道栏可新建本地、远程和动态转发，点击「停止」后核对名称再确认。
 - **AI 助手**在右侧显示回答。普通提问仅发送问题，附带终端内容时请先核对当前窗格的上下文预览。通过「AI 设置」管理模型和密钥。
 - **云端状态**显示账号、上次同步时间、远程协助和设备中继。绿色圆点表示已登录，转动的同步图标表示正在同步，橙色圆点提示异常。共享期间显示红色标识，可结束协助或停止当前窗格的分享。书签分享和订阅有单独入口。手动同步、分享和删除账号会影响实际服务。
-- **命令面板**（Ctrl+Shift+K 或 macOS 的 ⌘⇧P）也可从「…」打开。可搜索中英文名称或输入 SFTP 等协议名。用 ↑ ↓ 或 Tab 选择，Enter 执行或打开表单，Esc 取消。Ctrl+Shift+P 仍可切换底部工具结果。详见[操作和隔离测试](../plans/gpui-baseline/p3/README.md)。
+- **命令面板**（Ctrl+Shift+K 或 macOS 的 ⌘⇧P）也可从「…」打开。可搜索中英文名称或输入 SFTP 等协议名。用 ↑ ↓ 或 Tab 选择，Enter 执行或打开表单，Esc 取消。Ctrl+Shift+P 仍可切换底部工具结果。详见[操作和隔离测试](plans/gpui-baseline/p3/README.md)。
 
 ### 写入、同步与协助
 
@@ -117,7 +117,7 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 ## P2 工作区与连接
 
-[操作、复测和已知限制](../plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run` 启动 AuraTerm。点击「+」新建会话，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
+[操作、复测和已知限制](plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run` 启动 AuraTerm。点击「+」新建会话，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
 
 ## 任务对比
 
@@ -125,9 +125,9 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 ## 启动和验证
 
-终端快照、历史搜索和分屏保存的验证结果见[原生终端性能与可靠性复核](../plans/gpui-baseline/native-optimization.md)。P1 本地测试见 [P1 验收记录](../plans/gpui-baseline/p1/README.md)。测试入口 `--p1` 只在明确指定时运行。需要真实 PTY 时请使用隔离测试环境。
+终端快照、历史搜索和分屏保存的验证结果见[原生终端性能与可靠性复核](plans/gpui-baseline/native-optimization.md)。P1 本地测试见 [P1 验收记录](plans/gpui-baseline/p1/README.md)。测试入口 `--p1` 只在明确指定时运行。需要真实 PTY 时请使用隔离测试环境。
 
-在 AuraTerm 根目录运行。工具链声明为 Rust 1.93，本机验证版本为 1.93.1。依赖锁定 GPUI 0.2.2 和 alacritty_terminal 0.26.0。参见[三平台构建条件与测量步骤](../plans/gpui-baseline/README.md)。
+在 AuraTerm 根目录运行。工具链声明为 Rust 1.93，本机验证版本为 1.93.1。依赖锁定 GPUI 0.2.2 和 alacritty_terminal 0.26.0。参见[三平台构建条件与测量步骤](plans/gpui-baseline/README.md)。
 
 GPUI 0.2.2 固定依赖 taffy 0.9.0。为兼容其声明的 grid 0.18 接口，[本地兼容包](compat/grid/src/lib.rs)仅转发 crates.io 上的 grid 1.x，最低版本为 1.0.1。升级到支持 taffy 0.9.2 或更高版本的 GPUI 后，可移除该包和 Cargo 补丁。
 
@@ -142,7 +142,7 @@ cargo test --locked --workspace --all-features
 
 `--window-smoke` 在真实窗口打开四个本地会话。测试进程清空 Shell 继承的环境，指定 Windows 的 `cmd.exe /D` 或 Unix 的 `/bin/sh -i`，避免加载个人启动脚本。它逐一聚焦并通过 GPUI 模拟输入包含中文和分屏编号的 echo 命令。每屏必须在聚焦绘制时读到对应结果，再进入下一帧。窗口内等待上限为 20 秒。
 
-推荐用 [P0 脚本](../scripts/gpui-baseline/p0.py) 构建并执行该检查。脚本在独立临时目录运行程序，给开窗进程 60 秒，核对成功标记、四个会话关闭记录和退出码。报告使用新文件名，记录 GPU、缩放、工具链和二进制摘要。物理按键、系统输入法候选窗、字体缺字和屏幕实际呈现时刻仍需另测。见[各平台说明](../plans/gpui-baseline/platforms.md)。
+推荐用 [P0 脚本](scripts/gpui-baseline/p0.py) 构建并执行该检查。脚本在独立临时目录运行程序，给开窗进程 60 秒，核对成功标记、四个会话关闭记录和退出码。报告使用新文件名，记录 GPU、缩放、工具链和二进制摘要。物理按键、系统输入法候选窗、字体缺字和屏幕实际呈现时刻仍需另测。见[各平台说明](plans/gpui-baseline/platforms.md)。
 
 | 操作 | 默认按键 |
 |---|---|
@@ -171,7 +171,7 @@ cargo test --locked --workspace --all-features
 
 关闭最后一个分屏会关闭窗口。关闭时立即撤销会话访问，后台处理已排队的输出。每个解析线程退出前向 stderr 记录会话字节数、队列峰值、最大排队时间和关闭耗时，均不含终端内容。时间单位为微秒。关闭耗时从请求关闭或解析结束计到解析线程报告，子进程退出和日志写入另行核对。
 
-日志由独立线程按接收顺序写入。停止录制后，已接收的内容会继续写完。若磁盘写入失败或 256 条写入队列已满，录制会停止并报告错误，请按不完整日志处理。终端会话仍可继续使用。详见[终端性能专项](../plans/gpui-baseline/terminal-performance.md)。
+日志由独立线程按接收顺序写入。停止录制后，已接收的内容会继续写完。若磁盘写入失败或 256 条写入队列已满，录制会停止并报告错误，请按不完整日志处理。终端会话仍可继续使用。详见[终端性能专项](plans/gpui-baseline/terminal-performance.md)。
 
 ### SSH
 
@@ -201,7 +201,7 @@ cargo run -- --ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY_PATH
 
 ### 模块与局限
 
-- [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
-- [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
-- 应用和服务通过 [auraterm-protocols](protocols/src/lib.rs) 共用连接探测、串口参数、RFC 2217、Telnet 和 [Zmodem 检测](protocols/src/zmodem.rs)。应用启用 `ssh` 时才引入 [SSH 认证](protocols/src/ssh_auth.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
-- [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写旧版配置。
+- [session-core](crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
+- [terminal-model](crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
+- 应用和服务通过 [auraterm-protocols](crates/protocols/src/lib.rs) 共用连接探测、串口参数、RFC 2217、Telnet 和 [Zmodem 检测](crates/protocols/src/zmodem.rs)。应用启用 `ssh` 时才引入 [SSH 认证](crates/protocols/src/ssh_auth.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
+- [验收记录](plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写旧版配置。

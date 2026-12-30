@@ -75,7 +75,7 @@ def data_drill(app, root):
     old = root / "stable copy"
     old.mkdir()
     for name in ("settings.json", "connections.json"):
-        sample = json.loads((ROOT / "native/tests/fixtures" / name).read_bytes())
+        sample = json.loads((ROOT / "tests/fixtures" / name).read_bytes())
         if name == "settings.json":
             sample.update(futureProperty={"path": "日志/α"}, autoShareToCloud=True,
                           inputHistory=["SYNTHETIC_FORBIDDEN"], masterPasswordHash="SYNTHETIC_FORBIDDEN")

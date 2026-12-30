@@ -94,7 +94,7 @@ Windows 和 WSL 默认功能构建均通过 `--window-smoke`、`--p2-smoke` 和 
 ```sh
 cargo build --locked --release -p auraterm
 cargo build --locked --release -p auraterm-terminal-model --examples
-python scripts/gpui-baseline/benchmark.py native/target/release native/target/perf-run
+python scripts/gpui-baseline/benchmark.py target/release target/perf-run
 ```
 
 仅运行模型可加 `--model-only`。使用 `--summarize` 复核已有七组窗口报告时，会检查平台、二进制摘要、样本量、输出行数和会话关闭记录。仅对缺失项目复测，可用 [p1.py](../../scripts/gpui-baseline/p1.py) 传入可执行文件、原报告目录和缺失模式名。已有文件不会被覆盖。

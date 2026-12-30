@@ -15,7 +15,10 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
-      - 'native/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'icons/**'
+      - 'compat/**'
       - 'scripts/gpui-baseline/**'
       - 'plans/gpui-baseline/fixtures/**'
 
@@ -44,8 +47,6 @@ jobs:
         with:
           toolchain: 1.93.1
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: . -> native/target
       - name: Install Linux window system and Vulkan driver
         if: runner.os == 'Linux'
         run: |
@@ -110,10 +111,10 @@ jobs:
                 sleep .1
               done
               xprop -root _NET_SUPPORTING_WM_CHECK | grep "window id"
-              python scripts/gpui-baseline/benchmark.py native/target/release performance
+              python scripts/gpui-baseline/benchmark.py target/release performance
             '
           else
-            python scripts/gpui-baseline/benchmark.py native/target/release performance
+            python scripts/gpui-baseline/benchmark.py target/release performance
           fi
       - name: Preserve test reports, including failed window checks
         if: ${{ !cancelled() }}

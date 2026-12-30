@@ -9,7 +9,10 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
-      - 'native/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'icons/**'
+      - 'compat/**'
       - 'crates/**'
       - 'scripts/desktop/**'
 
@@ -45,8 +48,6 @@ jobs:
           toolchain: 1.93.1
           components: clippy,rustfmt
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: . -> native/target
       - name: Prepare Linux desktop
         if: runner.os == 'Linux'
         run: |
@@ -75,10 +76,11 @@ jobs:
           cargo fmt --all --check
           cargo test --locked --workspace --all-features
           cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-          cargo build --manifest-path previous/native/Cargo.toml --target-dir native/target --locked --features workflows --release
+          # The frozen release keeps its standalone manifest under native/.
+          cargo build --manifest-path previous/native/Cargo.toml --target-dir target --locked --features workflows --release
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
-          cp "native/target/release/auraterm-native$ext" "previous-build$ext"
+          cp "target/release/auraterm-native$ext" "previous-build$ext"
           cargo build --locked --release
       - name: Test internal packages only
         shell: bash
@@ -86,9 +88,9 @@ jobs:
           set -euo pipefail
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
-          cmd=(python scripts/desktop/release.py drill --old "./previous-build$ext" --current "native/target/release/auraterm$ext" --out rehearsal)
+          cmd=(python scripts/desktop/release.py drill --old "./previous-build$ext" --current "target/release/auraterm$ext" --out rehearsal)
           if [[ "$RUNNER_OS" == Linux ]]; then
-            python scripts/desktop/faults.py native/target/release/auraterm
+            python scripts/desktop/faults.py target/release/auraterm
             unset WAYLAND_DISPLAY ZED_HEADLESS
             export XDG_RUNTIME_DIR="$(mktemp -d)"
             xvfb-run -a -s '-screen 0 1440x900x24' bash -ec '

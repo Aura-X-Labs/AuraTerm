@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-ICONS = ROOT / "native/icons"
+ICONS = ROOT / "icons"
 LICENSE = ROOT / "LICENSE"
 APP = "AuraTerm"
 NAME = "auraterm"
