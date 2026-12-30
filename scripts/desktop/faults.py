@@ -24,7 +24,7 @@ def check(executable, root):
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL if interrupt else signal.SIG_IGN)
 
         destination = root / ("interrupted" if interrupt else "failed")
-        cmd = [executable, "--preview-data", "import", source, destination]
+        cmd = [executable, "--data", "import", source, destination]
         process = subprocess.run(cmd, cwd=root, capture_output=True, timeout=20, preexec_fn=limit)
         if interrupt:
             if process.returncode != -signal.SIGXFSZ or not list(root.glob(".aura-pending-*")):
@@ -34,8 +34,8 @@ def check(executable, root):
         if destination.exists() or snapshot != {p.name: digest(p) for p in source.iterdir()}:
             raise RuntimeError("Partial destination or modified source")
         run(*cmd, cwd=root)
-        run(executable, "--preview-data", "verify", destination / "before")
-        run(executable, "--preview-data", "verify", destination)
+        run(executable, "--data", "verify", destination / "before")
+        run(executable, "--data", "verify", destination)
         print("Recovered after", "SIGXFSZ" if interrupt else "EFBIG")
 
 

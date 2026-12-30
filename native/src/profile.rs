@@ -1,4 +1,5 @@
-//! Isolated preview snapshots. Only the startup migration module discovers legacy profiles.
+//! Workspace snapshots. Keep the nativePreview v1 format for backwards compatibility.
+//! Only the startup migration module discovers legacy profiles.
 use crate::{
     layout::Tree,
     transport::Endpoint,
@@ -43,7 +44,20 @@ pub fn default_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     };
-    dir.map(|d| d.join("auraterm-native-preview").join("workspace.json"))
+    dir.map(|d| workspace_path(&d))
+}
+
+fn workspace_path(base: &Path) -> PathBuf {
+    let current = base.join("auraterm");
+    let previous = base.join("auraterm-native-preview");
+    // Keep the workspace together with its SSH vault, service data and history.
+    // Never move files from under an existing installation.
+    let dir = if matches!(current.try_exists(), Ok(false)) && previous.is_dir() {
+        previous
+    } else {
+        current
+    };
+    dir.join("workspace.json")
 }
 
 fn transient(v: &Value) -> bool {
@@ -290,7 +304,7 @@ impl Profile {
             return Err("Snapshot exceeds 8 MiB".into());
         }
         if path.exists() && read(path)?["nativePreview"] != 1 {
-            return Err("Refusing to overwrite a non-preview file".into());
+            return Err("Refusing to overwrite an unrelated file".into());
         }
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?

@@ -30,7 +30,7 @@ fn empty() -> Value {
 fn load_doc(path: &Path) -> Result<Value, String> {
     let mut doc = read(path)?;
     if doc["nativePreview"] != 1 || !doc["settings"].is_object() || !doc["connections"].is_array() {
-        return Err("Not an AuraTerm preview snapshot".into());
+        return Err("Not an AuraTerm workspace snapshot".into());
     }
     clean(&mut doc);
     Ok(doc)
@@ -359,6 +359,27 @@ impl Profile {
 #[cfg(all(test, feature = "workflows"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_workspace_prefers_current_but_reuses_an_existing_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("auraterm/workspace.json");
+        let old = root.join("auraterm-native-preview/workspace.json");
+        assert_eq!(workspace_path(root), current);
+        fs::create_dir(old.parent().unwrap()).unwrap();
+        let data = json!({"nativePreview":1,"settings":{"fontSize":19},"connections":[]});
+        fs::write(&old, data.to_string()).unwrap();
+        assert_eq!(workspace_path(root), old);
+        assert_eq!(
+            Profile::load(&workspace_path(root)).unwrap().font_size(),
+            19.
+        );
+        fs::create_dir(current.parent().unwrap()).unwrap();
+        fs::write(&current, empty().to_string()).unwrap();
+        assert_eq!(workspace_path(root), current);
+        assert_eq!(read(&old).unwrap(), data);
+    }
 
     fn setup() -> (tempfile::TempDir, PathBuf, Profile, Profile) {
         let dir = tempfile::tempdir().unwrap();

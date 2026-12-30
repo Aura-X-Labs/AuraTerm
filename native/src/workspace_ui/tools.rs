@@ -608,11 +608,7 @@ impl Desktop {
                 .try_lock()
                 .map_err(|_| "A sync is already running")?;
             let staging = flow.staging()?;
-            let path = self
-                .ui
-                .path
-                .as_deref()
-                .ok_or("No preview profile in this mode")?;
+            let path = self.ui.path.as_deref().ok_or("No workspace in this mode")?;
             let (_, current) = staging.review(&self.ui.profile, |s| lang.tr(s))?;
             if self.ui.tools.reviewed_copy.as_ref() != Some(&current) {
                 return Err("Sync copy changed · Review again".into());
@@ -911,7 +907,7 @@ impl Desktop {
                 } else {
                     "auraxlab_account_login"
                 },
-                json!({"email":arg(0)?,"password":password_field(text,2)?,"device_label":if MAC_SANDBOX { "AuraTerm" } else { "AuraTerm Native Preview" },"platform":std::env::consts::OS,"enable_console":false}),
+                json!({"email":arg(0)?,"password":password_field(text,2)?,"device_label":"AuraTerm","platform":std::env::consts::OS,"enable_console":false}),
             ),
             "signup" => (
                 "auraxlab_register",
@@ -1124,10 +1120,10 @@ impl Desktop {
                 }
                 let staging = stage.as_ref().map(|_| flow.staging()).transpose()?;
                 if let (Some(profile), Some(staging)) = (&stage, &staging) {
-                    staging.prepare(profile, workspace.as_deref().ok_or("No preview profile in this mode")?)?;
+                    staging.prepare(profile, workspace.as_deref().ok_or("No workspace in this mode")?)?;
                 }
                 if matches!(cmd, "pull" | "sync" | "sync-delete") {
-                    app.invoke("set_sync_config",json!({"input":{"includeSettings":true,"includeKnownHosts":false,"includeCredentials":false,"autoSync":false,"deviceLabel":if MAC_SANDBOX { "AuraTerm" } else { "Native Preview" }}})).await?;
+                    app.invoke("set_sync_config",json!({"input":{"includeSettings":true,"includeKnownHosts":false,"includeCredentials":false,"autoSync":false,"deviceLabel":"AuraTerm"}})).await?;
                 }
                 if matches!(cmd, "local" | "dynamic" | "remote")
                     && !svc::ssh::native_link::connected(&app, &id).await

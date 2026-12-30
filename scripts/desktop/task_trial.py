@@ -58,7 +58,7 @@ def number(prompt, maximum=None):
 
 
 def measure(path):
-    name = "原流程" if path == "baseline" else "本次预览"
+    name = "原流程" if path == "baseline" else "当前版本"
     input(f"{name}，恢复初始条件后按回车开始。")
     start = time.monotonic()
     input("完成或放弃后立即按回车。")

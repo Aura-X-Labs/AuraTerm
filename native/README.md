@@ -1,12 +1,14 @@
-# AuraTerm 原生验证程序
+# AuraTerm 原生终端
 
-在仓库根目录执行 `cargo run` 启动原生预览版。默认启用 `ui` 和 `workflows`，包括 SSH。使用 `cargo build --release` 构建优化版，`cargo test` 运行工作区测试，`cargo run -- --p3-smoke` 运行自动关闭的窗口测试。
+在仓库根目录执行 `cargo run` 启动 AuraTerm。默认启用 `ui` 和 `workflows`，包括 SSH。使用 `cargo build --release` 构建优化版，`cargo test` 运行工作区测试，`cargo run -- --p3-smoke` 运行自动关闭的窗口测试。
 
 根目录的 `Cargo.toml` 和 `Cargo.lock` 统一管理应用、服务和共享库。构建产物仍在 `native/target`。如需最小界面构建，使用 `cargo run -p auraterm --no-default-features --features ui`。将 `ui` 换成 `ui,ssh` 可额外启用 SSH。
 
+新安装的默认工作区为 `~/.config/auraterm/workspace.json`（可用 `XDG_CONFIG_HOME` 指定配置根目录），Windows 使用 `%LOCALAPPDATA%/auraterm/workspace.json`。如果尚无 `auraterm` 配置目录，且已有 `auraterm-native-preview` 目录，则继续使用后者，保留书签、最近连接、服务数据和凭据库。
+
 启用 `workflows` 的原生版首次无参数启动时，如果没有原生工作区，会从同一发行渠道的旧目录读取 `settings.json`、`connections.json` 和本机 `ssh_known_hosts.json`，将设置、布局、书签和匹配的主机指纹复制到独立工作区。旧文件保持原样，已有工作区不会被覆盖。迁移的工作区文件排除凭据、自动登录规则、连接后命令、输入历史和临时共享会话，默认关闭云同步。SSH 密码可以在「设置 → 安全」批量迁移，也可在解锁旧凭据时按书签迁移。迁移后的会话需手动重连。源文件损坏时会提示错误，修复后可在保存新工作区前重启重试。
 
-用 `--profile FILE` 指定隔离工作区可以跳过自动迁移。`--import` 和 `--preview-data` 仍可用于手动导入副本。在「设置 → 终端 → 语言」选择简体中文、英文或跟随系统，点击「保存」应用。
+用 `--profile FILE` 指定隔离工作区可以跳过自动迁移。`--import` 和 `--data` 仍可用于手动导入副本。在「设置 → 终端 → 语言」选择简体中文、英文或跟随系统，点击「保存」应用。
 
 点击标签旁的「+」或按 Ctrl+Shift+N（macOS 也可按 ⌘N）打开「新建会话」。输入框自动获得焦点，可直接搜索书签名称、分组、协议或主机。用 ↑、↓ 或 Tab 选择，按 Enter 打开，按 Esc 或点击面板外取消。按 Ctrl+Shift+T 或 macOS 的 ⌘T 可直接新建本地终端。商店沙箱版隐藏本地终端选项。
 
@@ -70,15 +72,15 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 普通本地会话默认使用系统 Shell 和当前用户的环境，Shell 本身仍会运行用户的启动脚本。请在测试环境中运行，不要把此程序打入商店包。
 
-### macOS 本地预览包
+### macOS 本地应用包
 
-在 Apple Silicon 上执行 `make preview-macos`。程序在临时目录中组装并完成本地签名和校验，再整体移动到 `native/target/preview/版本号-随机标识/`。命令最后会输出新的应用路径。旧窗口可保持运行。不要原地复制、重签或覆盖运行中的应用，macOS 加载后续代码页时可能因签名不一致而终止进程。此命令不会上传应用。
+在 Apple Silicon 上安装 Python 3.11 或更高版本，执行 `make`、`make build` 或 `make build-macos`。生成的 `native/target/release/AuraTerm.app` 可以直接双击运行。构建脚本先在临时目录完成本地签名和校验，再将上一份应用整体移至同级隐藏目录 `.previous-*/`，以免修改运行中的可执行文件。此命令不会公证或上传应用。
 
-## P4 独立预览
+## 发行与升级
 
-当前原生预览版本为 **0.5.2**。主要变化和兼容性限制见[更新日志](../Changelog.md#052)。
+当前版本为 **0.5.2**。主要变化和兼容性限制见[更新日志](../Changelog.md#052)。
 
-在仓库根目录运行 `cargo build --locked --release`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--preview-data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](../plans/gpui-baseline/p4/README.md)。
+在仓库根目录运行 `cargo build --locked --release`。在 macOS 直接下载构建中不要使用 `--all-features`，其中包含仅供沙箱验证的 `mac-app-store` 特性。用 `--version` 核对版本，用 `--data plan LEGACY_COPY` 在导入前检查脱敏副本。详见[签名、升级、数据迁移和回退手册](../plans/gpui-baseline/p4/README.md)。
 
 ## P3 原生工作流
 
@@ -106,11 +108,11 @@ GPUI 提供自动、批量文本和逐格绘制模式，旧版的 WebGL 和 DOM 
 
 ## P2 工作区与连接
 
-[操作、复测和已知限制](../plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run` 启动完整预览。点击「+」新建会话，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
+[操作、复测和已知限制](../plans/gpui-baseline/p2/README.md) 记录了各协议的输入格式、快捷键和旧版样本。用 `cargo run` 启动 AuraTerm。点击「+」新建会话，拖动标签或窗格标题分屏。点击 Save 或 Ctrl+Shift+S 将设置、书签和布局写入独立快照。未保存的修改在关闭时丢弃。
 
 ## 任务对比
 
-在另一个终端运行 `python3 scripts/native-preview/task_trial.py layout /tmp/aura-layout-trial.json --pairs 2`，由观察员在每轮开始和结束时按回车。选择新文件名，已有文件不会被覆盖。任务可选 `layout`、`device`、`ops`、`share` 和 `bookmarks`。脚本交替安排原流程和预览版，只记录时间、步骤数、错发次数和预设结果类别，不读取终端内容。完成速度只统计双方都完成的配对，放弃和错发单独统计。
+在另一个终端运行 `python3 scripts/desktop/task_trial.py layout /tmp/aura-layout-trial.json --pairs 2`，由观察员在每轮开始和结束时按回车。选择新文件名，已有文件不会被覆盖。任务可选 `layout`、`device`、`ops`、`share` 和 `bookmarks`。脚本交替安排原流程和当前版本，只记录时间、步骤数、错发次数和预设结果类别，不读取终端内容。完成速度只统计双方都完成的配对，放弃和错发单独统计。
 
 ## 启动和验证
 
@@ -190,4 +192,4 @@ cargo run -- --ssh HOST PORT USER SHA256:FINGERPRINT TEST_KEY_PATH
 - [session-core](../crates/session-core/src/lib.rs) 持有 PTY、启动票据与事件中心。每个会话先订阅再启动。读取端队列上限为 64 个块，原生消费者独立使用 32 个事件的有界队列。关闭接收端可以解除阻塞。仅合并重绘通知。
 - [terminal-model](../crates/terminal-model/README.md) 按会话解析原始字节并提取一次性回复。隐藏标签继续解析，绘制时只复制可见网格。当前未覆盖全部字形样式、链接和输入法交互。
 - 应用和服务通过 [auraterm-protocols](protocols/src/lib.rs) 共用连接探测、串口参数、RFC 2217、Telnet 和 [Zmodem 检测](protocols/src/zmodem.rs)。应用启用 `ssh` 时才引入 [SSH 认证](protocols/src/ssh_auth.rs)。P3 须在 Files 主动启用 Zmodem。未启用时识别到传输头会报告并关闭该会话，防止二进制进入网格。
-- [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写稳定版配置，开发命令的调整不影响稳定版安装和更新。
+- [验收记录](../plans/gpui-baseline/native.md) 列出未完成的门槛。原生程序不回写旧版配置。

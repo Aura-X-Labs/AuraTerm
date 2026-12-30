@@ -1,7 +1,7 @@
 //! First launch of the default workspace. Read the matching distribution only.
 //! Explicit profiles and CLI imports must remain independent of live data.
 use super::*;
-use crate::transport::{MAC_SANDBOX, route::valid_pin};
+use crate::transport::route::valid_pin;
 use std::{env, path::PathBuf};
 
 pub(crate) fn legacy_dir() -> Option<PathBuf> {
@@ -15,11 +15,7 @@ pub(crate) fn legacy_dir() -> Option<PathBuf> {
             .filter(|p| p.is_absolute())
             .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?
     };
-    Some(base.join(if MAC_SANDBOX {
-        "com.auraxlabs.auraterm"
-    } else {
-        "com.auraxlab.auraterm"
-    }))
+    Some(base.join(crate::APP_ID))
 }
 
 /// Only an explicit import in the command editor reads legacy snippets.

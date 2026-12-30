@@ -1,4 +1,5 @@
 import json
+import plistlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,18 +16,19 @@ from release import CHANNEL, ROOT, VERSION, digest, keypair, public, run, target
 
 
 class PolicyTests(unittest.TestCase):
-    def test_portable_preview_checks_the_binary_and_preserves_the_zip_layout(self):
+    def test_portable_checks_the_binary_and_preserves_the_zip_layout(self):
         with tempfile.TemporaryDirectory() as td, patch.object(portable, "output") as version_output:
             binary = Path(td) / "auraterm.exe"
-            binary.write_bytes(b"preview fixture")
+            binary.write_bytes(b"binary fixture")
             out = Path(td) / "portable"
-            version_output.return_value = "AuraTerm Native Preview 0.1.0 windows x86_64"
-            with self.assertRaises(ValueError):
-                portable.package(binary, out)
-            self.assertFalse(out.exists())
-            version_output.return_value = f"AuraTerm Native Preview {VERSION} windows x86_64"
+            for invalid in ("AuraTerm 0.1.0", f"AuraTerm Native Preview {VERSION}"):
+                version_output.return_value = f"{invalid} windows x86_64"
+                with self.assertRaises(ValueError):
+                    portable.package(binary, out)
+                self.assertFalse(out.exists())
+            version_output.return_value = f"AuraTerm {VERSION} windows x86_64"
             portable.package(binary, out)
-            archive = out / f"AuraTerm-NativePreview-{VERSION}-windows-x64-portable.zip"
+            archive = out / f"AuraTerm-{VERSION}-windows-x64-portable.zip"
             self.assertEqual((out / "SHA256SUMS.txt").read_bytes(),
                              f"{digest(archive)}  {archive.name}\n".encode("ascii"))
             with ZipFile(archive) as z:
@@ -35,7 +37,7 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(z.read("LICENSE"), packages.LICENSE.read_bytes())
                 self.assertIn(f"/tree/v{VERSION}", z.read("README.txt").decode("utf-8-sig"))
 
-    def test_local_preview_never_rewrites_an_existing_bundle(self):
+    def test_local_build_never_rewrites_an_existing_bundle(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"
             binary = Path(td) / "test-binary"
@@ -50,16 +52,25 @@ class PolicyTests(unittest.TestCase):
                 original = exe.stat()
                 binary.write_bytes(b"next")
                 second = packages.local_macos(binary, VERSION, out)
-                self.assertNotEqual(first.parent, second.parent)
-                self.assertEqual((second / "Contents/MacOS/auraterm").read_bytes(), b"next")
+                self.assertEqual(first, out / "AuraTerm.app")
+                self.assertEqual(first, second)
+                info = plistlib.loads((second / "Contents/Info.plist").read_bytes())
+                self.assertEqual(info["CFBundleDisplayName"], "AuraTerm")
+                self.assertEqual(info["CFBundleIdentifier"], "com.auraxlab.auraterm")
+                self.assertEqual(info["CFBundleShortVersionString"], VERSION)
+                [previous] = out.glob(".previous-*")
+                old = previous / first.name / "Contents/MacOS/auraterm"
+                self.assertEqual(old.read_bytes(), b"running")
+                self.assertEqual(original.st_ino, old.stat().st_ino)
+                self.assertEqual(exe.read_bytes(), b"next")
+                binary.write_bytes(b"broken")
                 run_mock.side_effect = RuntimeError("signing failed")
                 with self.assertRaises(RuntimeError):
                     packages.local_macos(binary, VERSION, out)
-                self.assertEqual(set(out.iterdir()), {first.parent, second.parent})
-                self.assertEqual(exe.read_bytes(), b"running")
-                self.assertEqual(original.st_ino, exe.stat().st_ino)
+                self.assertEqual(set(out.iterdir()), {second, previous})
+                self.assertEqual(exe.read_bytes(), b"next")
 
-    def test_services_report_the_preview_version(self):
+    def test_services_report_the_application_version(self):
         # Cloud enrollment and assistance send the service crate's package version.
         with (ROOT / "native/services/Cargo.toml").open("rb") as manifest:
             self.assertEqual(tomllib.load(manifest)["package"]["version"], VERSION)
@@ -86,6 +97,7 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(blockers("linux-x64", {**record,"p1":False}, drill))
 
     def test_signed_manifest_and_tampering(self):
+        self.assertEqual(CHANNEL, "stable")
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             out = root / "out"
@@ -94,7 +106,7 @@ class PolicyTests(unittest.TestCase):
             trusted = root / "public.pem"
             public(key, trusted)
             suffix = {"linux-x64": ".deb","windows-x64": ".exe","macos-arm64": ".dmg"}[target()]
-            base = f"AuraTerm-NativePreview-{VERSION}-{target()}-internal"
+            base = f"AuraTerm-{VERSION}-{target()}-internal"
             names = [base + suffix]
             if suffix == ".exe":
                 names.append(base + ".msix")
@@ -117,7 +129,7 @@ class PolicyTests(unittest.TestCase):
             manifest.write_text("{}")
             with self.assertRaises(subprocess.CalledProcessError):
                 verify(out,trusted,internal=True)
-            for invalid in [dict(channel="stable"),dict(platform="other"),dict(files={"../evil":"0"})]:
+            for invalid in [dict(channel="auraterm-native-preview"),dict(platform="other"),dict(files={"../evil":"0"})]:
                 sign(**invalid)
                 with self.assertRaises(ValueError):
                     verify(out,trusted,internal=True)

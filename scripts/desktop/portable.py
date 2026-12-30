@@ -1,4 +1,4 @@
-"""Prepare the unsigned Windows preview ZIP. Publishing is a separate step."""
+"""Prepare the unsigned Windows ZIP. Publishing is a separate step."""
 from pathlib import Path
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -8,11 +8,11 @@ from release import VERSION
 
 
 def package(binary: Path, out: Path):
-    expected = f"AuraTerm Native Preview {VERSION} windows x86_64"
+    expected = f"AuraTerm {VERSION} windows x86_64"
     if output(binary, "--version") != expected:
         raise ValueError(f"Expected {expected}")
     out.mkdir(parents=True, exist_ok=False)
-    archive = out / f"AuraTerm-NativePreview-{VERSION}-windows-x64-portable.zip"
+    archive = out / f"AuraTerm-{VERSION}-windows-x64-portable.zip"
     readme = Path(__file__).with_name("portable.txt").read_text(encoding="utf-8")
     readme = readme.replace("@VERSION@", VERSION).replace("\n", "\r\n")
     # Preserve the portable executable name used by existing shortcuts.

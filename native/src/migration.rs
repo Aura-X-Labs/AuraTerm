@@ -15,7 +15,7 @@ const CONNECTIONS: &str = "connections.json";
 const WORKSPACE: &str = "workspace.json";
 const INVENTORY: &str = "recovery.json";
 const LIMIT: usize = 8 * 1024 * 1024;
-const HELP: &str = "--preview-data plan LEGACY_DIR | import LEGACY_DIR NEW_DIR | export WORKSPACE_JSON NEW_DIR | backup WORKSPACE_JSON NEW_DIR | restore BACKUP_DIR NEW_DIR | verify BACKUP_DIR";
+const HELP: &str = "--data plan LEGACY_DIR | import LEGACY_DIR NEW_DIR | export WORKSPACE_JSON NEW_DIR | backup WORKSPACE_JSON NEW_DIR | restore BACKUP_DIR NEW_DIR | verify BACKUP_DIR";
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -120,11 +120,11 @@ fn legacy(dir: &Path) -> Result<Profile> {
     services::bookmarks(&flow.app)?;
     Ok(p)
 }
-fn preview(file: &Path) -> Result<Profile> {
+fn workspace_profile(file: &Path) -> Result<Profile> {
     regular(file)?;
     let v = read(file)?;
     if v["nativePreview"] != 1 {
-        return Err("Unknown preview version".into());
+        return Err("Unknown workspace version".into());
     }
     checked(v["settings"].clone(), v["connections"].clone())
 }
@@ -174,7 +174,7 @@ fn verified(dir: &Path) -> Result<(Profile, bool)> {
     }
     Ok((
         if native {
-            preview(&dir.join(WORKSPACE))?
+            workspace_profile(&dir.join(WORKSPACE))?
         } else {
             legacy(dir)?
         },
@@ -218,7 +218,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (p, native) = match action.as_str() {
         "plan" | "import" => (legacy(path)?, true),
         "verify" | "restore" => verified(path)?,
-        "export" | "backup" => (preview(path)?, action == "backup"),
+        "export" | "backup" => (workspace_profile(path)?, action == "backup"),
         _ => return Err(HELP.into()),
     };
     if matches!(action.as_str(), "plan" | "verify") {

@@ -1,3 +1,3 @@
 [build]
-# Keep the output paths shared by the preview and packaging scripts.
+# Keep the output paths shared by Cargo and the desktop packaging scripts.
 target-dir = "native/target"

@@ -1,18 +1,18 @@
 # P2 工作区与连接验证
 
-2026-12-26，在 `92361f6` 上开发的独立 GPUI 原型。Windows 和 Ubuntu 已通过样本恢复和下列本地协议测试。串口使用 Linux 伪终端，网络协议使用本机回环。**不扩大迁移范围**。[P1 的第 4 节门槛](../p1/README.md)仍未通过，保留 Tauri 默认入口，没有切换发行渠道。
+2026-12-26，在 `92361f6` 上开发的独立 GPUI 原型。Windows 和 Ubuntu 已通过样本恢复和下列本地协议测试。串口使用 Linux 伪终端，网络协议使用本机回环。**不扩大迁移范围**。[P1 的第 4 节门槛](../p1/README.md)仍未通过，当时保留 Tauri 默认入口，没有切换发行渠道。
 
 ## 运行
 
-从仓库根目录执行。日常预览使用系统 Shell 和用户环境。仅导入可信、脱敏的副本，避免从不受信任的位置启动 Shell。
+从仓库根目录执行。默认启动使用系统 Shell 和用户环境。仅导入可信、脱敏的副本，避免从不受信任的位置启动 Shell。
 
 ```sh
 cargo run --manifest-path native/Cargo.toml --locked --features ssh
 cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --import native/tests/fixtures/settings.json native/tests/fixtures/connections.json
-cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile preview-test.json
+cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile test.json
 ```
 
-第一条使用默认预览快照。第二条从[旧版设置](../../../native/tests/fixtures/settings.json)和[连接样本](../../../native/tests/fixtures/connections.json)创建内存副本。第三条使用指定的独立快照。输入文件不存在、版本不识别或解析失败时会报告错误。全新的 `--profile` 路径从空白配置开始。
+第一条使用默认工作区。第二条从[旧版设置](../../../native/tests/fixtures/settings.json)和[连接样本](../../../native/tests/fixtures/connections.json)创建内存副本。第三条使用指定的独立快照。输入文件不存在、版本不识别或解析失败时会报告错误。全新的 `--profile` 路径从空白配置开始。
 
 | 操作 | 用法 |
 |---|---|
@@ -44,7 +44,7 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 
 - [布局树](../../../native/src/layout.rs)只维护几何与索引，[工作区](../../../native/src/workspace.rs)持有会话实体。隐藏标签继续解析输出。调整比例限制在 15% 至 85%。
 - [预览快照](../../../native/src/profile.rs)读取 v1 的 tabs、paneLayout、focusedPaneId 和 activeTabId。去重、折叠失效引用、排除临时协助和中继会话。额外的 nativeGroups 记录每组分屏。恢复时本地 Shell 重新启动，外部会话离线等待手动重连。不会恢复进程或历史输出。
-- 默认文件是 Windows 的 `%LOCALAPPDATA%/auraterm-native-preview/workspace.json` 或 Linux 的 `$XDG_CONFIG_HOME/auraterm-native-preview/workspace.json`，未设置 XDG 时使用 `~/.config`。最多 100 个会话、8 MiB。写入同目录临时文件，刷盘后替换，拒绝覆盖没有预览标记的文件。Unix 新文件权限 0600。
+- 默认文件是 Windows 的 `%LOCALAPPDATA%/auraterm/workspace.json` 或 Linux 的 `$XDG_CONFIG_HOME/auraterm/workspace.json`，未设置 XDG 时使用 `~/.config`。最多 100 个会话、8 MiB。写入同目录临时文件，刷盘后替换，拒绝覆盖没有工作区标记的文件。Unix 新文件权限 0600。
 - 保留非敏感设置、书签和会话扩展数据，过滤密码、私钥、口令、自动登录规则和连接后命令等字段。快照仍包含主机、用户名、路径、标题和未知扩展字段，需按私人配置保管。没有云同步、旧版回写或配置降级导出。
 - [协议适配](../../../native/src/transport.rs)通过[串口链路](../../../native/src/serial_link.rs)处理串口读写。当前应用和服务通过[协议库](../../../native/protocols/src/lib.rs)共用串口参数、RFC 2217 和 [Telnet 编解码](../../../native/protocols/src/telnet_codec.rs)。网络和串口 I/O 在工作线程执行。输入采用 128 条有界命令队列，连接事件队列容量 32，队满时反馈错误。SSH 沿用固定指纹认证路径。
 

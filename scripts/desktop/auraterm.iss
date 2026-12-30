@@ -1,10 +1,10 @@
 [Setup]
-AppId=com.auraterm.native.preview
-AppName=AuraTerm Native Preview
+AppId=com.auraxlab.auraterm
+AppName=AuraTerm
 AppPublisher=Aura X Labs
 AppVersion={#Version}
 VersionInfoVersion={#Version}.0
-DefaultDirName={localappdata}\Programs\AuraTerm Native Preview
+DefaultDirName={localappdata}\Programs\AuraTerm
 UsePreviousAppDir=no
 UsePreviousTasks=no
 UsePreviousGroup=no
@@ -23,7 +23,7 @@ UninstallDisplayIcon={app}\auraterm.exe
 CreateUninstallRegKey=not Drill
 ChangesAssociations=no
 #ifdef SignRelease
-SignTool=preview
+SignTool=auraterm
 SignedUninstaller=yes
 #endif
 
@@ -33,12 +33,12 @@ Source: "{#LicensePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Marker}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\AuraTerm Native Preview"; Filename: "{app}\auraterm.exe"; Check: not Drill
+Name: "{userprograms}\AuraTerm"; Filename: "{app}\auraterm.exe"; Check: not Drill
 
 [Code]
 function Drill: Boolean;
 begin
-  Result := ExpandConstant('{param:PREVIEWDRILL|0}') = '1';
+  Result := ExpandConstant('{param:AURATERMDRILL|0}') = '1';
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -48,16 +48,16 @@ var
   Previous, Next: Int64;
 begin
   Result := '';
-  Marker := ExpandConstant('{app}\preview.version');
+  Marker := ExpandConstant('{app}\auraterm.version');
   if (FileExists(ExpandConstant('{app}\auraterm.exe')) or FileExists(ExpandConstant('{app}\auraterm-native.exe'))) and not FileExists(Marker) then
-    Result := 'Choose an empty directory or an existing native preview.'
+    Result := 'Choose an empty directory or an existing AuraTerm installation.'
   else if FileExists(Marker) then begin
     if not LoadStringFromFile(Marker, Current) or
        not StrToVersion(Trim(String(Current)), Previous) or
        not StrToVersion('{#Version}', Next) then
-      Result := 'Invalid preview version marker.'
+      Result := 'Invalid AuraTerm version marker.'
     else if (ComparePackedVersion(Previous, Next) > 0) and
-            (ExpandConstant('{param:PREVIEWROLLBACK|0}') <> '1') then
+            (ExpandConstant('{param:AURATERMROLLBACK|0}') <> '1') then
       Result := 'Downgrade blocked. Verify the older package and back up data before rollback.';
   end;
 end;

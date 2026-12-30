@@ -176,11 +176,11 @@ impl Dialog {
         ui: &Ui,
         cx: &mut Context<Desktop>,
     ) -> Result<(), String> {
-        let flow = current().ok_or("No preview profile in this mode")?;
+        let flow = current().ok_or("No workspace in this mode")?;
         let app = flow.app.clone();
         let native = ui.native_master.clone();
         let vault = Vault::new(
-            ui.path.as_ref().ok_or("No preview profile in this mode")?,
+            ui.path.as_ref().ok_or("No workspace in this mode")?,
             native.clone(),
         );
         let take = |d: &Self, k: &str, cx: &mut App| -> Zeroizing<String> {

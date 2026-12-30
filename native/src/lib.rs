@@ -1,5 +1,11 @@
 pub use auraterm_protocols::{connection_test, rfc2217, serial_params, telnet_codec as util};
 
+pub const APP_ID: &str = if transport::MAC_SANDBOX {
+    "com.auraxlabs.auraterm"
+} else {
+    "com.auraxlab.auraterm"
+};
+
 pub mod layout;
 #[cfg(feature = "workflows")]
 pub mod migration;

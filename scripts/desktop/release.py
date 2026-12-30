@@ -1,4 +1,4 @@
-"""Build and verify offline updates for one native preview platform."""
+"""Build and verify offline updates for one desktop platform."""
 import argparse
 import json
 import os
@@ -11,12 +11,12 @@ import tomllib
 from packages import ROOT, build, digest, local_macos, output, run, target
 
 VERSION = tomllib.loads((ROOT / "native/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-CHANNEL = "auraterm-native-preview"
+CHANNEL = "stable"
 
 
 def version(value):
     if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}", value, re.ASCII):
-        raise ValueError("Invalid preview version")
+        raise ValueError("Invalid release version")
     numbers = tuple(map(int, value.split(".")))
     if max(numbers) > 65535:
         raise ValueError("Version component out of range")
@@ -36,7 +36,7 @@ def public(key, destination):
 def sign_release(binary, number, directory, key, test):
     version(number)
     if number == VERSION:
-        expected = "AuraTerm Native Preview " + number + " "
+        expected = "AuraTerm " + number + " "
         if not output(binary, "--version").startswith(expected):
             raise ValueError("Executable version does not match Cargo")
     elif not test:
@@ -68,7 +68,7 @@ def verify(directory, trust, *, internal=False, installed=None, rollback=False):
         if not (candidate < current if rollback else candidate > current):
             raise ValueError("Unexpected upgrade or rollback direction")
     suffix = {"windows-x64": ".exe", "linux-x64": ".deb", "macos-arm64": ".dmg"}[target()]
-    base = f"AuraTerm-NativePreview-{data['version']}-{target()}" + ("-internal" if internal else "")
+    base = f"AuraTerm-{data['version']}-{target()}" + ("-internal" if internal else "")
     expected = {base + suffix}
     if suffix == ".exe":
         expected.add(base + ".msix")
@@ -84,10 +84,10 @@ def verify(directory, trust, *, internal=False, installed=None, rollback=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="action", required=True)
-    local = cmds.add_parser("local-macos", help="Ad-hoc sign a new local preview without replacing any existing app.")
+    local = cmds.add_parser("local-macos", help="Build and ad-hoc sign AuraTerm.app locally.")
     local.add_argument("binary", type=Path)
     local.add_argument("out", type=Path)
-    package = cmds.add_parser("package", help="Sign for private preview. No publishing.")
+    package = cmds.add_parser("package", help="Sign for distribution. No publishing.")
     package.add_argument("binary", type=Path)
     package.add_argument("out", type=Path)
     check = cmds.add_parser("verify")
@@ -111,15 +111,15 @@ def main():
         version(VERSION)
         print(local_macos(args.binary.resolve(), VERSION, args.out.resolve()))
     elif args.action == "package":
-        key = Path(os.environ["PREVIEW_SIGNING_KEY"]).resolve(strict=True)
-        trusted = Path(os.environ["PREVIEW_TRUSTED_PUBLIC_KEY"]).resolve(strict=True)
+        key = Path(os.environ["AURATERM_SIGNING_KEY"]).resolve(strict=True)
+        trusted = Path(os.environ["AURATERM_TRUSTED_PUBLIC_KEY"]).resolve(strict=True)
         if key.is_relative_to(ROOT):
             raise ValueError("Keep production signing keys outside this checkout")
         sign_release(args.binary.resolve(), VERSION, args.out.resolve(), key, False)
         verify(args.out, trusted)
     else:
         if version(args.previous_version) >= version(VERSION):
-            parser.error("The previous preview must be older than the current one")
+            parser.error("The previous release must be older than the current one")
         from rehearsal import rehearse
         with tempfile.TemporaryDirectory(prefix="aura-local-sign-") as tmp:
             key = keypair(Path(tmp))

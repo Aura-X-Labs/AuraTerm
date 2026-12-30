@@ -13,9 +13,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ICONS = ROOT / "native/icons"
 LICENSE = ROOT / "LICENSE"
-APP = "AuraTerm Native Preview"
-NAME = "auraterm-native-preview"
-IDENTITY = "com.auraterm.native.preview"
+APP = "AuraTerm"
+NAME = "auraterm"
+IDENTITY = "com.auraxlab.auraterm"
 TEST_SUBJECT = "CN=AuraTerm Local Test Only"
 
 
@@ -55,7 +55,7 @@ def windows(binary, version, out, base, work, test_key):
     source.mkdir()
     app = source / "auraterm.exe"
     shutil.copyfile(binary, app)
-    marker = source / "preview.version"
+    marker = source / "auraterm.version"
     marker.write_text(version, encoding="ascii")
     shutil.copyfile(LICENSE, source / "LICENSE")
     if test_key:
@@ -71,12 +71,12 @@ def windows(binary, version, out, base, work, test_key):
             "-out", pfx, "-passout", "pass:")
         signing = [sdk_sign, "sign", "/fd", "SHA256", "/f", pfx]
     else:
-        thumb = os.environ["PREVIEW_CERT_SHA1"]
+        thumb = os.environ["AURATERM_CERT_SHA1"]
         if not re.fullmatch("[0-9A-Fa-f]{40}", thumb):
             raise ValueError("Expected certificate thumbprint in CurrentUser/My")
         subject = output("powershell.exe", "-NoProfile", "-Command",
                          "(Get-Item Cert:\\CurrentUser\\My\\" + thumb + ").Subject")
-        timestamp = os.environ["PREVIEW_TIMESTAMP_URL"]
+        timestamp = os.environ["AURATERM_TIMESTAMP_URL"]
         if not re.fullmatch(r"https://[\w./:-]+", timestamp) or not subject:
             raise ValueError("Provide a certificate and HTTPS timestamp service")
         signing = [sdk_sign, "sign", "/fd", "SHA256", "/sha1", thumb,
@@ -87,8 +87,8 @@ def windows(binary, version, out, base, work, test_key):
                 "/DBase=" + base, "/DIcon=" + str(ICONS / "icon.ico"),
                 "/DBinary=" + str(app), "/DMarker=" + str(marker), "/DLicensePath=" + str(LICENSE)]
     if not test_key:
-        compiler += ["/DSignRelease", "/Spreview=" + subprocess.list2cmdline(list(map(str, signing))) + " $f"]
-    run(*compiler, HERE / "preview.iss")
+        compiler += ["/DSignRelease", "/Sauraterm=" + subprocess.list2cmdline(list(map(str, signing))) + " $f"]
+    run(*compiler, HERE / "auraterm.iss")
     if test_key:
         run(*signing, setup)
     msix = out / (base + ".msix")
@@ -106,8 +106,8 @@ def windows(binary, version, out, base, work, test_key):
             finger = output("openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha1")
             expected = finger.split("=")[-1].replace(":", "").upper()
             result = run("powershell.exe", "-NoProfile", "-Command",
-                         "(Get-AuthenticodeSignature -LiteralPath $env:PREVIEW_FILE).SignerCertificate.Thumbprint",
-                         env={**os.environ, "PREVIEW_FILE": str(path)}, text=True, stdout=subprocess.PIPE)
+                         "(Get-AuthenticodeSignature -LiteralPath $env:AURATERM_FILE).SignerCertificate.Thumbprint",
+                         env={**os.environ, "AURATERM_FILE": str(path)}, text=True, stdout=subprocess.PIPE)
             if result.stdout.strip().upper() != expected:
                 raise ValueError("Unexpected local signer for " + path.name)
         else:
@@ -130,7 +130,7 @@ Section: utils
 Priority: optional
 Maintainer: Aura X Labs <noreply@auraxlab.com>
 Depends: libc6 (>= 2.39), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libfontconfig1, libvulkan1, libssl3t64, libasound2t64, libzstd1
-Description: AuraTerm native terminal preview (independent desktop channel)
+Description: AuraTerm terminal emulator
 """)
     desktop = tree / "usr/share/applications" / (IDENTITY + ".desktop")
     desktop.parent.mkdir(parents=True)
@@ -173,7 +173,7 @@ def macos_app(binary, version, folder, test):
                            CFBundleExecutable=app.name, CFBundlePackageType="APPL",
                            NSHighResolutionCapable=True, CFBundleIconFile="icon.icns",
                            CFBundleLocalizations=["en", "zh_CN"], LSMinimumSystemVersion="13.0"), f)
-    identity = "-" if test else os.environ["PREVIEW_DEVELOPER_ID"]
+    identity = "-" if test else os.environ["AURATERM_DEVELOPER_ID"]
     if not test and not identity.startswith("Developer ID Application:"):
         raise ValueError("A Developer ID Application identity is required")
     flags = ["--force", "--sign", identity, "--options", "runtime"]
@@ -191,11 +191,21 @@ def local_macos(binary, version, out):
         bundle, _ = macos_app(binary, version, Path(tmp), True)
         exe = bundle / "Contents/MacOS/auraterm"
         if not output(exe, "--version").startswith(f"{APP} {version} "):
-            raise ValueError("Expected the matching native preview build")
-        # Rename the whole verified bundle on the same volume. Even two builds
-        # of the same version may be open concurrently.
-        destination = Path(tempfile.mkdtemp(dir=out, prefix=f"{version}-")) / bundle.name
-        return bundle.rename(destination)
+            raise ValueError("Expected the matching AuraTerm build")
+        # Preserve the previous signed bundle as a unit, even when it is running.
+        destination = out / bundle.name
+        if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+            raise ValueError(f"Unexpected bundle path: {destination}")
+        previous = None
+        if destination.exists():
+            previous = Path(tempfile.mkdtemp(dir=out, prefix=".previous-")) / bundle.name
+            destination.rename(previous)
+        try:
+            return bundle.rename(destination)
+        except OSError:
+            if previous is not None:
+                previous.rename(destination)
+            raise
 
 
 def macos(binary, version, out, base, work, test):
@@ -208,7 +218,7 @@ def macos(binary, version, out, base, work, test):
     run("codesign", *flags, dmg)
     if not test:
         run("xcrun", "notarytool", "submit", dmg, "--keychain-profile",
-            os.environ["PREVIEW_NOTARY_PROFILE"], "--wait", timeout=1800)
+            os.environ["AURATERM_NOTARY_PROFILE"], "--wait", timeout=1800)
         run("xcrun", "stapler", "staple", dmg)
         run("xcrun", "stapler", "validate", dmg)
         run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", dmg)
@@ -218,7 +228,7 @@ def macos(binary, version, out, base, work, test):
 
 def build(binary, version, out, test_key):
     suffix = "-internal" if test_key else ""
-    base = f"AuraTerm-NativePreview-{version}-{target()}{suffix}"
+    base = f"AuraTerm-{version}-{target()}{suffix}"
     out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="aura-package-") as tmp:
         work = Path(tmp)

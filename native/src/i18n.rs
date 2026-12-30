@@ -964,8 +964,8 @@ impl Language {
                 "请输入主机、端口和用户名，可附加 SHA256 指纹"
             }
             "Build with --features ssh" => "请使用启用了 SSH 的版本",
-            "Reconnect from the normal preview window" => "请从主窗口重新连接",
-            "No preview profile in this mode" => "当前模式没有可保存的工作区",
+            "Reconnect from the main window" => "请从主窗口重新连接",
+            "No workspace in this mode" => "当前模式没有可保存的工作区",
             "Account deletion cancelled: recheck sign-in and confirmation" => {
                 "账号删除已取消，请检查登录状态和确认信息"
             }

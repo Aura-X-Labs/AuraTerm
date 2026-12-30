@@ -96,7 +96,7 @@ impl Workflows {
 }
 
 impl Staging<'_> {
-    /// Stage exactly the settings exposed by this preview. Check the barrier
+    /// Stage exactly the settings exposed by AuraTerm. Check the barrier
     /// before either write, also for share and import which reuse this store.
     pub fn prepare(&self, source: &Profile, path: &Path) -> Result<(), String> {
         self.check_ready()?;
