@@ -17,7 +17,7 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 | 操作 | 用法 |
 |---|---|
 | 标签 | Ctrl+Shift+T 或 macOS 的 ⌘T 新建本地终端，Ctrl+Tab 前进，Ctrl+Shift+Tab 后退。Rename 修改当前窗格标题。Ctrl+Shift+W 关闭当前窗格，关闭最后一个时退出 |
-| 分屏 | Ctrl+Shift+E 向右，Ctrl+Shift+O 向下，Ctrl+Shift+D 将至多四个窗格排成四格。每个标签最多 16 屏 |
+| 分屏 | Ctrl+Shift+E 向右或 Ctrl+Shift+O 向下，再选择已有窗格、新建会话或书签。右键后台标签可选其中的窗格并插入当前窗格的任意一侧或与其交换。Ctrl+Shift+D 将至多四个窗格排成四格。每个标签最多 16 屏 |
 | 拖动 | 拖动窗格标题，或从标签栏拖入该标签的焦点窗格。边缘插入，中心交换，拖动分隔线调比例。移动现有会话时保留 PTY、历史和输入状态 |
 | 搜索 | Ctrl+Shift+F，输入关键字后回车。F3、Shift+F3 或「视图」中的上一处和下一处匹配循环定位。按物理行忽略大小写匹配，支持历史、中文和组合字符，不跨行或匹配正则 |
 | 广播 | 点窗格标题左侧圆圈选择当前标签内至少两屏，须包含焦点屏。Ctrl+Shift+B 开关，橙色边框标出目标。切换焦点、打开表单或改布局时关闭。逐目标处理光标模式和括号粘贴，鼠标报告与终端自动回复只发回源会话 |

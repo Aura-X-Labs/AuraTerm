@@ -1,4 +1,6 @@
 mod bookmarks;
+mod drop_zone;
+use drop_zone::DropZone;
 mod input_bar;
 mod menu;
 mod preferences;
@@ -22,6 +24,7 @@ use auraterm_native::{
     layout::{Divider, Edge},
     profile::{self, Profile},
     transport::{Endpoint, MAC_SANDBOX, SHELL_DISABLED},
+    workspace::MAX_PANES_PER_TAB,
 };
 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas, relative};
 use serde_json::{Value, json};
@@ -36,16 +39,38 @@ struct LoginPlan {
     remember: bool,
 }
 
+// Keep the destination with each draft, including host verification retries.
+// Dropping a draft must never change where the next session opens.
+#[derive(Clone, Copy, PartialEq)]
+enum Placement {
+    NewTab,
+    Replace,
+    Split(gpui::EntityId, Edge),
+}
+
+impl Placement {
+    fn install<T>(self, tabs: &mut Workspace<T>, pane: T, placeholder: bool) {
+        match self {
+            Self::Split(_, edge) => tabs.split(pane, edge),
+            Self::NewTab if !placeholder => tabs.add(pane),
+            Self::Replace | Self::NewTab => {
+                let tab = &mut tabs.tabs[tabs.active];
+                tab.panes[tab.focus] = pane;
+            }
+        }
+    }
+}
+
 enum Form {
     Studio(studio::Input),
     #[cfg(feature = "workflows")]
     Tool(tools::Tool),
-    Target(Protocol, Vec<String>),
+    Target(Protocol, Vec<String>, Placement),
     Find,
     Bookmark,
     Rename(usize),
     Title,
-    Pin(Route, bool, LoginPlan),
+    Pin(Route, Placement, LoginPlan),
     #[cfg(feature = "ssh")]
     Login(Prompt),
 }
@@ -55,7 +80,7 @@ impl Form {
             #[cfg(feature = "workflows")]
             Self::Tool(t) => t.2,
             Self::Studio(i) => i.hint(),
-            Self::Target(protocol, _) => protocol.hint(),
+            Self::Target(protocol, ..) => protocol.hint(),
             Self::Find => "Search history  ·  F3 next  ·  Shift F3 previous",
             Self::Bookmark => "Bookmark name",
             Self::Rename(_) => "Rename bookmark",
@@ -121,6 +146,7 @@ enum Cmd {
     QuickFilter(input_bar::Filter),
     Target(Protocol),
     Split(Edge),
+    Arrange(menu::Arrange),
     Ssh,
     CopySelection,
     PasteClipboard,
@@ -193,7 +219,7 @@ pub(super) struct Ui {
     history_task: Option<gpui::Task<()>>,
     live: bool,
     drag: Option<Drag>,
-    drop_zone: Option<(usize, Edge)>,
+    drop_zone: Option<DropZone>,
     area: Bounds<Pixels>,
 }
 
@@ -642,25 +668,47 @@ impl Desktop {
             }
         }));
     }
-    fn connect(
+    fn connect_bookmark(
         &mut self,
-        target: Endpoint,
-        replace: bool,
+        i: usize,
+        placement: Placement,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.connect_with_input(target, replace, LoginPlan::default(), w, cx)
+        let mut b = self.ui.profile.bookmarks[i].clone();
+        if b["protocol"].is_null() {
+            b["protocol"] = json!("ssh")
+        }
+        let endpoint = Endpoint::from_session(&b)?;
+        let plan = LoginPlan {
+            bookmark: b["id"].as_str().map(str::to_owned),
+            ..LoginPlan::default()
+        };
+        self.connect_with_input(endpoint, placement, plan, w, cx)
+    }
+
+    fn connect(
+        &mut self,
+        target: Endpoint,
+        placement: Placement,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.connect_with_input(target, placement, LoginPlan::default(), w, cx)
     }
 
     fn connect_with_input(
         &mut self,
         target: Endpoint,
-        replace: bool,
+        placement: Placement,
         plan: LoginPlan,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.reset_input(w, cx);
+        if let Placement::Split(id, _) = placement {
+            self.check_split_target(id)?;
+        }
         if MAC_SANDBOX && target == Endpoint::Local {
             return Err(SHELL_DISABLED.into());
         }
@@ -670,7 +718,7 @@ impl Desktop {
         let broker = if let Endpoint::Ssh(route) = &target {
             if route.hosts().any(|h| h.host_fingerprint.is_empty()) {
                 self.prompt(
-                    Form::Pin(route.clone(), replace, plan),
+                    Form::Pin(route.clone(), placement, plan),
                     String::new(),
                     w,
                     cx,
@@ -709,7 +757,7 @@ impl Desktop {
         } else {
             make_broker(target.clone())
         };
-        let mut record = if replace {
+        let mut record = if placement == Placement::Replace {
             self.tabs.focused().read(cx).record.clone()
         } else {
             json!({"id":profile::unique_id(),"title":target.title(),"session":target.session()})
@@ -756,15 +804,9 @@ impl Desktop {
         });
         self.ui.configure(&p, cx);
         self.track_recent(&p, target, plan.bookmark, cx);
-        if replace
-            || (MAC_SANDBOX
-                && self.tabs.focused().read(cx).record["session"]["protocol"] == "local")
-        {
-            let t = &mut self.tabs.tabs[self.tabs.active];
-            t.panes[t.focus] = p;
-        } else {
-            self.tabs.add(p)
-        }
+        let placeholder =
+            MAC_SANDBOX && self.tabs.focused().read(cx).record["session"]["protocol"] == "local";
+        placement.install(&mut self.tabs, p, placeholder);
 
         self.tabs.focused().read(cx).focus.focus(w);
         Ok(())
@@ -815,19 +857,19 @@ impl Desktop {
                 w,
                 cx,
             )?,
-            Form::Target(protocol, _) => {
+            Form::Target(protocol, _, placement) => {
                 let endpoint = protocol.parse(text);
                 match endpoint {
-                    Ok(ep) => self.connect(ep, false, w, cx)?,
+                    Ok(ep) => self.connect(ep, placement, w, cx)?,
                     Err(e) => {
                         self.prompt(form, input, w, cx);
                         return Err(e);
                     }
                 }
             }
-            Form::Pin(mut route, replace, plan) => {
+            Form::Pin(mut route, placement, plan) => {
                 if !valid_pin(text) {
-                    self.prompt(Form::Pin(route, replace, plan), String::new(), w, cx);
+                    self.prompt(Form::Pin(route, placement, plan), String::new(), w, cx);
                     return Err("Invalid SSH host fingerprint".into());
                 }
                 let host = route
@@ -836,7 +878,7 @@ impl Desktop {
                     .find(|h| h.host_fingerprint.is_empty())
                     .unwrap_or(&mut route.target);
                 host.host_fingerprint = text.into();
-                self.connect_with_input(Endpoint::Ssh(route), replace, plan, w, cx)?
+                self.connect_with_input(Endpoint::Ssh(route), placement, plan, w, cx)?
             }
             #[cfg(feature = "ssh")]
             Form::Login(_) => unreachable!(),
@@ -948,21 +990,15 @@ impl Desktop {
             QuickCommands => self.open_editor(None, w, cx),
             Palette => self.open_palette(w, cx),
             NewSession => self.open_picker(w, cx),
-            Target(protocol) => self.prompt_target(protocol, w, cx),
+            Target(protocol) => self.prompt_target(protocol, Placement::NewTab, w, cx),
             Act(a) => self.act(a, w, cx),
             Cancel => self.reset_input(w, cx),
             Submit => self.submit(w, cx)?,
-            Split(edge) => {
-                if self.tabs.current().panes.len() >= 16 {
-                    return Err("16 panes per tab".into());
-                }
-                self.tabs
-                    .split(self.ui.local(&self.broker, &mut self.next, cx), edge);
-                self.tabs.focused().read(cx).focus.focus(w)
-            }
+            Split(edge) => self.show_split_menu(edge, w, cx)?,
+            Arrange(action) => self.arrange(action, w, cx)?,
             Title => self.prompt(Form::Title, title(&current, cx), w, cx),
             #[cfg(feature = "ssh")]
-            Ssh => self.open_ssh(None, w, cx),
+            Ssh => self.open_ssh(None, Placement::NewTab, w, cx),
             #[cfg(not(feature = "ssh"))]
             Ssh => return Err("Build with --features ssh".into()),
             Disconnect => {
@@ -990,7 +1026,13 @@ impl Desktop {
                     #[cfg(feature = "workflows")]
                     remember: false,
                 };
-                self.connect_with_input(Endpoint::from_session(session)?, true, plan, w, cx)?
+                self.connect_with_input(
+                    Endpoint::from_session(session)?,
+                    Placement::Replace,
+                    plan,
+                    w,
+                    cx,
+                )?
             }
             Find => self.prompt(Form::Find, String::new(), w, cx),
             Repeat(reverse) => self.search(true, reverse, cx),
@@ -1030,18 +1072,7 @@ impl Desktop {
             }
             Bookmarks => self.toggle_bookmarks(w, cx),
             Bookmark => self.prompt(Form::Bookmark, String::new(), w, cx),
-            Open(i) => {
-                let mut b = self.ui.profile.bookmarks[i].clone();
-                if b["protocol"].is_null() {
-                    b["protocol"] = json!("ssh")
-                }
-                let endpoint = Endpoint::from_session(&b)?;
-                let plan = LoginPlan {
-                    bookmark: b["id"].as_str().map(str::to_owned),
-                    ..LoginPlan::default()
-                };
-                self.connect_with_input(endpoint, false, plan, w, cx)?;
-            }
+            Open(i) => self.connect_bookmark(i, Placement::NewTab, w, cx)?,
             Rename(i) => self.prompt(
                 Form::Rename(i),
                 self.ui.profile.bookmarks[i]["name"]
@@ -1320,20 +1351,8 @@ impl Desktop {
             return;
         }
         let (x, y) = self.point(e.position);
-        if let Some(Drag::Move(t, i, _)) = &self.ui.drag {
-            let zone = self
-                .tabs
-                .current()
-                .tree
-                .geometry()
-                .0
-                .into_iter()
-                .find_map(|(j, r)| {
-                    if (*t, *i) == (self.tabs.active, j) {
-                        return None;
-                    }
-                    Some((j, r.edge(x, y)?))
-                });
+        if let Some(Drag::Move(t, i, _)) = self.ui.drag {
+            let zone = DropZone::at(&self.tabs, (t, i), x, y);
             if self.ui.drop_zone != zone {
                 self.ui.drop_zone = zone;
                 cx.notify()
@@ -1365,16 +1384,14 @@ impl Desktop {
         if (start.x - e.position.x).abs() + (start.y - e.position.y).abs() < px(5.) {
             self.tabs.active = t;
             self.tabs.tabs[t].focus = i;
-        } else if let Some((dst, edge)) = self
-            .tabs
-            .current()
-            .tree
-            .geometry()
-            .0
-            .into_iter()
-            .find_map(|(j, r)| Some((j, r.edge(x, y)?)))
-        {
-            self.tabs.relocate((t, i), (self.tabs.active, dst), edge);
+        } else {
+            match DropZone::at(&self.tabs, (t, i), x, y) {
+                Some(DropZone::Pane(dst, edge)) => {
+                    self.tabs.relocate((t, i), (self.tabs.active, dst), edge);
+                }
+                Some(DropZone::Full) => self.ui.message = "16 panes per tab".into(),
+                None => {}
+            }
         }
         self.tabs.focused().read(cx).focus.focus(w);
         cx.notify();
@@ -1522,7 +1539,7 @@ impl Render for Desktop {
             }
         }
         if let Some((form, field)) = &self.ui.form {
-            if let Form::Target(Protocol::Serial, ports) = form
+            if let Form::Target(Protocol::Serial, ports, _) = form
                 && !ports.is_empty()
             {
                 let mut devices = row("serial-ports");
@@ -1532,7 +1549,8 @@ impl Render for Desktop {
                         MouseButton::Left,
                         cx.listener(move |d, _, w, cx| {
                             cx.stop_propagation();
-                            if let Some((Form::Target(Protocol::Serial, _), field)) = &mut d.ui.form
+                            if let Some((Form::Target(Protocol::Serial, ..), field)) =
+                                &mut d.ui.form
                             {
                                 *field = cx.new(|cx| Field::new(format!("{name} "), cx));
                                 field.read(cx).focus.focus(w);
@@ -1770,33 +1788,10 @@ impl Render for Desktop {
                 ),
             );
         }
-        if let Some((i, edge)) = self.ui.drop_zone
-            && let Some((_, mut r)) = tab.tree.geometry().0.into_iter().find(|(j, _)| *j == i)
+        if let Some(zone) = self.ui.drop_zone
+            && let Some(preview) = zone.preview(&tab.tree, lang, accent, base)
         {
-            match edge {
-                Edge::Left => r.w *= 0.5,
-                Edge::Right => {
-                    r.w *= 0.5;
-                    r.x += r.w
-                }
-                Edge::Top => r.h *= 0.5,
-                Edge::Bottom => {
-                    r.h *= 0.5;
-                    r.y += r.h
-                }
-                Edge::Center => {}
-            }
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .left(relative(r.x))
-                    .top(relative(r.y))
-                    .w(relative(r.w))
-                    .h(relative(r.h))
-                    .border_2()
-                    .border_color(rgb(accent))
-                    .bg(gpui::rgba(0x57c3b044)),
-            );
+            grid = grid.child(preview);
         }
         for bar in bars {
             let a = bar.area;
@@ -2224,6 +2219,7 @@ impl Desktop {
                                 w.remove_window();
                                 return true
                             }
+                            d.split_menu_smoke(w,cx);
                             println!("AURATERM_P2_SMOKE selected=2 excluded=2 search=ok bookmark=ok sidebar=ok theme=ok swap=ok resize=ok partial_broadcast=paused");
                             passed.store(true,Ordering::Release);
                             w.remove_window();return true

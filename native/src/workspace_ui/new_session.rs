@@ -240,6 +240,7 @@ fn results(
 mod commands;
 
 pub(super) struct Picker {
+    placement: Placement,
     commands: Option<Vec<commands::Command>>,
     field: Entity<Field>,
     query: String,
@@ -289,12 +290,23 @@ impl Desktop {
     }
 
     pub(super) fn open_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_search(false, w, cx)
+        self.open_search(false, Placement::NewTab, w, cx)
     }
     pub(super) fn open_palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_search(true, w, cx)
+        self.open_search(true, Placement::NewTab, w, cx)
     }
-    fn open_search(&mut self, palette: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_split_picker(&mut self, edge: Edge, w: &mut Window, cx: &mut Context<Self>) {
+        let placement = Placement::Split(self.tabs.focused().entity_id(), edge);
+        self.open_search(false, placement, w, cx)
+    }
+
+    fn open_search(
+        &mut self,
+        palette: bool,
+        placement: Placement,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.ui.picker.is_some() || self.ui.ssh_dialog_open() || self.ui.input.dialog.is_some() {
             return;
         }
@@ -321,6 +333,7 @@ impl Desktop {
             self.picker_results("")
         };
         self.ui.picker = Some(Picker {
+            placement,
             commands,
             field,
             query: String::new(),
@@ -359,18 +372,37 @@ impl Desktop {
         } else {
             return;
         };
+        self.launch_pick(action, p.placement, w, cx);
+    }
+
+    fn launch_pick(
+        &mut self,
+        action: Pick,
+        placement: Placement,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_picker(w, cx);
-        match action {
-            Pick::Command(cmd) => self.command(cmd, w, cx),
-            Pick::Direct(ep) => {
-                if let Err(e) = self.connect(ep, false, w, cx) {
-                    self.ui.message = e;
-                }
+        let result = match action {
+            Pick::Direct(ep) => self.connect(ep, placement, w, cx),
+            #[cfg(feature = "ssh")]
+            Pick::Ssh(draft) => return self.open_ssh(Some(draft), placement, w, cx),
+            #[cfg(not(feature = "ssh"))]
+            Pick::Ssh(_) => return self.command(Cmd::Ssh, w, cx),
+            Pick::Command(cmd) if placement == Placement::NewTab => {
+                return self.command(cmd, w, cx);
+            }
+            Pick::Command(Cmd::Act(Action::Add)) => self.connect(Endpoint::Local, placement, w, cx),
+            Pick::Command(Cmd::Open(i)) => self.connect_bookmark(i, placement, w, cx),
+            Pick::Command(Cmd::Target(protocol)) => {
+                return self.prompt_target(protocol, placement, w, cx);
             }
             #[cfg(feature = "ssh")]
-            Pick::Ssh(draft) => self.open_ssh(Some(draft), w, cx),
-            #[cfg(not(feature = "ssh"))]
-            Pick::Ssh(_) => self.command(Cmd::Ssh, w, cx),
+            Pick::Command(Cmd::Ssh) => return self.open_ssh(None, placement, w, cx),
+            Pick::Command(cmd) => return self.command(cmd, w, cx),
+        };
+        if let Err(e) = result {
+            self.ui.message = e;
         }
         cx.notify();
     }
@@ -401,8 +433,8 @@ impl Desktop {
         match k.key.as_str() {
             "t" if !MAC_SANDBOX && !m.alt && local_shortcut => {
                 if !e.is_held {
-                    self.dismiss_picker(w, cx);
-                    self.command(Cmd::Act(Action::Add), w, cx);
+                    let placement = p.placement;
+                    self.launch_pick(Pick::Command(Cmd::Act(Action::Add)), placement, w, cx);
                 }
             }
             "escape" => self.dismiss_picker(w, cx),
@@ -610,11 +642,19 @@ impl Desktop {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(16.))
-                    .child(lang.tr(if p.commands.is_some() {
-                        "Command palette"
-                    } else {
-                        "New Session"
-                    })),
+                    .child(match p.placement {
+                        Placement::Split(_, edge) => format!(
+                            "{} · {}",
+                            lang.tr("New Session"),
+                            lang.tr(if edge == Edge::Right {
+                                "Split →"
+                            } else {
+                                "Split ↓"
+                            })
+                        ),
+                        _ if p.commands.is_some() => lang.tr("Command palette").to_owned(),
+                        _ => lang.tr("New Session").to_owned(),
+                    }),
             )
             .child(
                 row()
@@ -698,10 +738,16 @@ impl Desktop {
     pub(super) fn prompt_target(
         &mut self,
         protocol: Protocol,
+        placement: Placement,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt(Form::Target(protocol, Vec::new()), String::new(), w, cx);
+        self.prompt(
+            Form::Target(protocol, Vec::new(), placement),
+            String::new(),
+            w,
+            cx,
+        );
         if protocol != Protocol::Serial {
             return;
         }
@@ -721,7 +767,7 @@ impl Desktop {
                 })
                 .await;
             let _ = view.update(cx, |d, cx| {
-                if let Some((Form::Target(Protocol::Serial, names), field)) = &mut d.ui.form
+                if let Some((Form::Target(Protocol::Serial, names, _), field)) = &mut d.ui.form
                     && field.downgrade() == request
                 {
                     *names = ports;
@@ -736,6 +782,38 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_connections_keep_the_target_and_do_not_change_future_placement() {
+        for edge in [Edge::Right, Edge::Bottom] {
+            let mut tabs = Workspace::new('A');
+            tabs.add('B');
+            tabs.active = 0;
+            Placement::Split(1u64.into(), edge).install(&mut tabs, 'C', false);
+            assert_eq!(tabs.tabs.len(), 2);
+            assert_eq!(tabs.current().panes, ['A', 'C']);
+            assert_eq!(*tabs.focused(), 'C');
+            assert_eq!(
+                tabs.current().tree.geometry().1[0].vertical,
+                edge == Edge::Right
+            );
+            Placement::Replace.install(&mut tabs, 'D', false);
+            assert_eq!(tabs.current().panes, ['A', 'D']);
+            Placement::NewTab.install(&mut tabs, 'E', false);
+            assert_eq!(tabs.tabs.len(), 3);
+            assert_eq!(tabs.tabs[1].panes, ['B']);
+            assert_eq!(tabs.current().panes, ['E']);
+        }
+    }
+
+    #[test]
+    fn sandbox_placeholder_replacement_is_limited_to_normal_opens() {
+        let mut tabs = Workspace::new('A');
+        Placement::Split(1u64.into(), Edge::Bottom).install(&mut tabs, 'B', true);
+        assert_eq!(tabs.current().panes, ['A', 'B']);
+        Placement::NewTab.install(&mut tabs, 'C', true);
+        assert_eq!(tabs.current().panes, ['A', 'C']);
+    }
+
     #[test]
     fn picker_matches_legacy_order_and_shell_availability() {
         let labels = |sandbox| choices(sandbox).iter().map(|c| c.label).collect::<Vec<_>>();

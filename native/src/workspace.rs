@@ -1,5 +1,8 @@
 //! Switching focus never moves or recreates a session.
 use crate::layout::{Edge, Tree};
+
+pub const MAX_PANES_PER_TAB: usize = 16;
+
 pub struct Tab<T> {
     pub panes: Vec<T>,
     pub focus: usize,
@@ -14,6 +17,15 @@ pub struct Workspace<T> {
 }
 
 impl<T> Tab<T> {
+    /// Storage indices in layout order, so all pane lists use the same numbering.
+    pub fn panes_in_layout_order(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.tree
+            .geometry()
+            .0
+            .into_iter()
+            .map(|(i, _)| (i, &self.panes[i]))
+    }
+
     fn single(pane: T) -> Self {
         Self {
             panes: vec![pane],
@@ -54,6 +66,13 @@ impl<T> Workspace<T> {
 
     pub fn focused(&self) -> &T {
         &self.current().panes[self.current().focus]
+    }
+
+    pub fn locate(&self, matches: impl Fn(&T) -> bool) -> Option<(usize, usize)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .find_map(|(t, tab)| tab.panes.iter().position(&matches).map(|i| (t, i)))
     }
 
     pub fn add(&mut self, pane: T) {
@@ -133,7 +152,7 @@ impl<T> Workspace<T> {
             self.tabs[dst].focus = j;
             return;
         }
-        if src != dst && self.tabs[dst].panes.len() >= 16 {
+        if src != dst && self.tabs[dst].panes.len() >= MAX_PANES_PER_TAB {
             return;
         }
         if src < dst && self.tabs[src].panes.len() == 1 {
@@ -198,6 +217,17 @@ mod tests {
         tabs.tabs[0].focus = 0;
         tabs.split('C', Edge::Bottom);
         tabs
+    }
+
+    #[test]
+    fn pane_lists_follow_the_layout_and_retain_the_focus_index() {
+        let tabs = nested();
+        let tab = tabs.current();
+        let rows: Vec<_> = tab
+            .panes_in_layout_order()
+            .map(|(i, name)| (*name, i == tab.focus))
+            .collect();
+        assert_eq!(rows, [('A', false), ('C', true), ('B', false)]);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 use super::*;
 use gpui::{FocusHandle, ScrollHandle};
 use std::borrow::Cow;
+mod arrange;
+pub(super) use arrange::Arrange;
 #[cfg(feature = "workflows")]
 mod hub;
 #[cfg(feature = "workflows")]
@@ -24,11 +26,16 @@ pub(super) enum Page {
     Zmodem,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Origin {
     Title(Page),
     Quick(Point<Pixels>),
     Pane(Point<Pixels>),
+    Layout {
+        anchor: Point<Pixels>,
+        heading: String,
+        back: Option<usize>,
+    },
 }
 
 pub(super) struct Dropdown {
@@ -311,12 +318,12 @@ impl Desktop {
         let focus = cx.focus_handle();
         focus.focus(w);
         self.ui.menu = Some(Dropdown {
-            origin,
             #[cfg(feature = "workflows")]
             caption: match origin {
                 Origin::Title(p) if p.is_hub() => Some(self.hub_title(p, cx)),
                 _ => None,
             },
+            origin,
             focus,
             restore,
             items,
@@ -345,6 +352,13 @@ impl Desktop {
             "left" => {
                 if let Some(parent) = menu.page().and_then(Page::parent) {
                     self.show_menu(parent, w, cx);
+                } else if let Origin::Layout {
+                    anchor,
+                    back: Some(t),
+                    ..
+                } = menu.origin
+                {
+                    self.show_tab_menu(t, anchor, w, cx);
                 }
             }
             "up" | "down" | "tab" => {
@@ -361,7 +375,12 @@ impl Desktop {
             "right" | "enter" | "space" if !e.is_held => {
                 if let Some(i) = menu.selected {
                     let cmd = menu.items[i].cmd;
-                    if key != "right" || matches!(cmd, Cmd::Menu(_)) {
+                    if key != "right"
+                        || matches!(
+                            cmd,
+                            Cmd::Menu(_) | Cmd::Split(_) | Cmd::Arrange(Arrange::ChooseSide { .. })
+                        )
+                    {
                         self.command(cmd, w, cx);
                     }
                 }
@@ -375,7 +394,7 @@ impl Dropdown {
     pub(super) fn page(&self) -> Option<Page> {
         match self.origin {
             Origin::Title(page) => Some(page),
-            Origin::Quick(_) | Origin::Pane(_) => None,
+            Origin::Quick(_) | Origin::Pane(_) | Origin::Layout { .. } => None,
         }
     }
 
@@ -391,11 +410,16 @@ impl Dropdown {
         } else {
             (0x202933, 0xe2eaf2, 0xa6b6c5, 0x36434f, 0x30434b)
         };
+        let width = if matches!(self.origin, Origin::Layout { .. }) {
+            316.
+        } else {
+            236.
+        };
         let popup = div()
             .id("title-menu")
             .absolute()
             .occlude()
-            .w(px(236.))
+            .w(px(width))
             .p(px(5.))
             .rounded(px(10.))
             .shadow_lg()
@@ -412,10 +436,10 @@ impl Dropdown {
                     .right(px(8. + titlebar::caption_width(w))),
                 viewport.height - px(titlebar::HEIGHT + 22.),
             ),
-            Origin::Quick(anchor) | Origin::Pane(anchor) => {
+            Origin::Quick(anchor) | Origin::Pane(anchor) | Origin::Layout { anchor, .. } => {
                 let x = anchor
                     .x
-                    .clamp(px(8.), (viewport.width - px(244.)).max(px(8.)));
+                    .clamp(px(8.), (viewport.width - px(width + 8.)).max(px(8.)));
                 let y = anchor.y.min(viewport.height - px(8.));
                 if y >= viewport.height / 2. {
                     (popup.left(x).bottom(viewport.height - y), y - px(22.))
@@ -503,6 +527,37 @@ impl Dropdown {
                     .on_click(cx.listener(move |d, _, w, cx| d.show_menu(parent, w, cx))),
             );
             (popup, available - px(36.))
+        } else {
+            (popup, available)
+        };
+        let (popup, available) = if let Origin::Layout {
+            anchor,
+            ref heading,
+            back,
+        } = self.origin
+        {
+            let header = div()
+                .id("layout-back")
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(32.))
+                .px_2()
+                .text_color(rgb(muted))
+                .when_some(back, |h, t| {
+                    h.rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(hover)))
+                        .child(
+                            gpui::svg()
+                                .path("back")
+                                .size(px(14.))
+                                .text_color(rgb(muted)),
+                        )
+                        .on_click(cx.listener(move |d, _, w, cx| d.show_tab_menu(t, anchor, w, cx)))
+                })
+                .child(div().min_w_0().truncate().child(heading.clone()));
+            (popup.child(header), available - px(32.))
         } else {
             (popup, available)
         };
