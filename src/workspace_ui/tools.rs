@@ -569,10 +569,8 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let flow = current().ok_or("No service runtime")?;
-        if matches!(tool.1, "assist_status" | "host" | "switch") {
-            self.close_studio(cx);
-        }
         if tool.1 == "assist_status" {
+            self.close_studio(cx);
             return self.open_tool_panel(Panel::Assist, w, cx);
         }
         let syncing = matches!(
@@ -869,6 +867,7 @@ impl Desktop {
                 let s = pane.context_text();
                 t.output = format!("{}\n{s}\n", lang.tr("Review before sending"));
                 t.excerpt = Some((id, s));
+                self.close_studio(cx);
                 return Ok(());
             }
             "ask" | "ask-context" => {
@@ -1082,6 +1081,11 @@ impl Desktop {
             t.append(&format!("{id} · {label} …\n"))
         }
         let revision = t.revision;
+        // Palette commands can open the same side panels as the title menus.
+        // Keep the current view intact until the command passes validation.
+        if side.is_some() || matches!(cmd, "ask" | "ask-context") {
+            self.close_studio(cx);
+        }
         let request_id = data["request_id"].clone();
         svc::runtime().spawn(async move {
             let result = async {
@@ -1233,6 +1237,8 @@ impl Desktop {
                                 return false;
                             }
                             initial_area=d.ui.area;
+                            #[cfg(windows)]
+                            d.menu_pointer_smoke(w, cx);
                             keys=&["ctrl-shift-m"];
                         }
                         1 => {
@@ -1285,9 +1291,13 @@ impl Desktop {
                                 return false;
                             }
                             d.command(Cmd::Run(2, GROUPS[2].1[1]), w, cx);
+                            d.command(Cmd::Studio(studio::Op::Open(studio::Page::Events)), w, cx);
                             d.command(Cmd::Run(3, GROUPS[3].1[5]), w, cx);
                         }
                         8 => {
+                            if d.ui.studio.page.is_some() || d.ui.tools.panel != Some(Panel::Ai) {
+                                return false;
+                            }
                             if !output.contains(Language::from_settings(&d.ui.profile.settings).tr("Review before sending")) || !output.contains("AURA_P3_OK") {
                                 return false;
                             }

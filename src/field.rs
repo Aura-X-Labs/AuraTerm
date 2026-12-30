@@ -74,6 +74,16 @@ fn adjacent(text: &str, at: usize, right: bool, word: bool) -> usize {
     }
 }
 
+fn copy_text(text: &str, range: Range<usize>, secret: bool) -> Result<&str, &'static str> {
+    if secret {
+        return Err("Cannot copy protected text");
+    }
+    if range.is_empty() {
+        return Err("Select text to copy");
+    }
+    Ok(&text[range])
+}
+
 struct PaintedRow {
     bounds: Bounds<Pixels>,
     x: Pixels,
@@ -193,6 +203,23 @@ impl Field {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
     }
 
+    pub(crate) fn copy(&self, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let text = copy_text(&self.text, self.range(), self.secret)?;
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        Ok(())
+    }
+
+    pub(crate) fn paste(&mut self, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|text| !text.is_empty())
+            .ok_or("No text on the clipboard")?;
+        self.insert(&text);
+        cx.notify();
+        self.input_error.map_or(Ok(()), Err)
+    }
+
     fn insert(&mut self, input: &str) {
         let multi = self.multiline.is_some();
         let limit = if multi { 65536 } else { 4096 };
@@ -306,17 +333,12 @@ impl Field {
                     self.cursor = self.text.len();
                 }
                 "c" | "x" if shortcut => {
-                    if !self.secret && !range.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(self.text[range].into()));
-                        if k.key == "x" {
-                            self.insert("");
-                        }
+                    if self.copy(cx).is_ok() && k.key == "x" {
+                        self.insert("");
                     }
                 }
                 "v" if shortcut => {
-                    if let Some(s) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                        self.insert(&s);
-                    }
+                    let _ = self.paste(cx);
                 }
                 "z" | "y" if shortcut => {
                     if !self.secret {
@@ -657,6 +679,16 @@ impl EntityInputHandler for Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clipboard_requires_a_nonempty_unprotected_selection() {
+        assert_eq!(copy_text("A中文Z", 1..7, false), Ok("中文"));
+        assert_eq!(copy_text("A中文Z", 1..1, false), Err("Select text to copy"));
+        assert_eq!(
+            copy_text("sensitive", 0..9, true),
+            Err("Cannot copy protected text")
+        );
+    }
+
     #[test]
     fn literal_remote_inputs_reject_lossy_edits() {
         assert!(validate_literal("中文\r\n\t| \n", true, 0).is_ok());

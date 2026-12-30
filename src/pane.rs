@@ -575,19 +575,35 @@ impl Pane {
         result
     }
 
-    pub fn copy(&self, cx: &mut App) {
-        if let Some((a, b)) = self.selection {
-            self.copy_range(a, b, cx);
-        }
+    pub fn copy(&self, cx: &mut App) -> Result<(), &'static str> {
+        let (a, b) = self.selection.ok_or("Select text to copy")?;
+        self.copy_range(a, b, cx)
     }
-    fn copy_range(&self, a: Position, b: Position, cx: &mut App) {
+    fn copy_range(&self, a: Position, b: Position, cx: &mut App) -> Result<(), &'static str> {
         let text = self.session.screen.lock_recover().model.selection(a, b);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-    }
-    pub fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.route(cx, |model| model.paste(&text));
+        if text.is_empty() {
+            return Err("Select text to copy");
         }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        Ok(())
+    }
+    pub fn paste(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.recipients.is_empty() {
+            if self.session.is_closed() {
+                return Err("Disconnected · Use Reconnect to start a new session".into());
+            }
+            let screen = self.session.screen.lock_recover();
+            if !screen.status.is_empty() {
+                return Err(screen.status.clone());
+            }
+        }
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|text| !text.is_empty())
+            .ok_or("No text on the clipboard")?;
+        let delivery = self.route(cx, |model| model.paste(&text));
+        delivery.failures.into_iter().next().map_or(Ok(()), Err)
     }
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.selection = None;
@@ -646,9 +662,9 @@ impl Pane {
             self.hit = None;
             cx.notify();
         } else if (shortcut || self.ctrl_paste && m.control && !m.alt) && key.key == "v" {
-            self.paste(cx);
+            let _ = self.paste(cx);
         } else if shortcut && key.key == "c" {
-            self.copy(cx);
+            let _ = self.copy(cx);
         } else if key.key == "c"
             && m.control
             && !m.alt
@@ -656,7 +672,7 @@ impl Pane {
             && let Some((a, b)) =
                 take_ctrl_selection(&mut self.selection, self.ctrl_copy, self.multi_click)
         {
-            self.copy_range(a, b, cx);
+            let _ = self.copy_range(a, b, cx);
             self.multi_click = false;
             self.copied_ctrl_c = true;
             cx.notify();
@@ -963,7 +979,7 @@ impl Render for Pane {
                         this.reported_button = Some(MouseButton::Middle);
                         cx.stop_propagation();
                     } else if this.middle_paste {
-                        this.paste(cx);
+                        let _ = this.paste(cx);
                     }
                 }),
             )
