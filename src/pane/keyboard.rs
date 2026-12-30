@@ -42,6 +42,11 @@ pub(super) fn encode(
     let all = mode.contains(Mode::REPORT_ALL_KEYS_AS_ESC);
     let enhanced = all || mode.contains(Mode::DISAMBIGUATE_ESC_CODES);
     let release = phase == Phase::Release;
+    // Leave plain F10 (including enhanced keyboard releases) to terminal apps.
+    #[cfg(windows)]
+    if crate::workspace_ui::menu_shortcut(k) {
+        return None;
+    }
     if m.platform
         || (release && !events)
         || (m.control

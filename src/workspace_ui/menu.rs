@@ -3,6 +3,8 @@ use super::*;
 use gpui::{FocusHandle, ScrollHandle};
 use std::borrow::Cow;
 mod arrange;
+#[cfg(windows)]
+mod windows;
 pub(super) use arrange::Arrange;
 #[cfg(feature = "workflows")]
 mod hub;
@@ -13,7 +15,15 @@ pub(super) use hub::Hub;
 pub(super) enum Page {
     More,
     File,
+    #[cfg(windows)]
+    Edit,
     View,
+    #[cfg(windows)]
+    Session,
+    #[cfg(windows)]
+    Bookmarks,
+    #[cfg(windows)]
+    Help,
     #[cfg(feature = "workflows")]
     Cloud,
     #[cfg(feature = "workflows")]
@@ -115,7 +125,15 @@ impl Page {
         match self {
             Self::More => "More",
             Self::File => "File",
+            #[cfg(windows)]
+            Self::Edit => "Edit",
             Self::View => "View",
+            #[cfg(windows)]
+            Self::Session => "Session",
+            #[cfg(windows)]
+            Self::Bookmarks => "Bookmarks",
+            #[cfg(windows)]
+            Self::Help => "Help",
             #[cfg(feature = "workflows")]
             Self::Tools => "Tools",
             #[cfg(feature = "workflows")]
@@ -130,6 +148,7 @@ impl Page {
     }
     fn parent(self) -> Option<Self> {
         match self {
+            #[cfg(not(windows))]
             Self::File | Self::View => Some(Self::More),
             #[cfg(feature = "workflows")]
             Self::Group(i) => Some(Self::section(i)),
@@ -139,6 +158,13 @@ impl Page {
             Self::Zmodem => Some(Self::Tools),
             _ => None,
         }
+    }
+    fn back(self, _w: &Window, _lang: Language) -> Option<Self> {
+        #[cfg(windows)]
+        if titlebar::menu_layout(_w, _lang).hidden.contains(&self) {
+            return Some(Self::More);
+        }
+        self.parent()
     }
     #[cfg(feature = "workflows")]
     pub(super) fn section(i: usize) -> Self {
@@ -150,6 +176,8 @@ impl Page {
     fn items(self, local: bool) -> Vec<Item> {
         let item = Item::new;
         match self {
+            #[cfg(windows)]
+            Self::Edit | Self::Session | Self::Bookmarks | Self::Help => self.windows_items(local),
             Self::More if !local => vec![
                 item("Split →", "", Cmd::Split(Edge::Right)),
                 item("Split ↓", "", Cmd::Split(Edge::Bottom)),
@@ -285,10 +313,16 @@ impl Desktop {
             self.dismiss_menu(w, cx);
             return;
         }
-        #[cfg(feature = "workflows")]
+        #[cfg(windows)]
+        let items = self.title_items(page, w, cx);
+        #[cfg(all(not(windows), feature = "workflows"))]
         let items = self.context_items(page, cx);
-        #[cfg(not(feature = "workflows"))]
+        #[cfg(all(not(windows), not(feature = "workflows")))]
         let items = page.items(self.label == "Local");
+        if items.is_empty() {
+            self.dismiss_menu(w, cx);
+            return;
+        }
         self.open_menu(Origin::Title(page), items, w, cx);
     }
 
@@ -384,6 +418,10 @@ impl Desktop {
     }
 
     pub(super) fn menu_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.navigate_menubar(e, w, cx) {
+            return;
+        }
         let Some(menu) = &mut self.ui.menu else {
             return;
         };
@@ -391,7 +429,10 @@ impl Desktop {
         match key {
             "escape" => self.dismiss_menu(w, cx),
             "left" => {
-                if let Some(parent) = menu.page().and_then(Page::parent) {
+                if let Some(parent) = menu
+                    .page()
+                    .and_then(|p| p.back(w, Language::from_settings(&self.ui.profile.settings)))
+                {
                     self.show_menu(parent, w, cx);
                 } else if let Origin::Layout {
                     anchor,
@@ -456,6 +497,12 @@ impl Dropdown {
         } else {
             236.
         };
+        #[cfg(all(windows, feature = "workflows"))]
+        let width = if self.page().is_some_and(Page::is_hub) {
+            306.
+        } else {
+            width
+        };
         let popup = div()
             .id("title-menu")
             .absolute()
@@ -471,6 +518,16 @@ impl Dropdown {
             .text_size(px(13.));
         let viewport = w.viewport_size();
         let (popup, available) = match self.origin {
+            #[cfg(windows)]
+            Origin::Title(page) => {
+                let x = titlebar::menu_layout(w, lang).left(page.root());
+                let left = px(x).min(viewport.width - px(width + 8.)).max(px(8.));
+                (
+                    popup.top(px(titlebar::MENU_HEIGHT)).left(left),
+                    viewport.height - px(titlebar::MENU_HEIGHT + 22.),
+                )
+            }
+            #[cfg(not(windows))]
             Origin::Title(_) => (
                 popup
                     .top(px(titlebar::HEIGHT))
@@ -497,39 +554,41 @@ impl Dropdown {
         #[cfg(feature = "workflows")]
         let (popup, available) = if let Some(page) = self.page().filter(|p| p.is_hub()) {
             let (title, subtitle) = self.caption.clone().unwrap_or(("", "".into()));
-            let offset = titlebar::caption_width(w) + if page == Page::Tools { 72. } else { 40. };
-            let width = (viewport.width - px(16.)).min(px(306.));
-            let popup = popup
-                .w(width)
-                .right(
+            #[cfg(not(windows))]
+            let popup = {
+                let offset =
+                    titlebar::caption_width(w) + if page == Page::Tools { 72. } else { 40. };
+                let width = (viewport.width - px(16.)).min(px(306.));
+                popup.w(width).right(
                     (viewport.width - width - px(8.))
                         .min(px(offset))
                         .max(px(8.)),
                 )
-                .when(page.parent().is_none(), |p| {
-                    p.child(
-                        div()
-                            .h(px(36.))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(lang.tr(title).to_owned()),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w(px(164.))
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(rgb(muted))
-                                    .child(subtitle),
-                            ),
-                    )
-                });
+            };
+            let popup = popup.when(page.parent().is_none(), |p| {
+                p.child(
+                    div()
+                        .h(px(36.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(lang.tr(title).to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(164.))
+                                .text_xs()
+                                .truncate()
+                                .text_color(rgb(muted))
+                                .child(subtitle),
+                        ),
+                )
+            });
             (
                 popup,
                 available
@@ -543,7 +602,7 @@ impl Dropdown {
             (popup, available)
         };
         let (popup, available) = if let Origin::Title(page) = self.origin
-            && let Some(parent) = page.parent()
+            && let Some(parent) = page.back(w, lang)
         {
             let popup = popup.child(
                 div()

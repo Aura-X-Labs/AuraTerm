@@ -30,6 +30,12 @@ use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas, 
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+#[cfg(windows)]
+pub(crate) fn menu_shortcut(key: &gpui::Keystroke) -> bool {
+    let m = key.modifiers;
+    key.key == "f10" && m.control && m.shift && !m.alt && !m.platform
+}
+
 #[derive(Default)]
 struct LoginPlan {
     bookmark: Option<String>,
@@ -116,6 +122,16 @@ impl Form {
 enum Cmd {
     Studio(studio::Op),
     Menu(menu::Page),
+    #[cfg(windows)]
+    SearchBookmarks,
+    #[cfg(windows)]
+    Manual,
+    #[cfg(windows)]
+    Shortcuts,
+    #[cfg(windows)]
+    About,
+    #[cfg(windows)]
+    Quit,
     #[cfg(feature = "workflows")]
     Panel(tools::Panel),
     #[cfg(feature = "workflows")]
@@ -959,6 +975,20 @@ impl Desktop {
             Menu(_) | OpenLink | CopyLinkAddress => {
                 unreachable!("menu actions are handled before dismissal")
             }
+            #[cfg(windows)]
+            SearchBookmarks => {
+                let sidebar = self
+                    .ui
+                    .bookmarks
+                    .get_or_insert_with(|| bookmarks::Sidebar::new(cx));
+                sidebar.filter.read(cx).focus.focus(w);
+            }
+            #[cfg(windows)]
+            Manual => cx.open_url("https://auraxlab.com/docs"),
+            #[cfg(windows)]
+            Shortcuts | About => self.show_help(matches!(cmd, Shortcuts), w, cx),
+            #[cfg(windows)]
+            Quit => w.remove_window(),
             QuickFilter(filter) => self.ui.input.select_filter(filter),
             #[cfg(feature = "workflows")]
             Panel(panel) => {
@@ -1198,6 +1228,17 @@ impl Desktop {
             return e.keystroke.modifiers.control
                 || matches!(e.keystroke.key.as_str(), "escape" | "enter" | "tab");
         }
+        #[cfg(windows)]
+        if menu_shortcut(&e.keystroke) {
+            if !e.is_held {
+                if self.ui.menu.is_some() {
+                    self.dismiss_menu(w, cx);
+                } else {
+                    self.command(Cmd::Menu(menu::Page::File), w, cx);
+                }
+            }
+            return true;
+        }
         if self.ui.menu.is_some() {
             self.menu_key(e, w, cx);
             return true;
@@ -1409,6 +1450,8 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = Language::from_settings(&self.ui.profile.settings);
+        #[cfg(windows)]
+        self.refresh_overflow(window, lang, cx);
         let light = self.ui.profile.light();
         let (base, subtle, fg, accent, selected) = if light {
             (0xe9eef4, 0xfafcff, 0x223242, 0x006957, 0xc1eade)

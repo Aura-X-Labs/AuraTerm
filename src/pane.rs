@@ -1746,6 +1746,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_menu_shortcut_preserves_terminal_f10() {
+        let key = |s| encode_key(&Keystroke::parse(s).unwrap(), false);
+        assert_eq!(key("ctrl-shift-f10"), None);
+        assert_eq!(key("f10").unwrap(), b"\x1b[21~");
+        assert_eq!(key("shift-f10").unwrap(), b"\x1b[21;2~");
+        assert!(key("ctrl-alt-shift-f10").is_some());
+    }
+
+    #[test]
     fn control_bytes_and_cursor_modes() {
         let bytes = |key: &str, app| encode_key(&Keystroke::parse(key).unwrap(), app).unwrap();
         assert_eq!(bytes("ctrl-c", false), b"\x03");
