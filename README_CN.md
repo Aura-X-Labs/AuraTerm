@@ -10,7 +10,7 @@
 
 **[English](README.md)** · [官网](https://auraxlab.com) · [下载](https://auraxlab.com/download/auraterm/latest) · [用户手册](https://auraxlab.com/docs) · [更新日志](Changelog.md)
 
-AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。[AuraTerm 0.5.3](Changelog.md#053) 支持将运行中的会话并排显示，也能预览跨行网页链接。升级前请备份工作区。
+AuraTerm 使用 Rust、GPUI 和 alacritty_terminal 构建原生终端。[AuraTerm 0.5.4](Changelog.md#054) 在 Windows 会话标签上方常驻菜单栏，窗口较窄时可从会话列表切换标签。升级前请备份工作区。
 
 ## 快速开始
 
