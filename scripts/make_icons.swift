@@ -1,9 +1,9 @@
 #!/usr/bin/env swift
 // Draws the AuraTerm icon and writes every raster copy of it:
 //
-//   native/icons/icon.icns   macOS app icon
-//   native/icons/icon.png    Linux bundle, README, MSIX logo source
-//   native/icons/icon.ico    Windows executable, installer and shortcut
+//   icons/icon.icns   macOS app icon
+//   icons/icon.png    Linux bundle, README, MSIX logo source
+//   icons/icon.ico    Windows executable, installer and shortcut
 //
 //   swift scripts/make_icons.swift [repo-root]
 //
@@ -273,7 +273,7 @@ func icoData(sizes: [Int], style: Style) throws -> Data {
 let root = CommandLine.arguments.count > 1
     ? URL(fileURLWithPath: CommandLine.arguments[1])
     : URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("..").standardizedFileURL
-let icons = root.appendingPathComponent("native/icons")
+let icons = root.appendingPathComponent("icons")
 
 func write(_ data: Data, to url: URL) throws {
     try data.write(to: url)

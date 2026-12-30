@@ -7,12 +7,12 @@
 从仓库根目录执行。默认启动使用系统 Shell 和用户环境。仅导入可信、脱敏的副本，避免从不受信任的位置启动 Shell。
 
 ```sh
-cargo run --manifest-path native/Cargo.toml --locked --features ssh
-cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --import native/tests/fixtures/settings.json native/tests/fixtures/connections.json
-cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile test.json
+cargo run --locked --features ssh
+cargo run --locked --features ssh -- --import tests/fixtures/settings.json tests/fixtures/connections.json
+cargo run --locked --features ssh -- --profile test.json
 ```
 
-第一条使用默认工作区。第二条从[旧版设置](../../../native/tests/fixtures/settings.json)和[连接样本](../../../native/tests/fixtures/connections.json)创建内存副本。第三条使用指定的独立快照。输入文件不存在、版本不识别或解析失败时会报告错误。全新的 `--profile` 路径从空白配置开始。
+第一条使用默认工作区。第二条从[旧版设置](../../../tests/fixtures/settings.json)和[连接样本](../../../tests/fixtures/connections.json)创建内存副本。第三条使用指定的独立快照。输入文件不存在、版本不识别或解析失败时会报告错误。全新的 `--profile` 路径从空白配置开始。
 
 | 操作 | 用法 |
 |---|---|
@@ -36,17 +36,17 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 | `telnet 127.0.0.1 2323` | Telnet IAC、NVT、终端类型和 NAWS。服务端允许时发送网格尺寸 |
 | `serial COM100 115200 8 1 none none` | 设备后按顺序指定波特率、数据位、停止位、校验、流控。省略使用 9600、8、1、none、none。Linux 可填设备路径 |
 | `rfc2217 127.0.0.1 2217 adopt` | adopt 仅查询，不改变服务器串口参数。也可改用与串口相同的参数。要求对端接受 COM-PORT 和双向 BINARY |
-| `ssh HOST 22 USER SHA256:PIN` | 需启用 ssh 特性。填写事先核对的主机指纹，再输入无口令测试私钥路径。旧版书签缺指纹时一并输入指纹和路径。该命令使用单跳公钥。原生版书签登录与旧版凭据兼容性见 [SSH 说明](../../../native/README.md#ssh) |
+| `ssh HOST 22 USER SHA256:PIN` | 需启用 ssh 特性。填写事先核对的主机指纹，再输入无口令测试私钥路径。旧版书签缺指纹时一并输入指纹和路径。该命令使用单跳公钥。原生版书签登录与旧版凭据兼容性见 [SSH 说明](../../../TERMINAL.md#ssh) |
 
 地址、端口和设备均为示例。Telnet 和裸 TCP 没有传输加密。串口、RFC 2217 和裸 TCP 调整本地网格时不向设备注入窗口控制字节。此阶段的基线为手动重连。当前 SSH 会话另支持密码、跳板机、MFA 和自动重连。
 
 ## 数据与实现边界
 
-- [布局树](../../../native/src/layout.rs)只维护几何与索引，[工作区](../../../native/src/workspace.rs)持有会话实体。隐藏标签继续解析输出。调整比例限制在 15% 至 85%。
-- [预览快照](../../../native/src/profile.rs)读取 v1 的 tabs、paneLayout、focusedPaneId 和 activeTabId。去重、折叠失效引用、排除临时协助和中继会话。额外的 nativeGroups 记录每组分屏。恢复时本地 Shell 重新启动，外部会话离线等待手动重连。不会恢复进程或历史输出。
+- [布局树](../../../src/layout.rs)只维护几何与索引，[工作区](../../../src/workspace.rs)持有会话实体。隐藏标签继续解析输出。调整比例限制在 15% 至 85%。
+- [预览快照](../../../src/profile.rs)读取 v1 的 tabs、paneLayout、focusedPaneId 和 activeTabId。去重、折叠失效引用、排除临时协助和中继会话。额外的 nativeGroups 记录每组分屏。恢复时本地 Shell 重新启动，外部会话离线等待手动重连。不会恢复进程或历史输出。
 - 默认文件是 Windows 的 `%LOCALAPPDATA%/auraterm/workspace.json` 或 Linux 的 `$XDG_CONFIG_HOME/auraterm/workspace.json`，未设置 XDG 时使用 `~/.config`。最多 100 个会话、8 MiB。写入同目录临时文件，刷盘后替换，拒绝覆盖没有工作区标记的文件。Unix 新文件权限 0600。
 - 保留非敏感设置、书签和会话扩展数据，过滤密码、私钥、口令、自动登录规则和连接后命令等字段。快照仍包含主机、用户名、路径、标题和未知扩展字段，需按私人配置保管。没有云同步、旧版回写或配置降级导出。
-- [协议适配](../../../native/src/transport.rs)通过[串口链路](../../../native/src/serial_link.rs)处理串口读写。当前应用和服务通过[协议库](../../../native/protocols/src/lib.rs)共用串口参数、RFC 2217 和 [Telnet 编解码](../../../native/protocols/src/telnet_codec.rs)。网络和串口 I/O 在工作线程执行。输入采用 128 条有界命令队列，连接事件队列容量 32，队满时反馈错误。SSH 沿用固定指纹认证路径。
+- [协议适配](../../../src/transport.rs)通过[串口链路](../../../src/serial_link.rs)处理串口读写。当前应用和服务通过[协议库](../../../crates/protocols/src/lib.rs)共用串口参数、RFC 2217 和 [Telnet 编解码](../../../crates/protocols/src/telnet_codec.rs)。网络和串口 I/O 在工作线程执行。输入采用 128 条有界命令队列，连接事件队列容量 32，队满时反馈错误。SSH 沿用固定指纹认证路径。
 
 ## 回归记录
 
@@ -58,25 +58,25 @@ cargo run --manifest-path native/Cargo.toml --locked --features ssh -- --profile
 | 实际桌面事件 | 未单独运行 X11 脚本 | xdotool 导入样本、交换窗格、分隔比例从 37% 拖至 50%、保存、正常关闭、重启恢复后台标签和焦点、输入 TCP 命令、双次连接收发、断开通过 |
 | 本地串口 | 未接物理测试对 | 同一 TTY 对两次打开、TX/RX、调整网格、关闭和关闭后拒绝写入通过 |
 
-[集成测试](../../../native/tests/p2.rs)对 TCP、Telnet 和 RFC 2217 各执行两次连接、输入、resize、对端断开和关闭，检查原始字节、IAC 转义、NAWS 和串口参数协商。[SSH 测试](../../../native/src/ssh/tests.rs)在同一监听端口和同一临时主机密钥上两次完成认证、PTY、尺寸回显、中文输入和关闭，并拒绝不匹配指纹。两端忽略的是需要独立在线设备的 RFC 2217 互操作测试。未验证真实串口电气行为、第三方设备、macOS P2 或物理桌面性能。
+[集成测试](../../../tests/p2.rs)对 TCP、Telnet 和 RFC 2217 各执行两次连接、输入、resize、对端断开和关闭，检查原始字节、IAC 转义、NAWS 和串口参数协商。[SSH 测试](../../../src/ssh/tests.rs)在同一监听端口和同一临时主机密钥上两次完成认证、PTY、尺寸回显、中文输入和关闭，并拒绝不匹配指纹。两端忽略的是需要独立在线设备的 RFC 2217 互操作测试。未验证真实串口电气行为、第三方设备、macOS P2 或物理桌面性能。
 
 本轮发现并修复 X11 窗口管理器关闭时重入 GPUI 平台对象的问题。现在等当前关闭回调返回，再检查是否仍有窗口并退出。自动化脚本两次通过 Alt+F4 正常关闭，校验退出码。
 
 ```sh
-cargo test --locked --manifest-path native/Cargo.toml --all-features
-cargo clippy --locked --manifest-path native/Cargo.toml --all-features --all-targets -- -D warnings
+cargo test --locked --all-features
+cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo test --locked --manifest-path crates/terminal-model/Cargo.toml
-cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --window-smoke
-cargo run --locked --manifest-path native/Cargo.toml --features ssh -- --p2-smoke
+cargo run --locked --features ssh -- --window-smoke
+cargo run --locked --features ssh -- --p2-smoke
 ```
 
-Linux 另需 Xvfb、xfwm4、xdotool、D-Bus 和 Python 3。在独立 X11 测试显示器运行[交互脚本](../../../native/tests/workspace_x11.py)，要求默认 1100 × 720 窗口、100% 缩放。脚本使用临时预览目录和回环监听端口。
+Linux 另需 Xvfb、xfwm4、xdotool、D-Bus 和 Python 3。在独立 X11 测试显示器运行[交互脚本](../../../tests/workspace_x11.py)，要求默认 1100 × 720 窗口、100% 缩放。脚本使用临时预览目录和回环监听端口。
 
 ```sh
-cargo build --locked --manifest-path native/Cargo.toml --all-features
+cargo build --locked --all-features
 env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- sh -ec '
   xfwm4 --compositor=off &
   sleep 1
-  AURA_ISOLATED_X11=1 python3 native/tests/workspace_x11.py native/target/debug/auraterm
+  AURA_ISOLATED_X11=1 python3 tests/workspace_x11.py target/debug/auraterm
 '
 ```

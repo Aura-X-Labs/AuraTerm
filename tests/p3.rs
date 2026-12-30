@@ -250,7 +250,7 @@ fn ai_loopback_stream_and_cancellation() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "Run via native/tests/p3_loopback.py on an isolated Linux test host"]
+#[ignore = "Run via tests/p3_loopback.py on an isolated Linux test host"]
 fn isolated_openssh() {
     use auraterm_native::{ssh::SshPort, workflows};
     use auraterm_session_core::pty_broker::{CloseReason, LocalTerminalPort};

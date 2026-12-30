@@ -31,4 +31,4 @@ def package(binary: Path, out: Path):
 
 
 if __name__ == "__main__":
-    print(package(ROOT / "native/target/release/auraterm.exe", ROOT / "native/target/portable"), end="")
+    print(package(ROOT / "target/release/auraterm.exe", ROOT / "target/portable"), end="")

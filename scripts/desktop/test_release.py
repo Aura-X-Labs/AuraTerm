@@ -72,7 +72,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_services_report_the_application_version(self):
         # Cloud enrollment and assistance send the service crate's package version.
-        with (ROOT / "native/services/Cargo.toml").open("rb") as manifest:
+        with (ROOT / "crates/services/Cargo.toml").open("rb") as manifest:
             self.assertEqual(tomllib.load(manifest)["package"]["version"], VERSION)
 
     def test_numeric_versions(self):

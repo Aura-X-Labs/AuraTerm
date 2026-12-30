@@ -10,7 +10,7 @@ import tomllib
 
 from packages import ROOT, build, digest, local_macos, output, run, target
 
-VERSION = tomllib.loads((ROOT / "native/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 CHANNEL = "stable"
 
 

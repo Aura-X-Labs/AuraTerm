@@ -11,8 +11,8 @@ import tomllib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-NATIVE = ROOT / "native"
-OUT = NATIVE / "target/appstore"
+TARGET = ROOT / "target"
+OUT = TARGET / "appstore"
 
 
 def gpui_override():
@@ -39,13 +39,13 @@ def gpui_override():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    manifest = ["--locked", "--manifest-path", str(NATIVE / "Cargo.toml")]
+    manifest = ["--locked", "--manifest-path", str(ROOT / "Cargo.toml")]
     subprocess.run(["cargo", "fetch", *manifest, "--target", "aarch64-apple-darwin"], check=True)
     config = "paths = " + json.dumps([str(gpui_override())])
     subprocess.run(["cargo", "build", *manifest, "--config", config, "--release",
                     "--features", "mac-app-store"],
-                   env={**os.environ, "CARGO_TARGET_DIR": str(NATIVE / "target")}, check=True)
-    binary = NATIVE / "target/release/auraterm"
+                   env={**os.environ, "CARGO_TARGET_DIR": str(TARGET)}, check=True)
+    binary = TARGET / "release/auraterm"
     if subprocess.check_output(["lipo", "-archs", binary]).strip() != b"arm64":
         raise SystemExit("Expected an arm64 executable")
     data = binary.read_bytes()

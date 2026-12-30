@@ -14,7 +14,7 @@ import time
 def main():
     if os.geteuid() == 0:
         raise SystemExit("Run as a normal test user")
-    with tempfile.TemporaryDirectory(prefix="aura-test-", dir=pathlib.Path.cwd() / "native" / "target") as tmp:
+    with tempfile.TemporaryDirectory(prefix="aura-test-", dir=pathlib.Path.cwd() / "target") as tmp:
         root = pathlib.Path(tmp)
         for key in ("host", "client"):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(root / key)], check=True)
@@ -49,7 +49,7 @@ Subsystem sftp internal-sftp
                 raise RuntimeError("Test SSH service exited")
             env = dict(os.environ, AURA_P3_FIXTURE=tmp, AURA_P3_PORT=str(port),
                        AURA_P3_USER=user, AURA_P3_PIN=pin)
-            subprocess.run(["cargo", "test", "--manifest-path", "native/Cargo.toml",
+            subprocess.run(["cargo", "test", "-p", "auraterm",
                             "--all-features", "--locked", "--test", "p3", "--",
                             "--ignored", "isolated_openssh", "--nocapture"],
                            env=env, check=True, timeout=180)

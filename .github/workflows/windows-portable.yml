@@ -21,8 +21,6 @@ jobs:
           python-version: '3.13'
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: . -> native/target
       - name: Locate Windows SDK shader compiler
         shell: pwsh
         run: |
@@ -37,6 +35,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-portable
-          path: native/target/portable/
+          path: target/portable/
           if-no-files-found: error
           retention-days: 14

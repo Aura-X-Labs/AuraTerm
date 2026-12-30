@@ -9,11 +9,11 @@ publish = false
 app-store = []
 
 [dependencies]
-auraterm-command = { path = "command" }
+auraterm-command = { path = "../command" }
 auraterm-protocols = { workspace = true, features = ["ssh"] }
 inventory = "0.3"
 tempfile = "3"
-auraterm-session-core = { path = "../../crates/session-core" }
+auraterm-session-core = { path = "../session-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1.21.0", features = ["v4"] }

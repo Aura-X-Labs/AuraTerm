@@ -143,8 +143,8 @@ def main():
     args = parser.parse_args()
     if args.output and args.output.exists():
         parser.error("refusing to overwrite an existing report")
-    changes = probe("git", "status", "--porcelain", "--", "native", "crates",
-                    "Cargo.toml", "Cargo.lock", ".cargo", "scripts/gpui-baseline/p0.py")
+    changes = probe("git", "status", "--porcelain", "--", "src", "tests", "icons", "compat",
+                    "crates", "Cargo.toml", "Cargo.lock", ".cargo", "scripts/gpui-baseline/p0.py")
     report = {
         "schema": 1, "passed": False, "utc": datetime.now(timezone.utc).isoformat(),
         "commit": probe("git", "rev-parse", "HEAD"),

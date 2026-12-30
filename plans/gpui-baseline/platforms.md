@@ -16,9 +16,9 @@
 
 | 对象 | 版本依据 | 复测方式 |
 |---|---|---|
-| 原生客户端 | [原生清单](../../native/Cargo.toml) 声明 Rust 1.93，采用 2024 版语法。[锁文件](../../Cargo.lock) 固定 GPUI 0.2.2、alacritty_terminal 0.26.0。后者声明 Rust 1.85，GPUI 未单独声明。 | [P0 工作流](../../.github/workflows/gpui-p0.yml) 在[三个目标上用 Rust 1.93.0 编译并开窗](results/README.md)。这是锁定依赖和默认功能下的项目支持下限。另有 Windows 1.93.1 和上表 1.101.0 的构建。 |
+| 原生客户端 | [原生清单](../../Cargo.toml) 声明 Rust 1.93，采用 2024 版语法。[锁文件](../../Cargo.lock) 固定 GPUI 0.2.2、alacritty_terminal 0.26.0。后者声明 Rust 1.85，GPUI 未单独声明。 | [P0 工作流](../../.github/workflows/gpui-p0.yml) 在[三个目标上用 Rust 1.93.0 编译并开窗](results/README.md)。这是锁定依赖和默认功能下的项目支持下限。另有 Windows 1.93.1 和上表 1.101.0 的构建。 |
 | 稳定版 Rust | [稳定版清单](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/src-tauri/Cargo.toml) 未声明项目下限。Tauri 2.11.5 自身声明 1.77.2，锁定的 `time` 0.3.55、`darling` 0.23.0 等已要求 1.88。 | Windows 本地已使用 1.93.1 构建，三平台可按上表复现。尚未测出稳定版各平台最早能完整编译的补丁版本。 |
-| 稳定版前端和 JS 对照 | [锁文件](../../package-lock.json) 中 Vite 8.2.2 和 jsdom 29.1.1 的 Node 范围交集为 `^20.19.0 \|\| ^22.13.0 \|\| >=24.0.0`。 | 完整复测使用 Node 24 和 `npm ci`。本地对照已使用 Node 20.20.0、npm 10.8.2。仅编译 GPUI 时无需前端。 |
+| 稳定版前端和 JS 对照 | [0.4.2 的锁文件](https://github.com/Aura-X-Labs/AuraTerm/blob/d6ed0e91b05fafa3a7727c4621a78aa4f6dd6c02/package-lock.json) 中 Vite 8.2.2 和 jsdom 29.1.1 的 Node 范围交集为 `^20.19.0 \|\| ^22.13.0 \|\| >=24.0.0`。 | 完整复测使用 Node 24 和 `npm ci`。本地对照已使用 Node 20.20.0、npm 10.8.2。仅编译 GPUI 时无需前端。 |
 | P0 脚本 | Linux 的环境探测使用 Python 3.10 起提供的 `platform.freedesktop_os_release()`。 | CI 统一使用 Python 3.13，Ubuntu 24.04 另测了 3.12.3。记录完整版本及 `rustc -vV`、`cargo -V`、`node -v`、`npm -v`。 |
 
 对照提交与原生程序两个 Cargo 锁文件中的第三方包，逐个按包名和精确版本核对 crates.io 索引的 `rust_version`。两组显式要求的最大值均为 1.88，原生依赖中包括 `home` 0.5.12 和 ICU 2.3 系列。锁文件也包含其他目标和可选依赖，部分包省略了 [rust-version](https://doc.rust-lang.org/cargo/reference/rust-version.html)。复查特定平台时，在对应源码目录运行 `cargo metadata --locked --format-version 1 --filter-platform <目标> --manifest-path <清单>`，按 `resolve.nodes` 过滤 `packages`，最终以选定工具链的编译记录为准。

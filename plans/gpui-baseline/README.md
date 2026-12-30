@@ -72,7 +72,7 @@ python ../AuraTerm-baseline-tools/scripts/gpui-baseline/reference.py .
 | macOS arm64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [虚拟 Metal 四屏通过](results/README.md)，实机 IME 和实际呈现待测 |
 | Linux x64 | 待测 | 待测 | 已验证离线行序，资源与定速待测 | [X11 软件渲染四屏通过](results/README.md)，物理 GPU、Wayland、IME 和实际呈现待测 |
 
-每台机器单独建立记录。稳定版在 `AuraTerm-042` 工作树中运行 `npm ci --ignore-scripts` 和 `npm run tauri build -- --no-bundle`，原生版在 `AuraTerm-baseline-tools` 工作树中运行 `cargo build --manifest-path native/Cargo.toml --release --locked --features ssh`。下文的 Python 命令均在工具工作树中执行。使用分开的测试系统账号或配置目录，禁用同步，避免访问个人密钥和书签。每轮交替启动顺序，固定 CPU 电源策略、缩放、分辨率、刷新率、字体与实际字号、历史、行列数、shell 及编译优化级别。记录启动参数和测量工具误差。
+每台机器单独建立记录。稳定版在 `AuraTerm-042` 工作树中运行 `npm ci --ignore-scripts` 和 `npm run tauri build -- --no-bundle`，原生版在 `AuraTerm-baseline-tools` 工作树中运行 `cargo build --release --locked --features ssh`。下文的 Python 命令均在工具工作树中执行。使用分开的测试系统账号或配置目录，禁用同步，避免访问个人密钥和书签。每轮交替启动顺序，固定 CPU 电源策略、缩放、分辨率、刷新率、字体与实际字号、历史、行列数、shell 及编译优化级别。记录启动参数和测量工具误差。
 
 1. 冷、热各至少 10 次。冷启动在重启并稳定后首次打开，热启动先预热再完全退出。记录启动请求、首帧、首个可输入提示符三时点。用无个人启动脚本的固定 shell，对照提示符后能立即输入。统计从启动请求至可输入提示符的时间，首帧另存。
 2. 在会话中运行 `python scripts/gpui-baseline/workload.py echo`。等待 READY，依次循环输入 a 到 z 的单个按键，逐个等对应编号与字符**显示**后再输入下一个。500 次后自动退出，Esc 可中断。通过同一时间源的输入事件与呈现轨迹或高速录像计时，禁止用程序收到字符或写入 stdout 的时刻代替显示。漏号、错屏、重复时保留轨迹并判正确性失败。
