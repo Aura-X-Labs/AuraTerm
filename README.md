@@ -10,7 +10,7 @@
 
 **[中文文档](README_CN.md)** · [Website](https://auraxlab.com) · [Download](https://auraxlab.com/download/auraterm/latest) · [User Manual](https://auraxlab.com/docs) · [Changelog](Changelog.md)
 
-AuraTerm is a native terminal built with Rust, GPUI and alacritty_terminal. [AuraTerm 0.5.4](Changelog.md#054) adds a Windows menu bar above the session tabs and a session list for narrow windows. Back up your workspace before upgrading.
+AuraTerm is a native terminal built with Rust, GPUI and alacritty_terminal. [AuraTerm 0.5.5](Changelog.md#055) improves menus on macOS and Windows, keeps commands on the focused pane and lets you review synced output rules before they take effect. Back up your workspace before upgrading.
 
 ## Quick start
 
