@@ -68,6 +68,9 @@
 //! passphrase) are detected on pull and handed to the one-time migration in
 //! `cloud_sync_legacy.rs`; they are never overwritten silently.
 
+mod draft;
+pub use draft::{NativeSettings, SettingsDraft};
+
 use crate::account::auraxlab_origin;
 use crate::connections::{self, SavedConnection};
 use crate::encryption::{self, CredentialStore, MasterPasswordState, StoredCredential};
@@ -674,6 +677,13 @@ pub(crate) trait SyncStore {
     fn bookmark_file_exists(&self) -> Result<bool, String>;
     fn write_bookmarks(&self, items: &[SavedConnection]) -> Result<(), String>;
     fn settings_subset(&self) -> Result<Value, String>;
+    fn merge_incoming_settings(
+        &self,
+        base: Option<&Value>,
+        remote: &Value,
+    ) -> Result<crate::sync_merge::SettingsMerge, String> {
+        Ok(merge_settings(base, &self.settings_subset()?, remote))
+    }
     /// Returns whether any synced key actually changed.
     fn apply_settings_subset(&self, subset: &Value) -> Result<bool, String>;
     async fn known_hosts(&self) -> Result<HashMap<String, String>, String>;
@@ -694,11 +704,24 @@ pub(crate) trait SyncStore {
 pub(crate) struct AppStore<'a> {
     app: &'a ServiceContext,
     master_state: &'a MasterPasswordState,
+    staged: bool,
 }
 
 impl<'a> AppStore<'a> {
     pub(crate) fn new(app: &'a ServiceContext, master_state: &'a MasterPasswordState) -> Self {
-        Self { app, master_state }
+        Self {
+            app,
+            master_state,
+            staged: false,
+        }
+    }
+
+    fn staged(app: &'a ServiceContext, master_state: &'a MasterPasswordState) -> Self {
+        Self {
+            app,
+            master_state,
+            staged: true,
+        }
     }
 }
 
@@ -716,10 +739,36 @@ impl SyncStore for AppStore<'_> {
     }
 
     fn settings_subset(&self) -> Result<Value, String> {
+        if self.staged {
+            return Ok(json!(SettingsDraft::load(self.app)?.proposed));
+        }
         extract_settings_subset(self.app)
     }
 
+    fn merge_incoming_settings(
+        &self,
+        base: Option<&Value>,
+        remote: &Value,
+    ) -> Result<crate::sync_merge::SettingsMerge, String> {
+        let local = self.settings_subset()?;
+        if !self.staged {
+            return Ok(merge_settings(base, &local, remote));
+        }
+        // The serialized native subset includes every managed key, even defaults.
+        // Omitted keys belong to other clients, not local deletions.
+        let mut managed = serde_json::Map::new();
+        for key in local.as_object().unwrap().keys() {
+            if let Some(value) = remote.get(key) {
+                managed.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(merge_settings(base, &local, &Value::Object(managed)))
+    }
+
     fn apply_settings_subset(&self, subset: &Value) -> Result<bool, String> {
+        if self.staged {
+            return SettingsDraft::merge_into_copy(self.app, subset);
+        }
         apply_settings_subset(self.app, subset)
     }
 
@@ -1227,11 +1276,8 @@ async fn reconcile(
     )?;
 
     if let (true, Some(remote)) = (config.include_settings, &theirs.settings) {
-        let merged = merge_settings(
-            base.and_then(|b| b.settings.as_ref()),
-            &store.settings_subset()?,
-            remote,
-        );
+        let merged =
+            store.merge_incoming_settings(base.and_then(|b| b.settings.as_ref()), remote)?;
         result
             .conflicts
             .extend(merged.conflicts.into_iter().map(|c| SyncConflict {
@@ -1772,7 +1818,9 @@ pub async fn cloud_sync_pull(
     let _sync = exclusive().await;
     let mut config = load_config(&app)?;
     ensure_signed_in(&config)?;
-    pull_only(&AppStore::new(&app, &master_state), &mut config, replace).await
+    // Check the durable review barrier before fetching or changing bookmarks.
+    SettingsDraft::load(&app)?;
+    pull_only(&AppStore::staged(&app, &master_state), &mut config, replace).await
 }
 
 #[crate::command]
@@ -1784,8 +1832,9 @@ pub async fn cloud_sync_now(
     let _sync = exclusive().await;
     let mut config = load_config(&app)?;
     ensure_signed_in(&config)?;
+    SettingsDraft::load(&app)?;
     sync_now(
-        &AppStore::new(&app, &master_state),
+        &AppStore::staged(&app, &master_state),
         &mut config,
         confirm_deletes.unwrap_or(false),
     )

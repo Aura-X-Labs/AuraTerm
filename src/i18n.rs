@@ -224,6 +224,10 @@ impl Language {
             "Bell" => "响铃",
             "Notification" => "通知",
             "Automatic reply" => "自动回复",
+            "Check automatic replies before applying" => {
+                "应用后规则可能自动向终端写入文本，请确认规则来源可信"
+            }
+            "AI provider or endpoint changed" => "AI 服务商或服务地址已更改",
             "Cooldown (ms)" => "冷却时间（毫秒）",
             "AI assistant" => "AI 助手",
             "Provider" => "服务商",
@@ -893,6 +897,14 @@ impl Language {
             "Allow view" => "允许查看",
             "Deny" => "拒绝",
             "Grant 60s" => "授权 60 秒",
+            "Grant browser" => "授权网页端",
+            "Enter the browser connection ID for this temporary share" => {
+                "输入本次临时分享中网页显示的连接 ID"
+            }
+            "Browser approved for this temporary share" => "已授权网页端，仅限本次临时分享",
+            "No matching browser controller on this pane" => "当前窗格没有匹配的网页控制连接",
+            "No active share" => "当前窗格未分享",
+            "Remote input is disabled or expired" => "远程输入已关闭或已过期",
             "Request control" => "请求控制",
             "Release" => "释放控制",
             "Extend" => "延长",
@@ -951,8 +963,8 @@ impl Language {
             "Enter account password and press Enter to PERMANENTLY DELETE this account. Esc cancels." => {
                 "输入账号密码后按回车将永久删除账号，按 Esc 取消"
             }
-            "Type SYNC to merge workspace bookmarks and display preferences with your account" => {
-                "输入 SYNC 将工作区书签和显示偏好与账号合并"
+            "Type SYNC to merge bookmarks, display, output rules, AI and file settings with your account" => {
+                "输入 SYNC 将书签、显示、输出规则、AI 和文件设置与账号合并"
             }
             "Type CONFIRM DELETES only after reviewing the pending deletions" => {
                 "检查待删除项后输入 CONFIRM DELETES"
@@ -960,8 +972,8 @@ impl Language {
             "Type PULL to retrieve a copy into isolated staging" => {
                 "输入 PULL 将副本拉取到隔离的临时目录"
             }
-            "Type APPLY to save staged bookmarks and display settings" => {
-                "输入 APPLY 应用并保存暂存的书签和显示设置"
+            "Type APPLY to save the reviewed bookmarks and settings" => {
+                "输入 APPLY 保存已审核的书签和设置"
             }
             "Group | label | SHARE · 24 hours, one redemption" => {
                 "分组 | 标签 | SHARE · 24 小时有效，仅可兑换一次"

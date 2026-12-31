@@ -70,7 +70,7 @@ fn schema(cmd: &str) -> &'static [Spec] {
         "import" => &[("Preview plan ID", Text), ("Type IMPORT to confirm", Text)],
         "subscribe" => &[("Share code", Secret), ("Bundle ID", Text), ("Label", Text)],
         "join" => &[("Invitation code", Secret), ("Display name", Text)],
-        "grant" | "relay-grant" => &[("Connection ID", Text), CONTROL],
+        "grant" | "relay-grant" | "console-grant" => &[("Connection ID", Text), CONTROL],
         "attach" => &[("Device ID", Text), ("Session ID", Text)],
         "attach-control" => &[("Device ID", Text), ("Session ID", Text), CONTROL],
         "ask" | "ask-context" => &[("Question", Text)],
@@ -512,6 +512,7 @@ impl Desktop {
             "import" => "Credentials and commands will be excluded",
             "enable" => "Enroll this device in the console",
             "grant" | "relay-grant" => "Grant 60s",
+            "console-grant" => "Enter the browser connection ID for this temporary share",
             _ => "",
         };
         let dialog = div()

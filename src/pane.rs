@@ -219,6 +219,8 @@ impl Pane {
     pub fn new(
         broker: Arc<PtyBroker>,
         request: OpenTerminalRequest,
+        record: serde_json::Value,
+        #[cfg(feature = "workflows")] prefs: Option<&auraterm_native::workflows::PanePreferences>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::bounded(1);
@@ -232,9 +234,24 @@ impl Pane {
             }
         })
         .detach();
+        #[cfg(feature = "workflows")]
+        let mut initial = None;
+        let session = Session::start_notifying_with(
+            broker,
+            request,
+            move || signal.request(&tx),
+            #[cfg(feature = "workflows")]
+            |stream| initial = prefs.map(|prefs| stream.configure_rules(&record, prefs)),
+        );
+        #[cfg(feature = "workflows")]
+        if initial.is_some()
+            && let Some(prefs) = prefs
+        {
+            Self::auto_share(&session.id, &record, prefs);
+        }
         Self {
             device: None,
-            record: serde_json::json!({"id":auraterm_native::profile::unique_id(),"title":"Local","session":{"protocol":"local"}}),
+            record,
             target: false,
             recipients: vec![],
             broadcast_error: None,
@@ -262,12 +279,12 @@ impl Pane {
             reported_button: None,
             batch: true,
             #[cfg(feature = "workflows")]
-            highlights: vec![],
+            configured: initial.is_some(),
             #[cfg(feature = "workflows")]
-            configured: false,
+            highlights: initial.unwrap_or_default(),
             language: Default::default(),
             focus: cx.focus_handle(),
-            session: Session::start_notifying(broker, request, move || signal.request(&tx)),
+            session,
             pending,
             smoke_marker: None,
             painted: false,
@@ -287,6 +304,33 @@ impl Pane {
         }
     }
 
+    #[cfg(feature = "workflows")]
+    fn auto_share(
+        id: &str,
+        record: &serde_json::Value,
+        prefs: &auraterm_native::workflows::PanePreferences,
+    ) {
+        if prefs.auto_share
+            && record["session"]["startOffline"] != true
+            && let Some(flow) = auraterm_native::workflows::current()
+        {
+            flow.auto_share(id, record);
+        }
+    }
+
+    #[cfg(feature = "workflows")]
+    pub fn configure_services(&mut self, prefs: &auraterm_native::workflows::PanePreferences) {
+        if let Some(flow) = auraterm_native::workflows::current()
+            && let Ok(stream) = flow.stream(&self.session.id)
+        {
+            self.highlights = stream.configure_rules(&self.record, prefs);
+            if !self.configured {
+                Self::auto_share(&self.session.id, &self.record, prefs);
+            }
+            self.configured = true;
+        }
+    }
+
     pub fn configure(
         &mut self,
         settings: &serde_json::Value,
@@ -295,20 +339,6 @@ impl Pane {
         language: crate::i18n::Language,
         text_system: &gpui::TextSystem,
     ) {
-        #[cfg(feature = "workflows")]
-        if let Some(flow) = auraterm_native::workflows::current()
-            && let Ok(stream) = flow.stream(&self.session.id)
-            && let Ok(s) = auraterm_services::settings::get_settings(flow.app.clone())
-        {
-            self.highlights = stream.configure_rules(&self.record, &s);
-            if !self.configured
-                && s.auto_share_to_cloud
-                && self.record["session"]["startOffline"] != true
-            {
-                flow.auto_share(&self.session.id, &self.record);
-            }
-            self.configured = true;
-        }
         self.language = language;
         self.family = terminal_font(settings["fontFamily"].as_str(), |name| {
             is_monospace(text_system, name)
@@ -459,6 +489,22 @@ impl Pane {
         } else {
             false
         }
+    }
+
+    pub(crate) fn auxiliary_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let action = match e.button {
+            MouseButton::Middle => MouseAction::MiddlePress,
+            MouseButton::Right => MouseAction::RightPress,
+            _ => return false,
+        };
+        if self.mouse(action, self.cell(e.position), e.modifiers, 1) {
+            self.reported_button = Some(e.button);
+            return true;
+        }
+        if e.button == MouseButton::Middle && self.middle_paste {
+            let _ = self.paste(cx);
+        }
+        false
     }
 
     fn release_button(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -984,38 +1030,6 @@ impl Render for Pane {
             .px(px(8.))
             .overflow_hidden()
             .bg(rgb(self.background))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                    this.focus.focus(w);
-                    if this.mouse(
-                        MouseAction::MiddlePress,
-                        this.cell(e.position),
-                        e.modifiers,
-                        1,
-                    ) {
-                        this.reported_button = Some(MouseButton::Middle);
-                        cx.stop_propagation();
-                    } else if this.middle_paste {
-                        let _ = this.paste(cx);
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                    if this.mouse(
-                        MouseAction::RightPress,
-                        this.cell(e.position),
-                        e.modifiers,
-                        1,
-                    ) {
-                        this.focus.focus(w);
-                        this.reported_button = Some(MouseButton::Right);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::release_button))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::release_button))
             .track_focus(&self.focus)
@@ -1031,7 +1045,7 @@ impl Render for Pane {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
                     this.clear_preview(cx);
                     this.interaction = this.interaction.wrapping_add(1);
                     this.multi_click = false;
@@ -1044,7 +1058,6 @@ impl Render for Pane {
                         cx.stop_propagation();
                         return;
                     }
-                    this.focus.focus(window);
                     let pos = this.cell(e.position);
                     this.selection = if this.mouse(MouseAction::Press, pos, e.modifiers, 1) {
                         None

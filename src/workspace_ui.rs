@@ -496,31 +496,23 @@ impl Ui {
             false
         }
     }
-    fn configure(&self, p: &Entity<Pane>, cx: &mut App) {
-        p.update(cx, |p, cx| {
-            p.configure(
-                &self.profile.settings,
-                self.profile.font_size(),
-                self.profile.light(),
-                Language::from_settings(&self.profile.settings),
-                cx.text_system(),
-            );
-            cx.notify()
-        });
+    pub(super) fn pane_config(&self, refresh_services: bool) -> PaneConfig<'_> {
+        // Display changes never need disk access or a reset of the output matchers.
+        #[cfg(feature = "workflows")]
+        let prefs = auraterm_native::workflows::current()
+            .filter(|_| refresh_services)
+            .and_then(|flow| flow.pane_preferences().ok());
+        #[cfg(not(feature = "workflows"))]
+        let _ = refresh_services;
+        PaneConfig {
+            profile: &self.profile,
+            language: Language::from_settings(&self.profile.settings),
+            #[cfg(feature = "workflows")]
+            prefs,
+        }
     }
     pub fn local(&self, broker: &Arc<PtyBroker>, next: &mut usize, cx: &mut App) -> Entity<Pane> {
-        let p = start_pane(
-            broker,
-            next,
-            None,
-            self.profile.settings["shellPath"].as_str(),
-            cx,
-        );
-        if MAC_SANDBOX {
-            p.update(cx, |p, _| p.record["title"] = json!("New connection"));
-        }
-        self.configure(&p, cx);
-        p
+        self.pane_config(true).local(broker, next, cx)
     }
     pub fn launch(
         &self,
@@ -529,43 +521,93 @@ impl Ui {
         next: &mut usize,
         cx: &mut App,
     ) -> Workspace<Entity<Pane>> {
+        let config = self.pane_config(true);
         let Some(records) = tabs else {
-            return Workspace::new(self.local(broker, next, cx));
+            return Workspace::new(config.local(broker, next, cx));
         };
         records.map(|record| {
             let session = &record["session"];
-            let p = if session["protocol"] == "local" && session["startOffline"] != true {
-                let cwd = session["cwd"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                start_pane(
-                    broker,
-                    next,
-                    cwd,
-                    self.profile.settings["shellPath"].as_str(),
-                    cx,
-                )
+            if session["protocol"] == "local" && session["startOffline"] != true {
+                config.start(broker, next, record.clone(), cx)
             } else {
-                new_pane(
+                config.start(
                     &make_broker(Endpoint::Inactive("Offline · Reconnect to start".into())),
                     next,
+                    record.clone(),
                     cx,
                 )
-            };
-            p.update(cx, |p, _| {
-                p.record = record.clone();
-                if MAC_SANDBOX && session["protocol"] == "local" {
-                    p.record["title"] = json!("New connection");
-                }
-            });
-            self.configure(&p, cx);
-            p
+            }
         })
     }
 }
 
+// One snapshot per launch, split batch or preferences refresh.
+pub(super) struct PaneConfig<'a> {
+    profile: &'a Profile,
+    language: Language,
+    #[cfg(feature = "workflows")]
+    prefs: Option<auraterm_native::workflows::PanePreferences>,
+}
+
+impl PaneConfig<'_> {
+    pub(super) fn local(
+        &self,
+        broker: &Arc<PtyBroker>,
+        next: &mut usize,
+        cx: &mut App,
+    ) -> Entity<Pane> {
+        self.start(broker, next, local_record(), cx)
+    }
+
+    fn start(
+        &self,
+        broker: &Arc<PtyBroker>,
+        next: &mut usize,
+        mut record: Value,
+        cx: &mut App,
+    ) -> Entity<Pane> {
+        if MAC_SANDBOX && record["session"]["protocol"] == "local" {
+            record["title"] = json!("New connection");
+        }
+        let pane = start_pane(
+            broker,
+            next,
+            self.profile.settings["shellPath"].as_str(),
+            record,
+            #[cfg(feature = "workflows")]
+            self.prefs.as_ref(),
+            cx,
+        );
+        pane.update(cx, |p, cx| self.display(p, cx));
+        pane
+    }
+
+    fn display(&self, pane: &mut Pane, cx: &mut Context<Pane>) {
+        pane.configure(
+            &self.profile.settings,
+            self.profile.font_size(),
+            self.profile.light(),
+            self.language,
+            cx.text_system(),
+        );
+        cx.notify();
+    }
+}
+
 impl Desktop {
+    fn refresh_panes(&self, refresh_services: bool, cx: &mut App) {
+        let config = self.ui.pane_config(refresh_services);
+        for pane in self.tabs.tabs.iter().flat_map(|t| &t.panes) {
+            pane.update(cx, |p, cx| {
+                #[cfg(feature = "workflows")]
+                if let Some(prefs) = &config.prefs {
+                    p.configure_services(prefs);
+                }
+                config.display(p, cx)
+            });
+        }
+    }
+
     fn disarm(&mut self, cx: &mut Context<Self>) {
         if self.ui.live {
             self.tabs.focused().update(cx, |p, cx| {
@@ -794,30 +836,15 @@ impl Desktop {
             c["hostFingerprint"] = json!(route.target.host_fingerprint);
             c["jumpHosts"] = json!(route.jump_hosts);
         }
-        let cwd = if target == Endpoint::Local {
-            record["session"]["cwd"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        } else {
-            None
-        };
-        let p = start_pane(
-            &broker,
-            &mut self.next,
-            cwd,
-            self.ui.profile.settings["shellPath"].as_str(),
-            cx,
-        );
+        let p = self
+            .ui
+            .pane_config(true)
+            .start(&broker, &mut self.next, record, cx);
         #[cfg(feature = "ssh")]
         if let Some(rx) = prompts {
             Self::watch_login(p.downgrade(), rx, w, cx);
         }
-        p.update(cx, |pane, _| {
-            pane.record = record;
-            pane.device = device;
-        });
-        self.ui.configure(&p, cx);
+        p.update(cx, |pane, _| pane.device = device);
         self.track_recent(&p, target, plan.bookmark, cx);
         let placeholder =
             MAC_SANDBOX && self.tabs.focused().read(cx).record["session"]["protocol"] == "local";
@@ -1208,11 +1235,7 @@ impl Desktop {
                     }
                     _ => unreachable!(),
                 }
-                for t in &self.tabs.tabs {
-                    for p in &t.panes {
-                        self.ui.configure(p, cx)
-                    }
-                }
+                self.refresh_panes(false, cx);
             }
         }
         Ok(())
@@ -1377,6 +1400,37 @@ fn title(p: &Entity<Pane>, cx: &App) -> String {
 }
 
 impl Desktop {
+    // Move GPUI focus and the workspace target together before a paste or
+    // terminal mouse report. Changing panes also disarms the old broadcast.
+    fn terminal_press(
+        &mut self,
+        target: gpui::EntityId,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The layout may have changed since the last draw. Never paste into
+        // a replacement session that happens to occupy the old slot.
+        let tab = self.tabs.current();
+        let Some(i) = tab.panes.iter().position(|p| p.entity_id() == target) else {
+            self.tabs.focused().read(cx).focus.focus(w);
+            return;
+        };
+        if tab.focus != i || self.ui.form.is_some() {
+            self.act(Action::Focus(i), w, cx);
+        } else {
+            self.tabs.focused().read(cx).focus.focus(w);
+        }
+        if matches!(e.button, MouseButton::Middle | MouseButton::Right) {
+            let pane = self.tabs.focused();
+            let reported = pane.update(cx, |p, cx| p.auxiliary_press(e, cx));
+            if !reported && e.button == MouseButton::Right {
+                let link = pane.read(cx).link_at(e.position);
+                self.show_pane_menu(i, e.position, link, w, cx);
+            }
+        }
+    }
+
     fn begin_move(
         &mut self,
         tab: usize,
@@ -1727,6 +1781,7 @@ impl Render for Desktop {
         let (leaves, bars) = tab.tree.geometry();
         for (i, r) in leaves {
             let pane = &tab.panes[i];
+            let target = pane.entity_id();
             let active = tab.focus == i;
             let marked = pane.read(cx).target;
             #[cfg(feature = "workflows")]
@@ -1848,6 +1903,10 @@ impl Render for Desktop {
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
+                        .on_any_mouse_down(cx.listener(move |d, e, w, cx| {
+                            cx.stop_propagation();
+                            d.terminal_press(target, e, w, cx);
+                        }))
                         .child(pane.clone()),
                 ),
             );
@@ -1966,6 +2025,60 @@ impl Render for Desktop {
 
 // Separate process so the test exercises the platform IME, focus and real PTYs.
 impl Desktop {
+    #[cfg(feature = "workflows")]
+    fn pane_pointer_smoke(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // The four restored panes are offline and middle paste is disabled.
+        let panes = self.tabs.current().panes.clone();
+        for i in [0, 3] {
+            self.command(Cmd::Mark(i), w, cx);
+            let mut screen = panes[i].read(cx).session.screen.lock_recover();
+            screen.model.feed(b"keep");
+        }
+        self.command(Cmd::Broadcast, w, cx);
+        assert!(self.ui.live);
+        panes[1]
+            .read(cx)
+            .session
+            .screen
+            .lock_recover()
+            .model
+            .feed(b"\x1b[?1000hclear");
+        for (i, button) in [
+            (0, MouseButton::Middle),
+            (1, MouseButton::Right),
+            (3, MouseButton::Left),
+        ] {
+            let event = MouseDownEvent {
+                button,
+                ..Default::default()
+            };
+            self.terminal_press(panes[i].entity_id(), &event, w, cx);
+            assert!(
+                panes[i].read(cx).focus.is_focused(w),
+                "{button:?} keyboard focus"
+            );
+            assert_eq!(self.tabs.focused(), &panes[i], "{button:?} menu target");
+            assert!(
+                self.ui.menu.is_none() && !self.ui.live && panes[3].read(cx).recipients.is_empty()
+            );
+        }
+        // Shift bypasses mouse reporting. Clear must use the clicked pane
+        // and restore its keyboard focus when the context menu closes.
+        let mut event = MouseDownEvent {
+            button: MouseButton::Right,
+            ..Default::default()
+        };
+        event.modifiers.shift = true;
+        self.terminal_press(panes[1].entity_id(), &event, w, cx);
+        assert!(self.ui.menu.is_some() && panes[1].read(cx).context_text().contains("clear"));
+        self.command(Cmd::ClearScreen, w, cx);
+        assert!(panes[1].read(cx).focus.is_focused(w));
+        assert!(!panes[1].read(cx).context_text().contains("clear"));
+        assert!(panes[3].read(cx).context_text().contains("keep"));
+        self.act(Action::Focus(3), w, cx);
+        println!("AURATERM_POINTER_SMOKE middle=ok mouse_report=ok left=ok broadcast=off menu=ok");
+    }
+
     pub fn workspace_smoke(
         &mut self,
         passed: Arc<AtomicBool>,
@@ -2223,6 +2336,7 @@ impl Desktop {
                         #[cfg(feature="workflows")]
                         51=>{
                             if d.ui.form.is_some(){return false}
+                            d.ui.profile.settings["middleClickPaste"]=json!(false);
                             d.command(Cmd::Studio(studio::Op::Load(0)),w,cx);
                         }
                         #[cfg(feature="workflows")]
@@ -2230,6 +2344,7 @@ impl Desktop {
                             if d.ui.studio.page!=Some(studio::Page::Recovery) || d.tabs.tabs.len()!=2 || tab.panes.len()!=4 ||
                                tab.focus!=3 || (tab.tree.geometry().1[0].ratio-0.4).abs()>0.01 ||
                                tab.panes.iter().any(|p|!p.read(cx).session.is_closed()){return false}
+                            d.pane_pointer_smoke(w,cx);
                             let id=d.tabs.focused().entity_id();
                             d.command(Cmd::Studio(studio::Op::Reconnect(id)),w,cx);
                         }

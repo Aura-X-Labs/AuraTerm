@@ -559,11 +559,7 @@ impl Desktop {
         persist()?;
         self.ui.install_profile(next);
         if d.page != Books {
-            for t in &self.tabs.tabs {
-                for p in &t.panes {
-                    self.ui.configure(p, cx)
-                }
-            }
+            self.refresh_panes(true, cx);
         }
         Ok(())
     }

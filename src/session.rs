@@ -105,6 +105,23 @@ impl Session {
         request: OpenTerminalRequest,
         repaint: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::start_notifying_with(
+            broker,
+            request,
+            repaint,
+            #[cfg(feature = "workflows")]
+            |_| {},
+        )
+    }
+
+    /// Initialize the registered stream synchronously before opening the
+    /// transport, so rules see even a prompt emitted immediately on open.
+    pub fn start_notifying_with(
+        broker: Arc<PtyBroker>,
+        request: OpenTerminalRequest,
+        repaint: impl Fn() + Send + 'static,
+        #[cfg(feature = "workflows")] initialize: impl FnOnce(&crate::workflows::Stream),
+    ) -> Self {
         let id = request.session_id.clone();
         let ticket = broker.begin_open(&id);
         let (tx, queue) = async_channel::bounded(CAPACITY);
@@ -122,8 +139,11 @@ impl Session {
             checked_lines: None,
         }));
         #[cfg(feature = "workflows")]
-        let stream =
-            crate::workflows::current().map(|flow| flow.register(&id, &broker, lease.clone()));
+        let stream = crate::workflows::current().map(|flow| {
+            let stream = flow.register(&id, &broker, lease.clone());
+            initialize(&stream);
+            stream
+        });
         let (activity, first_activity) = async_channel::bounded(1);
         let closing = Arc::new(OnceLock::<Instant>::new());
         let trace = Arc::new(trace::Trace::default());
