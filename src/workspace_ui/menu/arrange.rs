@@ -2,7 +2,7 @@
 use super::*;
 use gpui::EntityId;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Arrange {
     New(EntityId, Edge),
     Local(EntityId, Edge),

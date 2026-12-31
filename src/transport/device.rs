@@ -7,7 +7,7 @@ use crate::{
 };
 use std::sync::{Mutex, OnceLock};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Control {
     Params(SerialParams),
     Break,

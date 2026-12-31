@@ -2,7 +2,14 @@
 use super::*;
 use gpui::{FocusHandle, ScrollHandle};
 use std::borrow::Cow;
+
+pub(super) const USER_MANUAL_URL: &str = "https://auraxlab.com/docs";
+
 mod arrange;
+#[cfg(any(windows, target_os = "macos"))]
+mod bar;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac;
 #[cfg(windows)]
 mod windows;
 pub(super) use arrange::Arrange;
@@ -15,14 +22,13 @@ pub(super) use hub::Hub;
 pub(super) enum Page {
     More,
     File,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Edit,
     View,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Session,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Bookmarks,
-    #[cfg(windows)]
     Help,
     #[cfg(feature = "workflows")]
     Cloud,
@@ -86,6 +92,8 @@ struct Item {
 
 impl Item {
     fn new(label: &'static str, hint: &'static str, cmd: Cmd) -> Self {
+        #[cfg(target_os = "macos")]
+        let hint = mac::shortcut_hint(cmd).unwrap_or(hint);
         Self {
             label: Cow::Borrowed(label),
             hint: hint.into(),
@@ -139,14 +147,13 @@ impl Page {
         match self {
             Self::More => "More",
             Self::File => "File",
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Edit => "Edit",
             Self::View => "View",
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Session => "Session",
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::Bookmarks => "Bookmarks",
-            #[cfg(windows)]
             Self::Help => "Help",
             #[cfg(feature = "workflows")]
             Self::Tools => "Tools",
@@ -163,7 +170,7 @@ impl Page {
     fn parent(self) -> Option<Self> {
         match self {
             #[cfg(not(windows))]
-            Self::File | Self::View => Some(Self::More),
+            Self::File | Self::View | Self::Help => Some(Self::More),
             #[cfg(feature = "workflows")]
             Self::Group(i) => Some(Self::section(i)),
             #[cfg(feature = "workflows")]
@@ -187,11 +194,20 @@ impl Page {
             _ => Self::Tools,
         }
     }
+    fn help_items() -> Vec<Item> {
+        vec![
+            Item::new("User manual", "…", Cmd::Manual),
+            Item::new("Shortcuts", "", Cmd::Shortcuts),
+            Item::new("About AuraTerm", env!("CARGO_PKG_VERSION"), Cmd::About).separated(),
+        ]
+    }
+
     fn items(self, local: bool) -> Vec<Item> {
         let item = Item::new;
         match self {
-            #[cfg(windows)]
-            Self::Edit | Self::Session | Self::Bookmarks | Self::Help => self.windows_items(local),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Edit | Self::Session | Self::Bookmarks => self.bar_items(local),
+            Self::Help => Self::help_items(),
             Self::More if !local => vec![
                 item("Split →", "", Cmd::Split(Edge::Right)),
                 item("Split ↓", "", Cmd::Split(Edge::Bottom)),
@@ -200,30 +216,16 @@ impl Page {
                 item("Close", "Ctrl ⇧ W", Cmd::Act(Action::Close)),
             ],
             Self::More => vec![
-                item(
-                    "Command palette",
-                    if cfg!(target_os = "macos") {
-                        "⌘ ⇧ P"
-                    } else {
-                        "Ctrl ⇧ K"
-                    },
-                    Cmd::Palette,
-                ),
+                item("Command palette", "Ctrl ⇧ K", Cmd::Palette),
                 item("File", "›", Cmd::Menu(Self::File)),
                 item("View", "›", Cmd::Menu(Self::View)),
+                item("Help", "›", Cmd::Menu(Self::Help)),
                 item("Settings", "", Cmd::Settings).separated(),
                 item("Save", "Ctrl ⇧ S", Cmd::Save),
             ],
             Self::File => vec![
-                item(
-                    "New Session",
-                    if cfg!(target_os = "macos") {
-                        "⌘ N"
-                    } else {
-                        "Ctrl ⇧ N"
-                    },
-                    Cmd::NewSession,
-                ),
+                item("New Session", "Ctrl ⇧ N", Cmd::NewSession),
+                #[cfg(feature = "ssh")]
                 item("SSH", "", Cmd::Ssh),
                 item("Disconnect", "Ctrl ⇧ X", Cmd::Disconnect).separated(),
                 item("Reconnect", "Ctrl ⇧ R", Cmd::Reconnect),
@@ -252,15 +254,7 @@ impl Page {
                 item("Close", "Ctrl ⇧ W", Cmd::Act(Action::Close)).separated(),
             ],
             Self::View => vec![
-                item(
-                    "Command palette",
-                    if cfg!(target_os = "macos") {
-                        "⌘ ⇧ P"
-                    } else {
-                        "Ctrl ⇧ K"
-                    },
-                    Cmd::Palette,
-                ),
+                item("Command palette", "Ctrl ⇧ K", Cmd::Palette),
                 item("Bookmarks", "", Cmd::Bookmarks),
                 item("Manage bookmarks", "", Cmd::ManageBookmarks),
                 item("Toggle input bar", "", Cmd::ToggleInput),
@@ -793,91 +787,75 @@ impl Dropdown {
     }
 }
 
-#[cfg(all(feature = "workflows", target_os = "macos"))]
-mod mac {
-    use super::*;
-    use gpui::{Menu, MenuItem};
-
-    gpui::actions!(auraterm, [Quit]);
-
-    #[derive(Clone, PartialEq, gpui::Action)]
-    #[action(no_json)]
-    pub(crate) struct SystemCommand(Page, usize);
-
-    // Use the same command lists in the title bar and the macOS menu bar.
-    fn system_menu(page: Page, lang: Language) -> Menu {
-        let mut items = Vec::new();
-        for (index, entry) in page.items(true).iter().enumerate() {
-            // Keep one AI preferences entry while preserving action indices.
-            if let Cmd::Run(_, tools::Tool(_, key, _)) = entry.cmd {
-                if matches!(key, "apikey" | "ai_clear_api_key" | "ai_test_connection") {
-                    continue;
+impl Desktop {
+    pub(in crate::workspace_ui) fn show_help(
+        &self,
+        shortcuts: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = Language::from_settings(&self.ui.profile.settings);
+        let (heading, text) = if shortcuts {
+            let mut lines = Vec::new();
+            #[cfg(windows)]
+            lines.push(format!("Ctrl ⇧ F10    {}", lang.tr("Menu bar")));
+            #[cfg(target_os = "macos")]
+            {
+                if self.label == "Local" {
+                    lines.push(format!("⌘ ,    {}", lang.tr("Settings")));
                 }
-                if key == "model" {
-                    items.push(MenuItem::action(
-                        lang.tr("AI settings").to_owned(),
-                        SystemCommand(page, index),
-                    ));
-                    continue;
+                lines.push(format!("⌘ M    {}", lang.tr("Minimize")));
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            let items = [Page::File, Page::Edit, Page::View, Page::Session]
+                .into_iter()
+                .flat_map(|page| page.bar_items(self.label == "Local"));
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let items = [Page::File, Page::View]
+                .into_iter()
+                .flat_map(|page| page.items(true));
+            for i in items {
+                if !i.hint.is_empty() {
+                    lines.push(format!("{}    {}", i.hint, lang.tr(&i.label)));
                 }
             }
-            if entry.divider {
-                items.push(MenuItem::separator());
-            }
-            if let Cmd::Menu(child) = entry.cmd {
-                items.push(MenuItem::submenu(system_menu(child, lang)));
-            } else {
-                let suffix = if entry.hint == "…" { "…" } else { "" };
-                items.push(MenuItem::action(
-                    format!("{}{suffix}", lang.tr(&entry.label)),
-                    SystemCommand(page, index),
-                ));
-            }
-        }
-        Menu {
-            name: lang.tr(page.title()).into(),
-            items,
-        }
-    }
-
-    pub(crate) fn install_system_menu(lang: Language, cx: &App) {
-        cx.set_menus(vec![
-            Menu {
-                name: "AuraTerm".into(),
-                items: vec![MenuItem::action(lang.tr("Quit AuraTerm"), Quit)],
-            },
-            system_menu(Page::File, lang),
-            system_menu(Page::View, lang),
-            system_menu(Page::Tools, lang),
-            system_menu(Page::Cloud, lang),
-        ]);
-    }
-
-    impl Desktop {
-        pub(crate) fn system_command(
-            &mut self,
-            action: &SystemCommand,
-            w: &mut Window,
-            cx: &mut Context<Self>,
-        ) {
-            self.command(action.0.items(true)[action.1].cmd, w, cx);
-        }
+            ("Shortcuts", lines.join("\n"))
+        } else {
+            (
+                "About AuraTerm",
+                format!(
+                    "AuraTerm {}\n{} · {}\n{}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    env!("CARGO_PKG_LICENSE")
+                ),
+            )
+        };
+        drop(w.prompt(
+            gpui::PromptLevel::Info,
+            lang.tr(heading),
+            Some(&text),
+            &[gpui::PromptButton::ok(lang.tr("Close"))],
+            cx,
+        ));
     }
 }
-#[cfg(all(feature = "workflows", target_os = "macos"))]
-pub(crate) use mac::{Quit, install_system_menu};
 
 // Preserve shortcut labels and command identity in the global picker.
 pub(super) fn workspace_commands() -> impl Iterator<Item = (&'static str, &'static str, String, Cmd)>
 {
-    [Page::File, Page::View].into_iter().flat_map(|p| {
-        p.items(true).into_iter().filter_map(move |i| {
-            let Cow::Borrowed(name) = i.label else {
-                return None;
-            };
-            (!matches!(i.cmd, Cmd::Palette)).then(|| (p.title(), name, i.hint.into_owned(), i.cmd))
+    [Page::File, Page::View, Page::Help]
+        .into_iter()
+        .flat_map(|p| {
+            p.items(true).into_iter().filter_map(move |i| {
+                let Cow::Borrowed(name) = i.label else {
+                    return None;
+                };
+                (!matches!(i.cmd, Cmd::Palette))
+                    .then(|| (p.title(), name, i.hint.into_owned(), i.cmd))
+            })
         })
-    })
 }
 
 #[cfg(test)]
@@ -914,7 +892,11 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for label in [
+            #[cfg(feature = "ssh")]
             "SSH",
+            "User manual",
+            "Shortcuts",
+            "About AuraTerm",
             "Find",
             "Bookmarks",
             "Settings",
