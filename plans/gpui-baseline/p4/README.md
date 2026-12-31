@@ -2,7 +2,7 @@
 
 从 0.5.2 起，默认构建 Rust 和 GPUI 原生版，发行清单使用 `stable` 渠道。Apple Silicon 上执行 `make build` 生成本地签名的 `target/release/AuraTerm.app`。对外分发另需完成对应平台的签名和验证。详见[工作区兼容说明](../../../TERMINAL.md)。
 
-## 0.5.4 Windows 便携包
+## 0.5.5 Windows 便携包
 
 [Windows x64 portable](../../../.github/workflows/windows-portable.yml) 在推送 `release/v*` 分支或手动触发时构建默认功能的 Release 程序，校验版本和解压后的可执行文件，生成 ZIP 与 `SHA256SUMS.txt`。工作流只上传构建产物，发布前需核对构建源码与标签内容一致。保留便携版文件名 `auraterm-native.exe`。
 
