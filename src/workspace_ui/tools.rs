@@ -10,7 +10,7 @@ use panels::Colors;
 pub(super) use panels::Panel;
 use std::sync::Mutex;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Tool(pub &'static str, pub &'static str, pub &'static str);
 const LIST: Tool = Tool("List", "ls", "Remote directory \u{b7} . for current");
 const UPLOAD: Tool = Tool(
@@ -1303,10 +1303,10 @@ impl Desktop {
                             }
                             #[cfg(target_os = "macos")]
                             {
-                                let menus = cx.get_menus().unwrap();
-                                let gpui::OwnedMenuItem::Submenu(sync) = &menus[4].items[1] else { return false };
-                                let gpui::OwnedMenuItem::Action { action, .. } = &sync.items[0] else { return false };
-                                w.dispatch_action(action.boxed_clone(), cx);
+                                let lang = Language::from_settings(&d.ui.profile.settings);
+                                if !menu::mac::smoke_sync_status(lang, w, cx) {
+                                    return false;
+                                }
                             }
                             #[cfg(not(target_os = "macos"))]
                             d.command(Cmd::Run(5, GROUPS[5].1[0]), w, cx);
@@ -1340,6 +1340,27 @@ impl Desktop {
                         15=>{
                             if d.ui.tools.editor.is_some() || !p.focused_at_draw{return false}
                             println!("AURATERM_HUB_SMOKE palette=ok panel=ok cloud=ok secret=ok focus=ok");
+                        }
+                        #[cfg(target_os = "macos")]
+                        16 => {
+                            let lang = Language::from_settings(&d.ui.profile.settings);
+                            d.ui.profile.settings["language"] = json!(if lang == Language::Chinese { "en" } else { "zh-CN" });
+                            cx.notify();
+                        }
+                        #[cfg(target_os = "macos")]
+                        17 => {
+                            if !menu::mac::native_menus_match(Language::from_settings(&d.ui.profile.settings)) { return false }
+                            keys=&["cmd-,"];
+                        }
+                        #[cfg(target_os = "macos")]
+                        18 => {
+                            if d.ui.preferences.is_none() || !w.is_action_available(&menu::mac::Shortcuts, cx) { return false }
+                            keys=&["cmd-w", "escape"];
+                        }
+                        #[cfg(target_os = "macos")]
+                        19 => {
+                            if d.ui.preferences.is_some() || !p.focused_at_draw {return false}
+                            println!("AURATERM_MAC_MENU_SMOKE language=ok settings=ok help=ok modal=ok");
                         }
                         _ => {
                             if !output.contains("autoSync") {

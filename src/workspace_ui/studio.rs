@@ -45,7 +45,7 @@ impl Owner {
         )
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Input {
     Hex(Owner),
     Line(Owner),
@@ -64,7 +64,7 @@ impl Input {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Op {
     Open(Page),
     Close,

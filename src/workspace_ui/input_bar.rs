@@ -12,7 +12,7 @@ const TOOL_GAP: f32 = 3.;
 const ARROW_WIDTH: f32 = 20.;
 const DEFAULT_HEIGHT: f32 = 58.5;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Filter {
     Toolbar(usize),
     Group(usize),

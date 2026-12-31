@@ -552,6 +552,18 @@ impl Render for Field {
                 }
             }))
             .on_key_down(cx.listener(Self::key));
+        #[cfg(target_os = "macos")]
+        {
+            use crate::workspace_ui::mac::Clipboard;
+            root = root.on_action(cx.listener(|field, action: &Clipboard, w, cx| {
+                if field.focus.is_focused(w) && !field.composing() {
+                    let _ = match action {
+                        Clipboard::Copy => field.copy(cx),
+                        Clipboard::Paste => field.paste(cx),
+                    };
+                }
+            }));
+        }
         let mut start = 0;
         let lines = self.text.split('\n').map(|text| {
             let range = start..start + text.strip_suffix('\r').unwrap_or(text).len();

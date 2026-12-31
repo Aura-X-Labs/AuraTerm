@@ -745,7 +745,7 @@ impl Desktop {
                 Cmd::Menu(menu::Page::More),
                 matches!(
                     menu,
-                    Some(menu::Page::More | menu::Page::File | menu::Page::View)
+                    Some(menu::Page::More | menu::Page::File | menu::Page::View | menu::Page::Help)
                 ),
             ));
             bar

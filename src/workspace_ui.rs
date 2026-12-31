@@ -4,8 +4,8 @@ use drop_zone::DropZone;
 mod input_bar;
 mod menu;
 mod preferences;
-#[cfg(all(feature = "workflows", target_os = "macos"))]
-pub(crate) use menu::Quit;
+#[cfg(target_os = "macos")]
+pub(crate) use menu::mac;
 mod new_session;
 #[cfg(feature = "ssh")]
 mod ssh_dialog;
@@ -118,17 +118,14 @@ impl Form {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Cmd {
     Studio(studio::Op),
     Menu(menu::Page),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     SearchBookmarks,
-    #[cfg(windows)]
     Manual,
-    #[cfg(windows)]
     Shortcuts,
-    #[cfg(windows)]
     About,
     #[cfg(windows)]
     Quit,
@@ -223,7 +220,7 @@ pub(super) struct Ui {
     bookmarks: Option<bookmarks::Sidebar>,
     preferences: Option<preferences::Dialog>,
     menu: Option<menu::Dropdown>,
-    #[cfg(all(feature = "workflows", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     menu_language: Option<Language>,
     tab_strip: titlebar::TabStrip,
     input: input_bar::InputBar,
@@ -989,7 +986,7 @@ impl Desktop {
             Menu(_) | OpenLink | CopyLinkAddress => {
                 unreachable!("menu actions are handled before dismissal")
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             SearchBookmarks => {
                 let sidebar = self
                     .ui
@@ -997,9 +994,7 @@ impl Desktop {
                     .get_or_insert_with(|| bookmarks::Sidebar::new(cx));
                 sidebar.filter.read(cx).focus.focus(w);
             }
-            #[cfg(windows)]
-            Manual => cx.open_url("https://auraxlab.com/docs"),
-            #[cfg(windows)]
+            Manual => cx.open_url(menu::USER_MANUAL_URL),
             Shortcuts | About => self.show_help(matches!(cmd, Shortcuts), w, cx),
             #[cfg(windows)]
             Quit => w.remove_window(),
@@ -1473,9 +1468,9 @@ impl Render for Desktop {
         } else {
             (0x13191f, 0x202933, 0xc9d6df, 0x77dfc6, 0x20463e)
         };
-        #[cfg(all(feature = "workflows", target_os = "macos"))]
-        if self.ui.menu_language != Some(lang) && auraterm_native::workflows::current().is_some() {
-            menu::install_system_menu(lang, cx);
+        #[cfg(target_os = "macos")]
+        if self.ui.menu_language != Some(lang) {
+            mac::install_system_menu(lang, self.label == "Local", cx);
             self.ui.menu_language = Some(lang);
         }
         let input_bar = (self.label == "Local"
@@ -1550,15 +1545,9 @@ impl Render for Desktop {
                 }),
             )
             .child(self.titlebar(window, cx));
-        #[cfg(all(feature = "workflows", target_os = "macos"))]
-        if auraterm_native::workflows::current().is_some()
-            && self.ui.picker.is_none()
-            && self.ui.input.dialog.is_none()
-            && self.ui.ssh_dialog.is_none()
-            && self.ui.tools.editor.is_none()
-            && self.ui.form.is_none()
+        #[cfg(target_os = "macos")]
         {
-            root = root.on_action(cx.listener(Self::system_command));
+            root = self.with_system_menu(root, cx);
         }
         let mut content = div()
             .flex()

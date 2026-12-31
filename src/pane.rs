@@ -953,8 +953,26 @@ impl Render for Pane {
             }));
         }
         let view = cx.entity();
-        div()
-            .id("terminal-pane")
+        let root = div();
+        #[cfg(target_os = "macos")]
+        let root = {
+            use crate::workspace_ui::mac::Clipboard;
+            root.key_context("Terminal").on_action(cx.listener(
+                |pane, action: &Clipboard, w, cx| {
+                    if pane.focus.is_focused(w) && pane.marked.is_empty() {
+                        match action {
+                            Clipboard::Copy => {
+                                let _ = pane.copy(cx);
+                            }
+                            Clipboard::Paste => {
+                                let _ = pane.paste(cx);
+                            }
+                        }
+                    }
+                },
+            ))
+        };
+        root.id("terminal-pane")
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 if !inside {
                     this.last_motion = None;

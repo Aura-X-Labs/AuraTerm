@@ -62,7 +62,7 @@ fn start_pane(
     cx.new(|cx| Pane::new(broker.clone(), request, cx))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Action {
     Add,
     Four,
@@ -363,11 +363,8 @@ fn main() -> Result<(), String> {
             .detach();
         #[cfg(target_os = "macos")]
         set_dock_icon();
-        #[cfg(all(feature = "workflows", target_os = "macos"))]
-        if auraterm_native::workflows::current().is_some() {
-            cx.on_action(|_: &workspace_ui::Quit, cx| cx.quit());
-            cx.bind_keys([gpui::KeyBinding::new("cmd-q", workspace_ui::Quit, None)]);
-        }
+        #[cfg(target_os = "macos")]
+        workspace_ui::mac::bind_actions(cx, label == "Local");
         // AppKit terminates the process rather than returning from run().
         // GPUI drops the windows and sessions before polling quit futures.
         #[cfg(target_os = "macos")]
