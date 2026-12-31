@@ -34,16 +34,37 @@ struct Desktop {
 }
 
 fn new_pane(broker: &Arc<PtyBroker>, next: &mut usize, cx: &mut App) -> Entity<Pane> {
-    start_pane(broker, next, None, None, cx)
+    start_pane(
+        broker,
+        next,
+        None,
+        local_record(),
+        #[cfg(feature = "workflows")]
+        None,
+        cx,
+    )
+}
+fn local_record() -> serde_json::Value {
+    serde_json::json!({
+        "id": auraterm_native::profile::unique_id(),
+        "title": "Local",
+        "session": {"protocol":"local"}
+    })
 }
 fn start_pane(
     broker: &Arc<PtyBroker>,
     next: &mut usize,
-    cwd: Option<String>,
     shell: Option<&str>,
+    record: serde_json::Value,
+    #[cfg(feature = "workflows")] prefs: Option<&auraterm_native::workflows::PanePreferences>,
     cx: &mut App,
 ) -> Entity<Pane> {
     *next += 1;
+    let session = &record["session"];
+    let cwd = session["cwd"]
+        .as_str()
+        .filter(|s| !s.is_empty() && session["protocol"] == "local")
+        .map(str::to_owned);
     let mut request = OpenTerminalRequest {
         session_id: format!("pane-{next}"),
         size: TerminalSize {
@@ -59,7 +80,16 @@ fn start_pane(
     if let Some(path) = shell.filter(|p| !p.is_empty()) {
         request.shell_path = path.to_owned();
     }
-    cx.new(|cx| Pane::new(broker.clone(), request, cx))
+    cx.new(|cx| {
+        Pane::new(
+            broker.clone(),
+            request,
+            record,
+            #[cfg(feature = "workflows")]
+            prefs,
+            cx,
+        )
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,9 +111,11 @@ impl Desktop {
             Action::Add => self
                 .tabs
                 .add(self.ui.local(&self.broker, &mut self.next, cx)),
-            Action::Four => self
-                .tabs
-                .four(|| self.ui.local(&self.broker, &mut self.next, cx)),
+            Action::Four => {
+                let config = self.ui.pane_config(true);
+                self.tabs
+                    .four(|| config.local(&self.broker, &mut self.next, cx))
+            }
             Action::Close => {
                 if !self.tabs.close() {
                     window.remove_window();

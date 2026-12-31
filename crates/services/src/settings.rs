@@ -72,7 +72,7 @@ pub struct QuickButton {
     pub send_mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputRule {
     pub id: String,
@@ -193,7 +193,7 @@ impl Language {
 /// key deliberately lives outside settings.json — encrypted under the
 /// device-local key (see `ai.rs`) — so it can never ride along with settings
 /// export or cloud sync.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiConfig {
     #[serde(default)]

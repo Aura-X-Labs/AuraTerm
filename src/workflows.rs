@@ -3,7 +3,7 @@
 use crate::MutexExt as _;
 use auraterm_services::{
     self as services, ServiceContext,
-    shared_session::{SessionProtocol, SharedSessionPort},
+    shared_session::{ConsoleApproval, SessionProtocol, SharedSessionPort},
     zmodem::ZmodemState,
 };
 use auraterm_session_core::{
@@ -31,7 +31,7 @@ mod notices;
 mod preferences;
 mod recording;
 mod staging;
-pub use preferences::Highlight;
+pub use preferences::{Highlight, PanePreferences};
 pub use staging::Staging;
 static FLOW: OnceLock<Workflows> = OnceLock::new();
 pub fn current() -> Option<&'static Workflows> {
@@ -119,15 +119,16 @@ impl SharedSessionPort for Router {
         id: &str,
         bytes: &[u8],
     ) -> Result<(), String> {
-        let stream = self.get(id)?;
-        let until = stream
-            .control
-            .lock()
-            .map_err(|_| "Remote control unavailable")?;
-        if !stream.matches(protocol) || !until.is_some_and(|v| v > Instant::now()) {
-            return Err("Remote input is disabled or expired".into());
-        }
-        stream.write(bytes)
+        self.get(id)?.write_remote(protocol, None, bytes)
+    }
+    async fn write_console_tx(
+        &self,
+        protocol: SessionProtocol,
+        id: &str,
+        approval: &Weak<ConsoleApproval>,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        self.get(id)?.write_remote(protocol, Some(approval), bytes)
     }
 }
 
@@ -137,6 +138,7 @@ pub struct Workflows {
     pub root: PathBuf,
     pub sync: tokio::sync::Mutex<()>,
     epoch: Arc<Mutex<u64>>,
+    pane_preferences: Mutex<PanePreferences>,
 }
 impl Workflows {
     pub fn new(root: PathBuf) -> Self {
@@ -152,6 +154,7 @@ impl Workflows {
             router,
             root,
             epoch: Arc::default(),
+            pane_preferences: Mutex::default(),
             sync: tokio::sync::Mutex::new(()),
         }
     }
@@ -237,12 +240,29 @@ impl Workflows {
         *self.epoch.lock_recover()
     }
     pub fn approve(&self, id: &str, expected: u64, seconds: u64) -> Result<(), String> {
+        self.approve_control(id, expected, seconds, None)
+    }
+    pub fn approve_console(&self, id: &str, expected: u64, connection: &str) -> Result<(), String> {
+        self.approve_control(id, expected, 60, Some(connection))
+    }
+    fn approve_control(
+        &self,
+        id: &str,
+        expected: u64,
+        seconds: u64,
+        browser: Option<&str>,
+    ) -> Result<(), String> {
         let generation = self.epoch.lock_recover();
         if *generation != expected {
             return Err("Grant was revoked before approval".into());
         }
         let stream = self.stream(id)?;
-        stream.grant(Some(seconds));
+        let browser = browser
+            .map(|connection| {
+                services::cloud_bridge::approve_console(self.app.state(), id, connection)
+            })
+            .transpose()?;
+        *stream.control.lock_recover() = Some(Control::new(seconds, browser));
         let weak = Arc::downgrade(&stream);
         services::runtime().spawn(async move {
             tokio::time::sleep(Duration::from_secs(seconds)).await;
@@ -351,6 +371,30 @@ impl Workflows {
     }
 }
 
+struct Control {
+    until: Instant,
+    browser: Option<Weak<ConsoleApproval>>,
+}
+impl Control {
+    fn new(seconds: u64, browser: Option<Weak<ConsoleApproval>>) -> Self {
+        Self {
+            until: Instant::now() + Duration::from_secs(seconds.min(600)),
+            browser,
+        }
+    }
+    fn active(&self) -> bool {
+        self.until > Instant::now() && self.browser.as_ref().is_none_or(|a| a.strong_count() > 0)
+    }
+    fn allows(&self, browser: Option<&Weak<ConsoleApproval>>) -> bool {
+        self.active()
+            && match (&self.browser, browser) {
+                (None, None) => true,
+                (Some(approved), Some(actual)) => approved.ptr_eq(actual),
+                _ => false,
+            }
+    }
+}
+
 pub struct Stream {
     id: String,
     lease: Arc<PtyLease>,
@@ -359,7 +403,7 @@ pub struct Stream {
     app: ServiceContext,
     protocol: Mutex<Option<SessionProtocol>>,
     grid: OnceLock<tokio::sync::watch::Sender<TerminalSize>>,
-    control: Mutex<Option<Instant>>,
+    control: Mutex<Option<Control>>,
     output: Mutex<Output>,
     armed: AtomicBool,
     retired: AtomicBool,
@@ -399,8 +443,22 @@ impl Stream {
         sender.send_replace(size);
     }
     pub fn grant(&self, seconds: Option<u64>) {
-        *self.control.lock_recover() =
-            seconds.map(|n| Instant::now() + Duration::from_secs(n.min(600)))
+        *self.control.lock_recover() = seconds.map(|n| Control::new(n, None))
+    }
+    fn write_remote(
+        &self,
+        protocol: SessionProtocol,
+        browser: Option<&Weak<ConsoleApproval>>,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let control = self
+            .control
+            .lock()
+            .map_err(|_| "Remote control unavailable")?;
+        if !self.matches(protocol) || !control.as_ref().is_some_and(|c| c.allows(browser)) {
+            return Err("Remote input is disabled or expired".into());
+        }
+        self.write(bytes)
     }
     pub fn recording(&self) -> bool {
         self.output
@@ -429,7 +487,8 @@ impl Stream {
     pub fn can_control(&self) -> bool {
         self.control
             .lock_recover()
-            .is_some_and(|v| v > Instant::now())
+            .as_ref()
+            .is_some_and(Control::active)
     }
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {

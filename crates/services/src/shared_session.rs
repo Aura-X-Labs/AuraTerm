@@ -1,6 +1,13 @@
 use crate::terminal_event_hub::{SubscriptionToken, TerminalEvent};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::sync::Weak;
+
+/// Each local approval belongs to one live browser connection on one share.
+/// Even if a relay reuses an ID, the approval has a new identity.
+pub struct ConsoleApproval {
+    pub(crate) connection: String,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,4 +58,13 @@ pub trait SharedSessionPort: Send + Sync {
         session_id: &str,
         bytes: &[u8],
     ) -> Result<(), String>;
+    async fn write_console_tx(
+        &self,
+        _protocol: SessionProtocol,
+        _session_id: &str,
+        _approval: &Weak<ConsoleApproval>,
+        _bytes: &[u8],
+    ) -> Result<(), String> {
+        Err("Browser control has not been approved".into())
+    }
 }

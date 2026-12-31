@@ -181,7 +181,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Merge",
                 "sync",
-                "Type SYNC to merge workspace bookmarks and display preferences with your account",
+                "Type SYNC to merge bookmarks, display, output rules, AI and file settings with your account",
             ),
             Tool(
                 "Confirm deletes",
@@ -196,7 +196,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool(
                 "Apply copy",
                 "apply",
-                "Type APPLY to save staged bookmarks and display settings",
+                "Type APPLY to save the reviewed bookmarks and settings",
             ),
             Tool(
                 "Keep local",
@@ -274,6 +274,7 @@ pub(super) const GROUPS: &[(&str, &[Tool])] = &[
             Tool("Allow viewer", "relay-view", "Connection ID"),
             Tool("Deny", "relay-deny", "Connection ID"),
             Tool("Grant 60s", "relay-grant", "Connection ID | CONTROL"),
+            Tool("Grant browser", "console-grant", "Connection ID | CONTROL"),
             Tool("Revoke all", "relay-revoke", ""),
             Tool("Remove", "relay-kick", "Connection ID"),
             Tool("Request control", "request", ""),
@@ -554,10 +555,12 @@ impl Desktop {
     }
     fn guest(&mut self, relay: bool, args: Value, w: &mut Window, cx: &mut Context<Self>) {
         let port = make_broker(GuestPort(Mutex::new(Some((relay, args)))));
-        let pane = new_pane(&port, &mut self.next, cx);
         let protocol = if relay { "relay" } else { "assist" };
-        pane.update(cx,|p,_|p.record=json!({"id":profile::unique_id(),"title":format!("Guest · {protocol}"),"session":{"protocol":protocol}}));
-        self.ui.configure(&pane, cx);
+        let record = json!({"id":profile::unique_id(),"title":format!("Guest · {protocol}"),"session":{"protocol":protocol}});
+        let pane = self
+            .ui
+            .pane_config(true)
+            .start(&port, &mut self.next, record, cx);
         self.tabs.add(pane);
         self.tabs.focused().read(cx).focus.focus(w);
     }
@@ -620,11 +623,7 @@ impl Desktop {
             }
             let next = staging.apply(&self.ui.profile, path, text == "APPLY REPLACE")?;
             self.ui.install_profile(next);
-            for tab in &self.tabs.tabs {
-                for p in &tab.panes {
-                    self.ui.configure(p, cx);
-                }
-            }
+            self.refresh_panes(true, cx);
             staging.acknowledge()?;
             self.ui.hub.pending_copy = false;
             self.ui.tools.append(lang.tr("Copy applied and saved"));
@@ -681,6 +680,7 @@ impl Desktop {
                     | "reply"
                     | "grant"
                     | "relay-grant"
+                    | "console-grant"
             )
         {
             return Err("Guest sessions cannot be re-shared or automated".into());
@@ -842,6 +842,7 @@ impl Desktop {
                 {
                     return Err("Use HTTPS or a local loopback endpoint".into());
                 }
+                let _lock = flow.staging()?;
                 let mut s = svc::settings::get_settings(app.clone())?;
                 s.ai_config = svc::settings::AiConfig {
                     enabled: true,
@@ -1015,6 +1016,13 @@ impl Desktop {
                 },
                 json!({"connection_id":text}),
             ),
+            "console-grant" => {
+                confirm(1, "CONTROL")?;
+                flow.approve_console(&id, epoch, arg(0)?)?;
+                t.append(lang.tr("Browser approved for this temporary share"));
+                t.append("\n");
+                return Ok(());
+            }
             "grant" | "relay-grant" => {
                 confirm(1, "CONTROL")?;
                 (

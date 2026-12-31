@@ -10,7 +10,9 @@
 use crate::account::auraxlab_origin;
 use crate::e2ee::{PeerCipher, DIRECTION_AGENT, DIRECTION_BROWSER};
 use crate::encryption;
-use crate::shared_session::{SessionPolicy, SessionProtocol, SharedSessionPort, TxPolicy};
+use crate::shared_session::{
+    ConsoleApproval, SessionPolicy, SessionProtocol, SharedSessionPort, TxPolicy,
+};
 use crate::terminal_event_hub::{SubscriptionToken, TerminalEvent};
 use crate::{ServiceContext, State};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -145,15 +147,35 @@ pub(crate) struct SharedSession {
     subscription: SubscriptionToken,
     pub(crate) policy: SessionPolicy,
     pub(crate) ring: Arc<Mutex<RxRing>>,
-    output_notify: Arc<tokio::sync::Notify>,
+    // Sole sender. A new relay requests a snapshot from the existing pump.
+    // Dropping the share cancels even an idle pump or a blocked send.
+    output_reset: tokio::sync::watch::Sender<()>,
     pub(crate) peers: HashMap<String, PeerCipher>,
     /// connection_id -> viewer role as reported by the relay in E2EE_INIT
     /// ("controller", "shared_viewer", "observer", "relay_viewer"). Drives
     /// the local Monitor/Control status pill; absent on servers that
     /// predate roles.
     pub(crate) peer_roles: HashMap<String, String>,
+    console_approval: Option<Arc<ConsoleApproval>>,
     last_fence: u64,
     last_input_seq: u64,
+}
+
+impl SharedSession {
+    fn detach_controller(&mut self, connection: &str) {
+        if self
+            .console_approval
+            .as_ref()
+            .is_some_and(|a| a.connection == connection)
+        {
+            self.console_approval = None;
+        }
+    }
+
+    fn stop(self, port: &dyn SharedSessionPort) -> String {
+        port.unsubscribe_rx(&self.subscription);
+        self.cloud_session_id
+    }
 }
 
 /// How agent frames reach the relay right now. Hot-swapped on reconnect so
@@ -248,6 +270,14 @@ impl RelayPolicySummary {
 }
 
 impl BridgeInner {
+    fn install_transport(&mut self, transport: AgentTransport) {
+        self.transport = Some(transport);
+        for share in self.shares.values_mut() {
+            share.console_approval = None;
+            share.output_reset.send_replace(());
+        }
+    }
+
     /// (cols, rows) for a local session, defaulting to the classic 80x24
     /// until the UI reports a real fit.
     pub(crate) fn terminal_size(&self, local_session_id: &str) -> (u16, u16) {
@@ -835,15 +865,19 @@ fn legacy_device_config_allowed(origin: &str, credential: &str) -> bool {
     (origin.is_empty() || origin == auraxlab_origin()) && credential.starts_with("axdev_")
 }
 
-/// Unbind this device: best-effort server-side self-revocation, then drop
-/// all shares, forget the credential and delete the encrypted config file.
+/// Stop local sharing before attempting server-side device revocation.
 pub(crate) async fn unbind(app: &ServiceContext, state: &CloudBridgeState) -> Result<(), String> {
-    let device = {
+    let (device, shares) = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
         inner.want_online = false;
         inner.pending = None;
-        inner.device.clone()
+        inner.transport = None;
+        inner.sharing_changed.send_replace(());
+        (inner.device.take(), std::mem::take(&mut inner.shares))
     };
+    for share in shares.into_values() {
+        share.stop(state.port.as_ref());
+    }
     if let Some(device) = &device {
         let _ = state
             .client
@@ -855,16 +889,6 @@ pub(crate) async fn unbind(app: &ServiceContext, state: &CloudBridgeState) -> Re
             .send()
             .await;
     }
-    let removed: Vec<SharedSession> = {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.device = None;
-        inner.transport = None;
-        inner.sharing_changed.send_replace(());
-        inner.shares.drain().map(|(_, share)| share).collect()
-    };
-    for share in removed {
-        state.port.unsubscribe_rx(&share.subscription);
-    }
     delete_device_config(app)?;
     Ok(())
 }
@@ -875,27 +899,17 @@ pub(crate) async fn pause(state: &CloudBridgeState) -> Result<(), String> {
     let (device, shares) = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
         inner.want_online = false;
-        let device = inner.device.clone();
-        let shares = inner
-            .shares
-            .drain()
-            .map(|(_, share)| share)
-            .collect::<Vec<_>>();
         inner.sharing_changed.send_replace(());
-        (device, shares)
+        (inner.device.clone(), std::mem::take(&mut inner.shares))
     };
-    for share in &shares {
-        state.port.unsubscribe_rx(&share.subscription);
-        if let Some(device) = &device {
-            let _ = state
-                .client
-                .delete(format!(
-                    "{}/api/v1/auraterm/console/shared-sessions/{}",
-                    device.base_url, share.cloud_session_id
-                ))
-                .header("Authorization", format!("Bearer {}", device.credential))
-                .send()
-                .await;
+    // Cancel all local pumps before any network cleanup can block.
+    let cloud_ids: Vec<_> = shares
+        .into_values()
+        .map(|share| share.stop(state.port.as_ref()))
+        .collect();
+    if let Some(device) = &device {
+        for cloud_id in cloud_ids {
+            let _ = remove_cloud_share(&state.client, device, &cloud_id).await;
         }
     }
     disconnect_transport(&state.client, &state.inner).await;
@@ -1071,7 +1085,7 @@ async fn connect_attempt(
         {
             let mut guard = inner.lock().map_err(|e| e.to_string())?;
             guard.device = Some(device.clone());
-            guard.transport = Some(AgentTransport::Http {
+            guard.install_transport(AgentTransport::Http {
                 base_url: device.base_url.clone(),
                 connection: device.relay_connection.clone(),
             });
@@ -1085,7 +1099,6 @@ async fn connect_attempt(
             heartbeat_period(&grant),
         );
     }
-    recover_shares(client.clone(), Arc::clone(inner)).await;
     let _ = app.emit("cloud-bridge-connected", ());
     Ok(())
 }
@@ -1140,7 +1153,7 @@ async fn connect_websocket(
     {
         let mut guard = inner.lock().map_err(|e| e.to_string())?;
         guard.device = Some(device.clone());
-        guard.transport = Some(AgentTransport::Ws {
+        guard.install_transport(AgentTransport::Ws {
             outbound: outbound_tx,
         });
     }
@@ -1315,7 +1328,7 @@ async fn process_inbound_frame(
     port: &Arc<dyn SharedSessionPort>,
     app: &ServiceContext,
     device: &DeviceConfig,
-    mut frame: serde_json::Value,
+    frame: serde_json::Value,
 ) {
     // Remote Assist frames (ASSIST_INIT / PAKE_* and anything addressed to
     // the assist session) are owned by the host module.
@@ -1408,6 +1421,7 @@ async fn process_inbound_frame(
                 if share.cloud_session_id != cloud_id {
                     continue;
                 }
+                share.detach_controller(connection_id);
                 share.peers.insert(connection_id.to_string(), peer.clone());
                 share
                     .peer_roles
@@ -1424,6 +1438,7 @@ async fn process_inbound_frame(
                 for share in guard.shares.values_mut() {
                     changed |= share.peers.remove(connection_id).is_some();
                     share.peer_roles.remove(connection_id);
+                    share.detach_controller(connection_id);
                 }
             }
             if changed {
@@ -1432,7 +1447,6 @@ async fn process_inbound_frame(
         }
         return;
     }
-    let mut e2ee_reply = None;
     if kind == Some("E2EE_FRAME") {
         let Some(cloud_id) = frame
             .get("session_id")
@@ -1462,48 +1476,41 @@ async fn process_inbound_frame(
         else {
             return;
         };
-        frame = decrypted;
-        e2ee_reply = Some((connection_id, peer));
-    }
-    let kind = frame.get("kind").and_then(|value| value.as_str());
-    if kind == Some("INPUT") {
-        // TX is accepted only from inside a viewer's E2EE envelope; a
-        // plaintext INPUT would expose keystrokes to the relay.
-        let Some((reply_connection, reply_peer)) = e2ee_reply.as_ref() else {
+        // Routing belongs to the authenticated envelope. Older browsers
+        // omitted the inner ID. Never dispatch another command from a viewer.
+        if decrypted["kind"] != "INPUT"
+            || decrypted
+                .get("session_id")
+                .is_some_and(|id| id != &cloud_id)
+        {
             return;
-        };
-        let cloud_id = match frame.get("session_id").and_then(|value| value.as_str()) {
-            Some(value) => value.to_string(),
-            None => return,
-        };
-        let validated = if let Ok(mut guard) = inner.lock() {
+        }
+        let validated = inner.lock().ok().and_then(|mut guard| {
             if !guard.allow_remote_send {
-                // Global "Allow Remote Send" is off: the cloud may observe but
-                // never inject input, regardless of the per-share TX policy.
-                None
-            } else {
-                guard.shares.iter_mut().find_map(|(local_id, share)| {
-                    if share.cloud_session_id != cloud_id {
-                        return None;
-                    }
-                    Some(verify_input_frame(share, device, &frame).map(
-                        |(bytes, fence, input_seq)| (local_id.clone(), bytes, fence, input_seq),
-                    ))
-                })
+                return None;
             }
-        } else {
-            None
-        };
-        if let Some(Ok((local_id, bytes, fence, input_seq))) = validated {
+            let (local_id, share) = guard
+                .shares
+                .iter_mut()
+                .find(|(_, s)| s.cloud_session_id == cloud_id)?;
+            let approval = share.console_approval.as_ref()?;
+            if approval.connection != connection_id
+                || share.peer_roles.get(&connection_id)?.as_str() != "controller"
+                || !Arc::ptr_eq(&share.peers.get(&connection_id)?.send_lock, &peer.send_lock)
+            {
+                return None;
+            }
+            let approval = Arc::downgrade(approval);
+            let input = verify_input_frame(share, device, &decrypted).ok()?;
+            Some((local_id.clone(), share.protocol, approval, input))
+        });
+        if let Some((local_id, protocol, approval, (bytes, fence, input_seq))) = validated {
             let byte_count = bytes.len();
-            let protocol = inner
-                .lock()
-                .ok()
-                .and_then(|guard| guard.shares.get(&local_id).map(|s| s.protocol));
-            if let Some(protocol) = protocol {
-                if port.write_tx(protocol, &local_id, &bytes).await.is_err() {
-                    return;
-                }
+            if port
+                .write_console_tx(protocol, &local_id, &approval, &bytes)
+                .await
+                .is_ok()
+            {
                 let _ = app.emit(
                     "cloud-bridge-remote-tx",
                     RemoteTxEvent {
@@ -1517,8 +1524,7 @@ async fn process_inbound_frame(
                     "fence": fence, "byte_count": byte_count
                 });
                 let _ =
-                    send_e2ee_frame(client, inner, &cloud_id, reply_connection, reply_peer, &ack)
-                        .await;
+                    send_e2ee_frame(client, inner, &cloud_id, &connection_id, &peer, &ack).await;
             }
         }
         return;
@@ -1541,7 +1547,7 @@ async fn process_inbound_frame(
         None
     };
     if let Some(share) = removed {
-        port.unsubscribe_rx(&share.subscription);
+        share.stop(port.as_ref());
         let _ = app.emit("cloud-bridge-peers-changed", ());
     }
 }
@@ -1801,12 +1807,68 @@ pub async fn cloud_bridge_share_session(
         .await
         .map_err(|e| e.to_string())?;
     let shared: ShareResponse = json_response(response).await?;
+    // Another share, pause or device change can win while the POST is in flight.
+    // Never overwrite a live subscription or leave a new pump after a pause.
+    let rejected = {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        if !inner.want_online
+            || inner
+                .device
+                .as_ref()
+                .is_none_or(|current| current.device_id != device.device_id)
+        {
+            Some("Cloud Console device changed or paused.")
+        } else if let std::collections::hash_map::Entry::Vacant(slot) =
+            inner.shares.entry(local_session_id.clone())
+        {
+            slot.insert(start_share(
+                &state,
+                &local_session_id,
+                shared.session_id.clone(),
+                label.clone(),
+                protocol,
+                policy.clone(),
+            ));
+            inner.sharing_changed.send_replace(());
+            None
+        } else {
+            Some("This session is already shared.")
+        }
+    };
+    if let Some(reason) = rejected {
+        let _ = remove_cloud_share(&state.client, &device, &shared.session_id).await;
+        return Err(reason.into());
+    }
+    Ok(ShareView {
+        local_session_id,
+        cloud_session_id: shared.session_id,
+        label,
+        protocol,
+        tx_policy: policy.tx,
+        tx_expires_at: system_time_seconds(policy.tx_expires_at),
+        tx_allowed: allow_tx,
+        viewer_count: 0,
+        controller_attached: false,
+        console_viewer_count: 0,
+        console_controller_count: 0,
+    })
+}
+
+// Called under the bridge lock. The pump can only see the fully installed share.
+fn start_share(
+    state: &CloudBridgeState,
+    local_session_id: &str,
+    cloud_session_id: String,
+    label: String,
+    protocol: SessionProtocol,
+    policy: SessionPolicy,
+) -> SharedSession {
     let ring = Arc::new(Mutex::new(RxRing::new(policy.rx_ring_bytes)));
     let output_notify = Arc::new(tokio::sync::Notify::new());
     let callback_ring = Arc::clone(&ring);
     let callback_notify = Arc::clone(&output_notify);
     let subscription = state.port.subscribe_rx(
-        &local_session_id,
+        local_session_id,
         Box::new(move |event| {
             if let TerminalEvent::Output(bytes) = event {
                 if let Ok(mut ring) = callback_ring.lock() {
@@ -1816,45 +1878,25 @@ pub async fn cloud_bridge_share_session(
             }
         }),
     );
-    let view = ShareView {
-        local_session_id: local_session_id.clone(),
-        cloud_session_id: shared.session_id.clone(),
-        label: label.clone(),
+    SharedSession {
+        cloud_session_id,
+        label,
         protocol,
-        tx_policy: policy.tx.clone(),
-        tx_expires_at: system_time_seconds(policy.tx_expires_at),
-        tx_allowed: allow_tx,
-        viewer_count: 0,
-        controller_attached: false,
-        console_viewer_count: 0,
-        console_controller_count: 0,
-    };
-    {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.sharing_changed.send_replace(());
-        inner.shares.insert(
-            local_session_id.clone(),
-            SharedSession {
-                cloud_session_id: shared.session_id,
-                label,
-                protocol,
-                subscription,
-                policy,
-                ring,
-                output_notify,
-                peers: HashMap::new(),
-                peer_roles: HashMap::new(),
-                last_fence: 0,
-                last_input_seq: 0,
-            },
-        );
+        subscription,
+        policy,
+        output_reset: spawn_output_pump(
+            state,
+            local_session_id.to_owned(),
+            Arc::clone(&ring),
+            output_notify,
+        ),
+        ring,
+        peers: HashMap::new(),
+        peer_roles: HashMap::new(),
+        console_approval: None,
+        last_fence: 0,
+        last_input_seq: 0,
     }
-    spawn_output_pump(
-        state.client.clone(),
-        Arc::clone(&state.inner),
-        local_session_id,
-    );
-    Ok(view)
 }
 
 pub(crate) fn system_time_seconds(value: Option<std::time::SystemTime>) -> Option<u64> {
@@ -1915,113 +1957,108 @@ pub(crate) async fn send_e2ee_frame(
     peer: &PeerCipher,
     frame: &serde_json::Value,
 ) -> Result<(), String> {
+    let transport = current_transport(inner)?;
+    send_encrypted(client, &transport, session_id, connection_id, peer, frame).await
+}
+
+async fn send_encrypted(
+    client: &reqwest::Client,
+    transport: &AgentTransport,
+    session_id: &str,
+    connection_id: &str,
+    peer: &PeerCipher,
+    frame: &serde_json::Value,
+) -> Result<(), String> {
     let _guard = peer.send_lock.lock().await;
     let envelope = peer.encrypt(session_id, connection_id, DIRECTION_AGENT, frame)?;
-    send_frame(client, inner, session_id, envelope).await
+    send_via(client, transport, session_id, envelope).await
 }
 
 fn spawn_output_pump(
-    client: reqwest::Client,
-    inner: Arc<Mutex<BridgeInner>>,
+    state: &CloudBridgeState,
     local_session_id: String,
-) {
+    ring: Arc<Mutex<RxRing>>,
+    notify: Arc<tokio::sync::Notify>,
+) -> tokio::sync::watch::Sender<()> {
+    let client = state.client.clone();
+    let inner = Arc::downgrade(&state.inner);
+    let (reset, mut changes) = tokio::sync::watch::channel(());
     crate::runtime().spawn(async move {
-        while let Some((cloud_id, ring, notify, peers)) = inner.lock().ok().and_then(|guard| {
-            guard.shares.get(&local_session_id).map(|share| {
-                (
-                    share.cloud_session_id.clone(),
-                    Arc::clone(&share.ring),
-                    Arc::clone(&share.output_notify),
-                    share.peers.clone(),
-                )
-            })
-        }) {
-            let next = ring.lock().ok().and_then(|ring| {
-                ring.chunks
-                    .iter()
-                    .find(|(seq, _)| *seq > ring.delivered_seq)
-                    .cloned()
-            });
-            let Some((seq, bytes)) = next else {
-                notify.notified().await;
-                continue;
-            };
-            let expected = ring
-                .lock()
-                .map(|ring| ring.delivered_seq + 1)
-                .unwrap_or(seq);
-            if seq != expected {
-                let (snapshot_seq, snapshot_bytes) =
-                    ring.lock().map(|r| r.e2ee_snapshot()).unwrap_or_default();
-                let (cols, rows) = inner
-                    .lock()
-                    .map(|g| g.terminal_size(&local_session_id))
-                    .unwrap_or((80, 24));
-                let snapshot = json!({"kind": "TERMINAL_SNAPSHOT",
-                    "snapshot_seq": snapshot_seq, "cols": cols, "rows": rows,
-                    "data_hex": encode_hex(&snapshot_bytes)});
-                for (connection_id, peer) in &peers {
-                    let _ =
-                        send_e2ee_frame(&client, &inner, &cloud_id, connection_id, peer, &snapshot)
-                            .await;
+        let mut snapshot = false;
+        loop {
+            let next = {
+                let Ok(ring) = ring.lock() else { return };
+                if snapshot
+                    || ring
+                        .chunks
+                        .front()
+                        .is_some_and(|(seq, _)| *seq > ring.delivered_seq + 1)
+                {
+                    let (seq, bytes) = ring.e2ee_snapshot();
+                    Some((seq, bytes.into(), true))
+                } else {
+                    ring.chunks
+                        .iter()
+                        .find(|(seq, _)| *seq > ring.delivered_seq)
+                        .map(|(seq, bytes)| (*seq, bytes.clone(), false))
                 }
-                if let Ok(mut ring) = ring.lock() {
-                    ring.delivered_seq = snapshot_seq;
-                };
-                continue;
-            }
-            // Terminal bytes leave the device only inside per-viewer E2EE
-            // envelopes: with no attached peer this loop sends nothing.
-            let output = json!({"kind": "OUTPUT", "output_seq": seq,
-                "data_hex": encode_hex(&bytes)});
-            for (connection_id, peer) in &peers {
-                let _ =
-                    send_e2ee_frame(&client, &inner, &cloud_id, connection_id, peer, &output).await;
-            }
-            if let Ok(mut ring) = ring.lock() {
-                ring.delivered_seq = ring.delivered_seq.max(seq);
             };
-        }
-    });
-}
-
-async fn recover_shares(client: reqwest::Client, inner: Arc<Mutex<BridgeInner>>) {
-    let shares = inner
-        .lock()
-        .map(|guard| {
-            guard
-                .shares
-                .iter()
-                .map(|(local, share)| {
+            let Some((seq, bytes, full)) = next else {
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() { return; }
+                        snapshot = true;
+                    }
+                    _ = notify.notified() => {}
+                }
+                continue;
+            };
+            // Capture transport and share identity together. A stale iteration
+            // cannot send old output on a new connection or a reused pane id.
+            let Some((cloud_id, peers, transport, size)) = inner.upgrade().and_then(|owner| {
+                let guard = owner.lock().ok()?;
+                let share = guard.shares.get(&local_session_id)?;
+                Arc::ptr_eq(&ring, &share.ring).then(|| {
                     (
-                        local.clone(),
                         share.cloud_session_id.clone(),
-                        Arc::clone(&share.ring),
                         share.peers.clone(),
+                        guard.transport.clone(),
+                        guard.terminal_size(&local_session_id),
                     )
                 })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    for (local, cloud, ring, peers) in shares {
-        let (seq, bytes) = ring.lock().map(|r| r.e2ee_snapshot()).unwrap_or_default();
-        let (cols, rows) = inner
-            .lock()
-            .map(|g| g.terminal_size(&local))
-            .unwrap_or((80, 24));
-        let snapshot = json!({"kind": "TERMINAL_SNAPSHOT",
-            "snapshot_seq": seq, "cols": cols, "rows": rows,
-            "data_hex": encode_hex(&bytes)});
-        let mut recovered = true;
-        for (connection_id, peer) in &peers {
-            recovered &= send_e2ee_frame(&client, &inner, &cloud, connection_id, peer, &snapshot)
-                .await
-                .is_ok();
+            }) else {
+                return;
+            };
+            let send = async {
+                if let Some(transport) = transport.filter(|_| !peers.is_empty()) {
+                    let frame = if full {
+                        json!({"kind": "TERMINAL_SNAPSHOT", "snapshot_seq": seq,
+                                   "cols": size.0, "rows": size.1, "data_hex": encode_hex(&bytes)})
+                    } else {
+                        json!({"kind": "OUTPUT", "output_seq": seq, "data_hex": encode_hex(&bytes)})
+                    };
+                    for (id, peer) in peers {
+                        let _ = send_encrypted(&client, &transport, &cloud_id, &id, &peer, &frame)
+                            .await;
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                changed = changes.changed() => {
+                    if changed.is_err() { return; }
+                    snapshot = true;
+                }
+                _ = send => {
+                    snapshot = false;
+                    if let Ok(mut ring) = ring.lock() {
+                        ring.delivered_seq = seq;
+                    }
+                }
+            }
         }
-        if recovered {
-            spawn_output_pump(client.clone(), Arc::clone(&inner), local);
-        }
-    }
+    });
+    reset
 }
 
 pub(crate) async fn send_frame(
@@ -2030,12 +2067,25 @@ pub(crate) async fn send_frame(
     session_id: &str,
     frame: serde_json::Value,
 ) -> Result<(), String> {
-    let transport = inner
+    let transport = current_transport(inner)?;
+    send_via(client, &transport, session_id, frame).await
+}
+
+fn current_transport(inner: &Mutex<BridgeInner>) -> Result<AgentTransport, String> {
+    inner
         .lock()
         .map_err(|e| e.to_string())?
         .transport
         .clone()
-        .ok_or_else(|| "relay is not connected".to_string())?;
+        .ok_or_else(|| "relay is not connected".to_string())
+}
+
+async fn send_via(
+    client: &reqwest::Client,
+    transport: &AgentTransport,
+    session_id: &str,
+    frame: serde_json::Value,
+) -> Result<(), String> {
     match transport {
         AgentTransport::Http {
             base_url,
@@ -2080,12 +2130,19 @@ pub async fn cloud_bridge_stop_share(
         inner.sharing_changed.send_replace(());
         (device, share)
     };
-    state.port.unsubscribe_rx(&share.subscription);
-    let response = state
-        .client
+    let cloud_id = share.stop(state.port.as_ref());
+    remove_cloud_share(&state.client, &device, &cloud_id).await
+}
+
+async fn remove_cloud_share(
+    client: &reqwest::Client,
+    device: &DeviceConfig,
+    cloud_id: &str,
+) -> Result<(), String> {
+    let response = client
         .delete(format!(
             "{}/api/v1/auraterm/console/shared-sessions/{}",
-            device.base_url, share.cloud_session_id
+            device.base_url, cloud_id
         ))
         .header("Authorization", format!("Bearer {}", device.credential))
         .send()
@@ -2187,7 +2244,7 @@ pub(crate) mod test_support {
             relay_connection: "conn-test".into(),
             authority_keys: crate::peer_key_auth::test_support::authority_keys(),
         });
-        guard.transport = Some(AgentTransport::Ws { outbound: tx });
+        guard.install_transport(AgentTransport::Ws { outbound: tx });
         guard.want_online = true;
         rx
     }
@@ -2217,9 +2274,10 @@ pub(crate) mod test_support {
                     rx_ring_bytes: DEFAULT_RX_RING_BYTES,
                 },
                 ring: Arc::clone(&ring),
-                output_notify: Arc::new(tokio::sync::Notify::new()),
+                output_reset: tokio::sync::watch::Sender::default(),
                 peers: HashMap::new(),
                 peer_roles: HashMap::new(),
+                console_approval: None,
                 last_fence: 0,
                 last_input_seq: 0,
             },
@@ -2235,12 +2293,39 @@ pub fn cloud_bridge_set_allow_remote_send(
     state: State<'_, CloudBridgeState>,
     allowed: bool,
 ) -> Result<(), String> {
-    state
-        .inner
-        .lock()
-        .map_err(|e| e.to_string())?
-        .allow_remote_send = allowed;
+    let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
+    guard.allow_remote_send = allowed;
+    if !allowed {
+        for share in guard.shares.values_mut() {
+            share.console_approval = None;
+        }
+    }
     Ok(())
+}
+
+/// Called only by the local approval dialog, never by the remote dispatcher.
+pub fn approve_console(
+    state: State<'_, CloudBridgeState>,
+    local_id: &str,
+    connection: &str,
+) -> Result<std::sync::Weak<ConsoleApproval>, String> {
+    let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
+    let enabled = guard.allow_remote_send;
+    let share = guard.shares.get_mut(local_id).ok_or("No active share")?;
+    if !enabled || !share.policy.allows_tx(std::time::SystemTime::now()) {
+        return Err("Remote input is disabled or expired".into());
+    }
+    if !share.peers.contains_key(connection)
+        || share.peer_roles.get(connection).map(String::as_str) != Some("controller")
+    {
+        return Err("No matching browser controller on this pane".into());
+    }
+    let approval = Arc::new(ConsoleApproval {
+        connection: connection.to_owned(),
+    });
+    let handle = Arc::downgrade(&approval);
+    share.console_approval = Some(approval);
+    Ok(handle)
 }
 
 /// Mirror the Live Relay open targets the frontend can enumerate (its
@@ -2301,7 +2386,16 @@ fn share_status_view(local: &str, share: &SharedSession, allow_remote_send: bool
     for id in share.peers.keys() {
         match share.peer_roles.get(id).map(String::as_str) {
             Some("relay_viewer") => {}
-            Some("controller") if allow_remote_send && tx_allowed => console_controller_count += 1,
+            Some("controller")
+                if allow_remote_send
+                    && tx_allowed
+                    && share
+                        .console_approval
+                        .as_ref()
+                        .is_some_and(|a| a.connection == *id) =>
+            {
+                console_controller_count += 1
+            }
             Some("controller" | "shared_viewer" | "observer") => console_viewer_count += 1,
             _ => {}
         }
@@ -2432,9 +2526,10 @@ mod tests {
                 rx_ring_bytes: DEFAULT_RX_RING_BYTES,
             },
             ring: Arc::new(Mutex::new(RxRing::new(DEFAULT_RX_RING_BYTES))),
-            output_notify: Arc::new(tokio::sync::Notify::new()),
+            output_reset: tokio::sync::watch::Sender::default(),
             peers: HashMap::new(),
             peer_roles: HashMap::new(),
+            console_approval: None,
             last_fence: 0,
             last_input_seq: 0,
         };
@@ -2455,6 +2550,13 @@ mod tests {
         share
             .peer_roles
             .insert("disconnected".into(), "controller".into());
+        assert_eq!(
+            share_status_view("local", &share, true).console_controller_count,
+            0
+        );
+        share.console_approval = Some(Arc::new(ConsoleApproval {
+            connection: "browser".into(),
+        }));
         let view = share_status_view("local", &share, true);
         assert_eq!(
             (view.console_viewer_count, view.console_controller_count),
@@ -2534,6 +2636,110 @@ mod tests {
         assert!(verify_input_frame(&mut share, &device, &input(&device, 1, 1, future)).is_err());
     }
 
+    #[tokio::test]
+    async fn only_the_locally_approved_browser_gets_an_ack_after_a_successful_write() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct Port(AtomicUsize);
+        #[crate::async_trait]
+        impl SharedSessionPort for Port {
+            async fn contains(&self, _: SessionProtocol, _: &str) -> bool {
+                true
+            }
+            fn subscribe_rx(
+                &self,
+                _: &str,
+                _: Box<dyn FnMut(&TerminalEvent) + Send>,
+            ) -> SubscriptionToken {
+                unreachable!()
+            }
+            fn unsubscribe_rx(&self, _: &SubscriptionToken) {
+                unreachable!()
+            }
+            async fn write_tx(&self, _: SessionProtocol, _: &str, _: &[u8]) -> Result<(), String> {
+                panic!("console input must not borrow another channel's grant");
+            }
+            async fn write_console_tx(
+                &self,
+                protocol: SessionProtocol,
+                local: &str,
+                approval: &std::sync::Weak<ConsoleApproval>,
+                bytes: &[u8],
+            ) -> Result<(), String> {
+                assert_eq!(protocol, SessionProtocol::Serial);
+                assert_eq!(local, "local-1");
+                assert_eq!(approval.upgrade().unwrap().connection, "browser");
+                assert_eq!(bytes, b"A\r\n");
+                if self.0.fetch_add(1, Ordering::SeqCst) == 2 {
+                    return Err("closed".into());
+                }
+                Ok(())
+            }
+        }
+        let env = crate::testsupport::Fixture::new();
+        let app = &env.context;
+        let state = app.state::<CloudBridgeState>();
+        let record = Arc::new(Port::default());
+        let port: Arc<dyn SharedSessionPort> = record.clone();
+        let (device, mut share) = fixture();
+        let (outbound, mut rx) = tokio::sync::mpsc::channel(8);
+        for (id, role) in [("browser", "controller"), ("viewer", "observer")] {
+            share.peers.insert(id.into(), PeerCipher::new([3; 32]));
+            share.peer_roles.insert(id.into(), role.into());
+        }
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.install_transport(AgentTransport::Ws { outbound });
+            guard.shares.insert("local-1".into(), share);
+        }
+        let browser = PeerCipher::new([3; 32]);
+        let deliver =
+            |frame| process_inbound_frame(&state.client, &state.inner, &port, app, &device, frame);
+        let send = |seq, session: Option<&str>| {
+            let mut frame = input(&device, 2, seq, i64::MAX);
+            if let Some(session) = session {
+                frame["session_id"] = json!(session);
+            }
+            let mut envelope = browser
+                .encrypt("session-1", "browser", DIRECTION_BROWSER, &frame)
+                .unwrap();
+            envelope["session_id"] = json!("session-1");
+            deliver(envelope)
+        };
+        let approve = |id| approve_console(app.state(), "local-1", id);
+        assert!(approve("browser").is_err());
+        cloud_bridge_set_allow_remote_send(app.state(), true).unwrap();
+        assert!(approve("viewer").is_err());
+        assert!(approve_console(app.state(), "wrong-pane", "browser").is_err());
+        send(1, None).await;
+        assert_eq!(record.0.load(Ordering::SeqCst), 0);
+        let approved = approve("browser").unwrap();
+        send(1, Some("other-session")).await;
+        assert_eq!(record.0.load(Ordering::SeqCst), 0);
+        for (seq, id) in [(1, Some("session-1")), (2, None)] {
+            send(seq, id).await;
+            let msg = rx.try_recv().unwrap();
+            assert_eq!(msg["session_id"], "session-1");
+            let ack = browser
+                .decrypt("session-1", "browser", DIRECTION_AGENT, &msg["frame"])
+                .unwrap();
+            assert_eq!(
+                ack,
+                json!({"kind":"INPUT_ACK","input_seq":seq,"fence":2,"byte_count":3})
+            );
+        }
+        send(3, None).await; // The terminal returned an error.
+        assert!(rx.try_recv().is_err());
+        cloud_bridge_set_allow_remote_send(app.state(), false).unwrap();
+        assert!(approved.upgrade().is_none());
+        cloud_bridge_set_allow_remote_send(app.state(), true).unwrap();
+        send(4, None).await;
+        assert_eq!(record.0.load(Ordering::SeqCst), 3);
+        let renewed = approve("browser").unwrap();
+        deliver(json!({"kind":"E2EE_CLOSE","connection_id":"browser"})).await;
+        assert!(renewed.upgrade().is_none());
+    }
+
     #[test]
     fn rx_ring_is_bounded_and_keeps_monotonic_sequences() {
         let mut ring = RxRing::new(4);
@@ -2541,6 +2747,142 @@ mod tests {
         ring.push(b"def".to_vec());
         assert_eq!(ring.chunks.front().unwrap().0, 2);
         assert_eq!(ring.snapshot(), (2, b"def".to_vec()));
+    }
+
+    fn attach_pump(
+        state: &CloudBridgeState,
+        cloud_id: &str,
+        peer: PeerCipher,
+    ) -> (Arc<Mutex<RxRing>>, Arc<tokio::sync::Notify>) {
+        let ring =
+            test_support::install_fake_share(state, "pane", cloud_id, "Test", TxPolicy::ReadOnly);
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let mut guard = state.inner.lock().unwrap();
+        let share = guard.shares.get_mut("pane").unwrap();
+        share.peers.insert("browser".into(), peer);
+        share.output_reset = spawn_output_pump(state, "pane".into(), ring.clone(), notify.clone());
+        (ring, notify)
+    }
+
+    #[tokio::test]
+    async fn unbind_releases_idle_subscription_and_pump_without_terminal_output() {
+        let fixture = crate::testsupport::Fixture::new();
+        let state = fixture.context.state::<CloudBridgeState>();
+        let weak = {
+            let mut guard = state.inner.lock().unwrap();
+            let share = start_share(
+                &state,
+                "pane",
+                "cloud".into(),
+                "Test".into(),
+                SessionProtocol::Local,
+                SessionPolicy {
+                    tx: TxPolicy::ReadOnly,
+                    tx_expires_at: None,
+                    rx_ring_bytes: DEFAULT_RX_RING_BYTES,
+                },
+            );
+            assert_eq!(share.output_reset.receiver_count(), 1);
+            let weak = Arc::downgrade(&share.ring);
+            guard.shares.insert("pane".into(), share);
+            weak
+        };
+        unbind(&fixture.context, &state).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("unbind should release both the subscriber and the pump");
+    }
+
+    #[tokio::test]
+    async fn reconnect_snapshots_and_deltas_use_one_pump_until_idle_pause() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let fixture = crate::testsupport::Fixture::new();
+            let state = fixture.context.state::<CloudBridgeState>();
+            let (ring, notify) = attach_pump(&state, "cloud", PeerCipher::new([1; 32]));
+            let browser = PeerCipher::new([1; 32]);
+            let decode = |msg: serde_json::Value| {
+                assert_eq!(msg["session_id"], "cloud");
+                browser
+                    .decrypt("cloud", "browser", DIRECTION_AGENT, &msg["frame"])
+                    .unwrap()
+            };
+
+            for n in 0..3 {
+                let (outbound, mut rx) = tokio::sync::mpsc::channel(4);
+                {
+                    let mut guard = state.inner.lock().unwrap();
+                    guard.install_transport(AgentTransport::Ws { outbound });
+                    assert_eq!(guard.shares["pane"].output_reset.receiver_count(), 1);
+                }
+                let snapshot = decode(rx.recv().await.unwrap());
+                assert_eq!(snapshot["kind"], "TERMINAL_SNAPSHOT");
+                assert_eq!(snapshot["snapshot_seq"], n * 2);
+                for _ in 0..2 {
+                    ring.lock().unwrap().push(b"hello".to_vec());
+                    notify.notify_one();
+                }
+                for seq in [n * 2 + 1, n * 2 + 2] {
+                    let output = decode(rx.recv().await.unwrap());
+                    assert_eq!(output["kind"], "OUTPUT");
+                    assert_eq!(output["output_seq"], seq);
+                }
+            }
+            let weak = Arc::downgrade(&ring);
+            drop(ring);
+            pause(&state).await.unwrap();
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("idle output task must release the ring without another output event");
+    }
+
+    #[tokio::test]
+    async fn removing_share_cancels_backpressured_send_without_touching_reused_pane() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let fixture = crate::testsupport::Fixture::new();
+            let state = fixture.context.state::<CloudBridgeState>();
+            let (outbound, mut rx) = tokio::sync::mpsc::channel(1);
+            state
+                .inner
+                .lock()
+                .unwrap()
+                .install_transport(AgentTransport::Ws { outbound });
+            let peer = PeerCipher::new([1; 32]);
+            let (ring, notify) = attach_pump(&state, "old", peer.clone());
+            ring.lock().unwrap().push(b"one".to_vec());
+            ring.lock().unwrap().push(b"two".to_vec());
+            notify.notify_one();
+            while ring.lock().unwrap().delivered_seq != 1 || peer.send_lock.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            let weak = Arc::downgrade(&ring);
+            drop(ring);
+            state
+                .inner
+                .lock()
+                .unwrap()
+                .shares
+                .remove("pane")
+                .unwrap()
+                .stop(state.port.as_ref());
+            let (new_ring, new_notify) = attach_pump(&state, "new", PeerCipher::new([2; 32]));
+            new_ring.lock().unwrap().push(b"next".to_vec());
+            new_notify.notify_one();
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(rx.recv().await.unwrap()["session_id"], "old");
+            assert_eq!(rx.recv().await.unwrap()["session_id"], "new");
+            pause(&state).await.unwrap();
+        })
+        .await
+        .expect("a full transport must not pin the old share");
     }
 
     #[test]

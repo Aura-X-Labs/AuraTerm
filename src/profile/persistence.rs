@@ -259,7 +259,13 @@ impl Profile {
         self.persist(
             path,
             self.fields(),
-            Some(&["fontSize", "uiThemeMode"]),
+            Some(&[
+                "fontSize",
+                "uiThemeMode",
+                "logFileNameTemplate",
+                "zmodemDownloadPath",
+                "autoOpenSftp",
+            ]),
             Books::Sync(current),
         )
     }

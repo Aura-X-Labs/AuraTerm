@@ -2,6 +2,7 @@
 //! Keep a durable barrier across this gap, including crashes and other windows.
 use super::*;
 use crate::profile::Profile;
+use services::cloud_sync::{NativeSettings, SettingsDraft};
 use services::connections::SavedConnection;
 use sha2::{Digest, Sha256};
 
@@ -10,6 +11,18 @@ const CHANGED: &str = "Workspace changed since staging · Review before typing A
 const BUSY: &str = "A sync is already running";
 
 fn fingerprint(profile: &Profile) -> String {
+    let data = json!([
+        profile.bookmarks,
+        profile.font_size(),
+        profile.settings["uiThemeMode"],
+        profile.settings["logFileNameTemplate"],
+        profile.settings["zmodemDownloadPath"],
+        profile.settings["autoOpenSftp"]
+    ]);
+    format!("v2:{:x}", Sha256::digest(data.to_string()))
+}
+
+fn legacy_fingerprint(profile: &Profile) -> String {
     let data = json!([profile.bookmarks, profile.font_size(), profile.light()]);
     format!("{:x}", Sha256::digest(data.to_string()))
 }
@@ -96,21 +109,12 @@ impl Workflows {
 }
 
 impl Staging<'_> {
-    /// Stage exactly the settings exposed by AuraTerm. Check the barrier
-    /// before either write, also for share and import which reuse this store.
+    /// Publishing and importing also use the bookmark store. Leave the
+    /// live settings alone. Only operations with a pending copy need a draft.
     pub fn prepare(&self, source: &Profile, path: &Path) -> Result<(), String> {
         self.check_ready()?;
         source.check_sync_source(path)?;
-        let app = &self.flow.app;
-        let mut settings = services::settings::get_settings(app.clone())?;
-        settings.font_size = source.font_size() as _;
-        settings.ui_theme_mode = if source.light() {
-            services::settings::UiThemeMode::Light
-        } else {
-            services::settings::UiThemeMode::Dark
-        };
-        services::settings::save_settings(app.clone(), settings)?;
-        services::stage(app, json!(source.bookmarks))
+        services::stage(&self.flow.app, json!(source.bookmarks))
     }
 
     /// Expose the fields that change without putting addresses, logins,
@@ -123,13 +127,68 @@ impl Staging<'_> {
         if !self.marker.try_exists().map_err(|e| e.to_string())? {
             return Err("No pending copy".into());
         }
-        let next = self.combined(current)?;
+        let draft = self.draft()?;
+        let next = self.combined(current, &draft)?;
+        let live = services::settings::get_settings(self.flow.app.clone())?;
+        let (updated, _) = draft.service_changes(&live);
+        let mirrored = |key: &str| current.settings[key] != next.settings[key];
         let mut remaining = current
             .bookmarks
             .iter()
             .map(|b| (b["id"].as_str().unwrap_or_default(), b))
             .collect::<HashMap<_, _>>();
         let mut changes = Vec::new();
+        // Keep service changes before the potentially truncated bookmark list.
+        // Never echo reply text, paths, URLs or rule patterns to tool history.
+        if live.output_rules != updated.output_rules {
+            let replies = |s: &services::settings::Settings| {
+                s.output_rules
+                    .iter()
+                    .filter(|r| {
+                        r.enabled && r.auto_response.as_ref().is_some_and(|s| !s.is_empty())
+                    })
+                    .count()
+            };
+            let active = replies(&updated);
+            changes.push(format!(
+                "~ {} · {} → {} · {} {} → {}",
+                tr("Output rules"),
+                live.output_rules.len(),
+                updated.output_rules.len(),
+                tr("Automatic reply"),
+                replies(&live),
+                active
+            ));
+            if active > 0 {
+                changes.push(tr("Check automatic replies before applying").to_owned());
+            }
+        }
+        for (changed, label) in [
+            (live.ai_config != updated.ai_config, "AI settings"),
+            (
+                live.ai_config.provider != updated.ai_config.provider
+                    || live.ai_config.base_url != updated.ai_config.base_url,
+                "AI provider or endpoint changed",
+            ),
+            (
+                live.log_file_name_template != updated.log_file_name_template
+                    || mirrored("logFileNameTemplate"),
+                "Log filename",
+            ),
+            (
+                live.zmodem_download_path != updated.zmodem_download_path
+                    || mirrored("zmodemDownloadPath"),
+                "Zmodem downloads",
+            ),
+            (
+                live.auto_open_sftp != updated.auto_open_sftp || mirrored("autoOpenSftp"),
+                "Open SFTP after SSH login",
+            ),
+        ] {
+            if changed {
+                changes.push(format!("~ {}", tr(label)));
+            }
+        }
         for book in &next.bookmarks {
             match remaining.remove(book["id"].as_str().unwrap_or_default()) {
                 None if book["protocol"] == "ssh"
@@ -208,8 +267,14 @@ impl Staging<'_> {
                 next.font_size()
             ));
         }
-        if current.light() != next.light() {
-            let mode = |p: &Profile| tr(if p.light() { "Light" } else { "Dark" });
+        if mirrored("uiThemeMode") {
+            let mode = |p: &Profile| {
+                tr(match p.settings["uiThemeMode"].as_str() {
+                    Some("light") => "Light",
+                    Some("dark") => "Dark",
+                    _ => "Follow terminal",
+                })
+            };
             changes.push(format!(
                 "~ {} · {} → {}",
                 tr("Theme"),
@@ -230,10 +295,13 @@ impl Staging<'_> {
                 changes.len()
             ));
         }
-        Ok((
-            summary,
-            format!("{}:{}", fingerprint(current), fingerprint(&next)),
-        ))
+        let token = json!([
+            fingerprint(current),
+            fingerprint(&next),
+            draft,
+            NativeSettings::from(&live)
+        ]);
+        Ok((summary, format!("{:x}", Sha256::digest(token.to_string()))))
     }
 
     /// Keep the desktop untouched. The service may already have updated the
@@ -244,9 +312,19 @@ impl Staging<'_> {
         if !self.marker.try_exists().map_err(|e| e.to_string())? {
             return Err("No pending copy".into());
         }
-        let staged = self.staged()?;
-        let archive =
+        let draft = self.draft()?;
+        let staged = self.staged(&draft)?;
+        let mut archive =
             json!({"nativePreview":1,"settings":staged.settings,"connections":staged.bookmarks});
+        let original = json!(draft.original);
+        let mut changed = json!(draft.proposed);
+        let fields = changed.as_object_mut().unwrap();
+        fields.retain(|key, value| {
+            !matches!(key.as_str(), "fontSize" | "uiThemeMode") && *value != original[key]
+        });
+        if !fields.is_empty() {
+            archive["serviceSettings"] = changed;
+        }
         let mut file =
             tempfile::NamedTempFile::new_in(&self.flow.root).map_err(|e| e.to_string())?;
         serde_json::to_writer(&mut file, &archive).map_err(|e| e.to_string())?;
@@ -263,11 +341,24 @@ impl Staging<'_> {
         self.acknowledge()
     }
 
-    fn staged(&self) -> Result<Profile, String> {
+    fn draft(&self) -> Result<SettingsDraft, String> {
+        let marker = fs::read_to_string(&self.marker).map_err(|e| e.to_string())?;
+        if marker == "legacy"
+            || (marker.len() == 64 && marker.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            // Older builds put only the workspace fingerprint in this file.
+            // They already stored the proposed display values in settings.json.
+            let settings = services::settings::get_settings(self.flow.app.clone())?;
+            return Ok(SettingsDraft::new(marker, NativeSettings::from(&settings)));
+        }
+        serde_json::from_str(&marker).map_err(|e| e.to_string())
+    }
+
+    fn staged(&self, draft: &SettingsDraft) -> Result<Profile, String> {
         if !self.flow.root.join("connections.json").is_file() {
             return Err("Pull or merge a copy first".into());
         }
-        let s = services::settings::get_settings(self.flow.app.clone())?;
+        let s = &draft.proposed;
         Profile::import(
             json!({"fontSize":s.font_size,"uiThemeMode":s.ui_theme_mode}),
             services::bookmarks(&self.flow.app)?,
@@ -285,7 +376,19 @@ impl Staging<'_> {
     /// request can still have changed local data (e.g. a failed upload).
     pub fn begin(&self, source: &Profile) -> Result<(), String> {
         self.check_ready()?;
-        Workflows::write_marker(&self.marker, &fingerprint(source))
+        let live = services::settings::get_settings(self.flow.app.clone())?;
+        let mut original = NativeSettings::from(&live);
+        original.font_size = source.font_size() as u8;
+        original.ui_theme_mode = match source.settings["uiThemeMode"].as_str() {
+            Some("light") => services::settings::UiThemeMode::Light,
+            Some("dark") => services::settings::UiThemeMode::Dark,
+            _ => services::settings::UiThemeMode::FollowTerminal,
+        };
+        let draft = SettingsDraft::new(fingerprint(source), original);
+        Workflows::write_marker(
+            &self.marker,
+            &serde_json::to_string(&draft).map_err(|e| e.to_string())?,
+        )
     }
 
     pub fn recover(&self, current: &Profile) -> Result<bool, String> {
@@ -298,8 +401,8 @@ impl Staging<'_> {
         Ok(true)
     }
 
-    fn combined(&self, source: &Profile) -> Result<Profile, String> {
-        let mut staged = self.staged()?;
+    fn combined(&self, source: &Profile, draft: &SettingsDraft) -> Result<Profile, String> {
+        let mut staged = self.staged(draft)?;
         let mut next = source.clone();
         let local: HashMap<_, _> = source
             .bookmarks
@@ -342,18 +445,34 @@ impl Staging<'_> {
             }
             next.bookmarks.push(book);
         }
-        if source.font_size() != staged.font_size() {
+        let legacy = !draft.workspace.starts_with("v2:");
+        if (legacy || draft.original.font_size != draft.proposed.font_size)
+            && source.font_size() != staged.font_size()
+        {
             next.settings["fontSize"] = staged.settings["fontSize"].clone();
         }
-        if source.light() != staged.light() {
+        if draft.original.ui_theme_mode != draft.proposed.ui_theme_mode
+            || legacy && source.light() != staged.light()
+        {
             next.settings["uiThemeMode"] = staged.settings["uiThemeMode"].clone();
+        }
+        // These three preferences also have a workspace representation.
+        let original = json!(draft.original);
+        let proposed = json!(draft.proposed);
+        for key in ["logFileNameTemplate", "zmodemDownloadPath", "autoOpenSftp"] {
+            if proposed[key] != original[key] {
+                next.settings[key] = proposed[key].clone();
+            }
         }
         Ok(next)
     }
 
     /// If the service did not change the staged input, no user decision is needed.
     pub fn finish(&self, source: &Profile) -> Result<bool, String> {
-        if fingerprint(&self.combined(source)?) == fingerprint(source) {
+        let draft = self.draft()?;
+        if draft.proposed == draft.original
+            && fingerprint(&self.combined(source, &draft)?) == fingerprint(source)
+        {
             self.acknowledge()?;
             return Ok(false);
         }
@@ -362,19 +481,20 @@ impl Staging<'_> {
 
     pub fn apply(&self, current: &Profile, path: &Path, replace: bool) -> Result<Profile, String> {
         current.check_sync_source(path)?;
-        let before = fs::read_to_string(&self.marker).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "No pending copy".to_owned()
-            } else {
-                e.to_string()
-            }
-        })?;
-        let next = self.combined(current)?;
-        if !replace && before != fingerprint(current) && fingerprint(&next) != fingerprint(current)
+        if !self.marker.try_exists().map_err(|e| e.to_string())? {
+            return Err("No pending copy".into());
+        }
+        let draft = self.draft()?;
+        let next = self.combined(current, &draft)?;
+        let now = fingerprint(current);
+        if !replace
+            && draft.workspace != now
+            && draft.workspace != legacy_fingerprint(current)
+            && fingerprint(&next) != now
         {
             return Err(CHANGED.into());
         }
-        next.save_staged(path, current)?;
+        draft.commit(&self.flow.app, replace, || next.save_staged(path, current))?;
         Ok(next)
     }
 
@@ -401,6 +521,142 @@ mod tests {
             {"id":"b","name":"B","createdAt":2}]),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rules_only_wait_for_review_after_restart_and_keep_local_never_activates_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let root = dir.path().join("services");
+        let current = source();
+        current.save_copy(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        {
+            let flow = Workflows::new(root.clone());
+            let stage = flow.staging().unwrap();
+            stage.prepare(&current, &path).unwrap();
+            stage.begin(&current).unwrap();
+            let patch = json!({"outputRules":[{"id":"1","name":"demo","pattern":"private-pattern",
+                "autoResponse":"private-response"}]});
+            SettingsDraft::merge_into_copy(&flow.app, &patch).unwrap();
+            assert!(stage.finish(&current).unwrap());
+            assert!(
+                services::settings::get_settings(flow.app.clone())
+                    .unwrap()
+                    .output_rules
+                    .is_empty()
+            );
+            assert!(flow.drain().is_empty());
+        }
+        let flow = Workflows::new(root.clone());
+        let stage = flow.staging().unwrap();
+        assert!(stage.recover(&current).unwrap());
+        let (summary, token) = stage.review(&current, |s| s).unwrap();
+        assert!(summary.contains("Output rules") && summary.contains("Automatic reply"));
+        assert!(summary.contains("Check automatic replies before applying"));
+        assert!(!summary.contains("private"));
+        SettingsDraft::merge_into_copy(
+            &flow.app,
+            &json!({"outputRules":[{"id":"1","name":"demo",
+            "pattern":"private-pattern","autoResponse":"different"}]}),
+        )
+        .unwrap();
+        assert_ne!(token, stage.review(&current, |s| s).unwrap().1);
+        stage.keep_local(&current, &path).unwrap();
+        assert!(
+            services::settings::get_settings(flow.app.clone())
+                .unwrap()
+                .output_rules
+                .is_empty()
+        );
+        assert_eq!(original, fs::read(path).unwrap());
+        let broker = Arc::new(PtyBroker::new(
+            Box::new(auraterm_session_core::pty_broker::ScriptedTerminalAdapter::new()),
+            Arc::new(TerminalEventHub::new()),
+        ));
+        let ticket = broker.begin_open("new");
+        let stream = flow.register(
+            "new",
+            &broker,
+            Arc::new(PtyLease::from_ticket("new", &ticket)),
+        );
+        stream.configure_rules(
+            &json!({"session":{"protocol":"local"}}),
+            &flow.pane_preferences().unwrap(),
+        );
+        assert!(stream.output.lock_recover().triggers.is_empty());
+        assert!(!stage.recover(&current).unwrap());
+        let archive = crate::profile::read(&root.join("last-skipped-copy.json")).unwrap();
+        assert_eq!(archive["serviceSettings"]["outputRules"][0]["id"], "1");
+    }
+
+    #[test]
+    fn apply_updates_reviewed_services_and_bookmarks_together_or_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let flow = Workflows::new(dir.path().join("services"));
+        let current = source();
+        current.save_copy(&path).unwrap();
+        let stage = flow.staging().unwrap();
+        stage.prepare(&current, &path).unwrap();
+        stage.begin(&current).unwrap();
+        stage_ab(&flow);
+        SettingsDraft::merge_into_copy(
+            &flow.app,
+            &json!({
+                "aiConfig":{"model":"remote-model", "baseUrl":"https://remote-endpoint.invalid"},
+                "outputRules":[{"id":"a","name":"Alert","pattern":"sample","notify":true}],
+                "autoOpenSftp":true, "logFileNameTemplate":"remote-template",
+                "zmodemDownloadPath":"remote-folder", "allowRemoteSend":false,
+            }),
+        )
+        .unwrap();
+        assert!(stage.finish(&current).unwrap());
+        let (summary, token) = stage.review(&current, |s| s).unwrap();
+        assert!(
+            summary.contains("AI settings")
+                && summary.contains("AI provider or endpoint changed")
+                && summary.contains("Output rules")
+                && summary.contains("+ B")
+        );
+        assert!(!summary.contains("remote-"));
+        let read = || services::settings::get_settings(flow.app.clone()).unwrap();
+        let mut local = read();
+        local.ai_config.model = "edited-locally".into();
+        local.log_save_path = "local-only".into();
+        services::settings::save_settings(flow.app.clone(), local.clone()).unwrap();
+        assert_ne!(token, stage.review(&current, |s| s).unwrap().1);
+        assert_eq!(stage.apply(&current, &path, false).err().unwrap(), CHANGED);
+        {
+            let _lock = crate::profile::write_lock(&path).unwrap();
+            assert!(stage.apply(&current, &path, true).is_err());
+            assert_eq!(json!(read()), json!(local));
+            assert_eq!(Profile::load(&path).unwrap().bookmarks.len(), 1);
+        }
+        // The service write may have succeeded just before an interruption.
+        // The workspace mirror must still appear in the next review.
+        local.auto_open_sftp = true;
+        services::settings::save_settings(flow.app.clone(), local.clone()).unwrap();
+        assert!(
+            stage
+                .review(&current, |s| s)
+                .unwrap()
+                .0
+                .contains("Open SFTP after SSH login")
+        );
+        let next = stage.apply(&current, &path, true).unwrap();
+        stage.acknowledge().unwrap();
+        let saved = read();
+        assert_eq!(saved.ai_config.model, "remote-model");
+        assert_eq!(saved.output_rules[0].pattern, "sample");
+        assert_eq!(saved.log_save_path, "local-only");
+        assert_eq!(saved.allow_remote_send, local.allow_remote_send);
+        assert_eq!(next.bookmarks.len(), 2);
+        let disk = Profile::load(&path).unwrap();
+        assert_eq!(disk.settings["logFileNameTemplate"], "remote-template");
+        assert_eq!(disk.settings["autoOpenSftp"], true);
+        assert_eq!(disk.settings["zmodemDownloadPath"], "remote-folder");
+        assert!(disk.settings["outputRules"].is_null());
     }
 
     #[test]
@@ -440,6 +696,51 @@ mod tests {
         stage.begin(&reloaded).unwrap();
         assert!(!stage.finish(&reloaded).unwrap());
         stage.check_ready().unwrap();
+    }
+
+    #[test]
+    fn theme_mode_is_reviewed_even_if_the_palette_does_not_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.json");
+        let flow = Workflows::new(dir.path().join("services"));
+        let mut current = source();
+        current.save_copy(&path).unwrap();
+        let stage = flow.staging().unwrap();
+        stage.prepare(&current, &path).unwrap();
+        stage.begin(&current).unwrap();
+        SettingsDraft::merge_into_copy(&flow.app, &json!({"uiThemeMode":"follow-terminal"}))
+            .unwrap();
+        assert!(stage.finish(&current).unwrap());
+        assert!(
+            stage
+                .review(&current, |s| s)
+                .unwrap()
+                .0
+                .contains("Dark → Follow terminal")
+        );
+        current = stage.apply(&current, &path, false).unwrap();
+        stage.acknowledge().unwrap();
+        assert_eq!(current.settings["uiThemeMode"], "follow-terminal");
+        assert!(!current.light());
+        stage.begin(&current).unwrap();
+        SettingsDraft::merge_into_copy(&flow.app, &json!({"uiThemeMode":"light"})).unwrap();
+        current.settings["uiThemeMode"] = json!("dark");
+        assert_eq!(stage.apply(&current, &path, false).err().unwrap(), CHANGED);
+    }
+
+    #[test]
+    fn legacy_fingerprint_accepts_the_original_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.json");
+        let flow = Workflows::new(dir.path().join("services"));
+        let current = source();
+        current.save_copy(&path).unwrap();
+        let stage = flow.staging().unwrap();
+        stage_ab(&flow);
+        fs::write(&stage.marker, legacy_fingerprint(&current)).unwrap();
+        assert!(stage.recover(&current).unwrap());
+        let next = stage.apply(&current, &path, false).unwrap();
+        assert_eq!(next.bookmarks[1]["id"], "b");
     }
 
     #[test]
@@ -513,7 +814,7 @@ mod tests {
         services::stage(&flow.app, json!(&books)).unwrap();
         let (summary, token) = stage.review(&current, |s| s).unwrap();
         assert_eq!(summary, "~ A → B · Name");
-        let renamed = stage.combined(&current).unwrap();
+        let renamed = stage.combined(&current, &stage.draft().unwrap()).unwrap();
         assert_eq!(renamed.bookmarks[0]["hostFingerprint"], "local");
         assert_eq!(
             renamed.bookmarks[0]["jumpHosts"][0]["hostFingerprint"],
@@ -551,10 +852,11 @@ mod tests {
             stage.prepare(&current, &path).unwrap();
             stage.begin(&current).unwrap();
             stage_ab(&flow);
-            let mut settings = services::settings::get_settings(flow.app.clone()).unwrap();
-            settings.font_size = 22;
-            settings.ui_theme_mode = services::settings::UiThemeMode::Light;
-            services::settings::save_settings(flow.app.clone(), settings).unwrap();
+            SettingsDraft::merge_into_copy(
+                &flow.app,
+                &json!({"fontSize":22,"uiThemeMode":"light"}),
+            )
+            .unwrap();
             let (summary, _) = stage.review(&current, |s| s).unwrap();
             assert!(summary.contains("15 → 22 px") && summary.contains("Dark → Light"));
             let base = root.join("sync_base.enc");
@@ -582,7 +884,11 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(stage.staged().unwrap().font_size(), 15.);
+        stage.begin(&current).unwrap();
+        assert_eq!(
+            stage.staged(&stage.draft().unwrap()).unwrap().font_size(),
+            15.
+        );
     }
 
     #[test]
@@ -601,14 +907,15 @@ mod tests {
         let flow = Workflows::new(root.clone());
         let stage = flow.staging().unwrap();
         stage.prepare(&current, &path).unwrap();
-        for file in ["settings.json", "connections.json"] {
+        stage.begin(&current).unwrap();
+        assert!(!root.join("settings.json").exists());
+        for file in ["pending-copy", "connections.json"] {
             assert!(
                 !fs::read_to_string(root.join(file))
                     .unwrap()
                     .contains("nativeMigration")
             );
         }
-        stage.begin(&current).unwrap();
         stage_ab(&flow);
         let next = stage.apply(&current, &path, false).unwrap();
         stage.acknowledge().unwrap();
